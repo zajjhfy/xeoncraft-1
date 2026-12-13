@@ -1,0 +1,76 @@
+services:
+  server:
+    build:
+      context: .
+      dockerfile: deploy/server.Dockerfile
+    environment:
+      XEON_LISTEN: 0.0.0.0:3000
+      XEON_DB_PATH: /var/lib/xeoncraft/xeoncraft.sqlite3
+      XEON_CHANNELS_SEED: /etc/xeoncraft/channels.toml
+      XEON_TRUSTED_CADDY_IP: ${CADDY_APP_IP:-172.30.77.2}
+      XEON_REDEEM_ATTEMPTS: ${XEON_REDEEM_ATTEMPTS:-10}
+    volumes:
+      - server-data:/var/lib/xeoncraft
+      - ${CHANNELS_FILE:-./deploy/channels.toml}:/etc/xeoncraft/channels.toml:ro
+    networks:
+      application:
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:3000/health/ready"]
+      interval: 5s
+      timeout: 2s
+      retries: 12
+    restart: unless-stopped
+
+  livekit:
+    image: livekit/livekit-server:v1.9.9
+    command: ["--config", "/etc/livekit/livekit.yaml", "--node-ip", "${LIVEKIT_NODE_IP:?set LIVEKIT_NODE_IP}"]
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?set LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET:?set LIVEKIT_API_SECRET}"
+    volumes:
+      - ./deploy/livekit.yaml:/etc/livekit/livekit.yaml:ro
+    ports:
+      - "${LIVEKIT_BIND_IP:?set LIVEKIT_BIND_IP}:7882:7882/udp"
+      - "${LIVEKIT_BIND_IP:?set LIVEKIT_BIND_IP}:7881:7881/tcp"
+    networks:
+      edge:
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.10.2-alpine
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      CADDY_SITE: "${CADDY_SITE:-http://:8080}"
+      CADDY_TLS: "${CADDY_TLS:-}"
+      TAILSCALE_PROXY_PEERS: "${TAILSCALE_PROXY_PEERS:-172.30.78.1/32 192.168.65.1/32 127.0.0.1/32 ::1/128}"
+      APP_UPSTREAM: server:3000
+      LIVEKIT_UPSTREAM: livekit:7880
+    ports:
+      - "127.0.0.1:${XEON_CADDY_PORT:-8080}:8080"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    networks:
+      edge:
+        gw_priority: 1
+      application:
+        ipv4_address: ${CADDY_APP_IP:-172.30.77.2}
+    restart: unless-stopped
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: ${XEON_EDGE_SUBNET:-172.30.78.0/28}
+          gateway: ${XEON_EDGE_GATEWAY:-172.30.78.1}
+  application:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${XEON_APP_SUBNET:-172.30.77.0/28}
+          # Keep Caddy's trusted static address outside Docker's dynamic pool.
+          ip_range: ${XEON_APP_IP_RANGE:-172.30.77.8/29}
+volumes:
+  server-data:
+  caddy-data:

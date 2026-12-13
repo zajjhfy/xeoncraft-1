@@ -1,0 +1,84 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  color: #eceef1;
+  background: #14161a;
+}
+
+body { margin: 0; min-width: 320px; min-height: 100vh; }
+:focus-visible { outline: 2px solid #f3be75; outline-offset: 3px; }
+h1 { color: #f7f5f0; font-size: 30px; font-weight: 650; letter-spacing: -0.035em; }
+
+.dialog-page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+  background: radial-gradient(ellipse at 40% 12%, #302924, #17191f 54%, #14161a);
+}
+.dialog-card {
+  width: min(100%, 430px);
+  padding: clamp(24px, 5vw, 36px);
+  border: 1px solid #363237;
+  border-radius: 20px;
+  background: #1c1e23;
+  box-shadow: 0 18px 62px #0005;
+}
+.dialog-card h1 { margin-top: 16px; }
+.dialog-card > p { margin-top: 7px; color: #aeb4be; font-size: 14px; }
+.dialog-icon {
+  width: 43px;
+  height: 43px;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  background: #3a2f28;
+  color: #f3be75;
+}
+.field { display: grid; gap: 7px; color: #e2e4e9; font-size: 14px; }
+.field input {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 12px;
+  border: 1px solid #3a3f48;
+  border-radius: 8px;
+  background: #15171c;
+  color: #f4f4f2;
+}
+.field input:disabled { opacity: 0.7; }
+.field input::placeholder { color: #939aa6; }
+.notice, .error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-size: 13px;
+}
+.notice { background: #252c28; color: #c9ded1; }
+.notice svg { flex-shrink: 0; margin-top: 1px; }
+.error { background: #392729; color: #ffcdcb; }
+.server-page { min-height: 100vh; }
+.server-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px clamp(20px, 5vw, 44px);
+  border-bottom: 1px solid #2d3037;
+  background: #1a1c21;
+}
+.server-content { max-width: 1020px; margin: auto; padding: 34px clamp(20px, 5vw, 44px); }
+.server-content h1 { margin-bottom: 20px; }
+.channel-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); gap: 16px; }
+.channel-section { padding: 18px; border: 1px solid #30333b; border-radius: 14px; background: #1c1e23; }
+.channel-section h2 { color: #b6bcc6; font-size: 13px; font-weight: 650; }
+.channel-list { display: grid; gap: 4px; margin: 11px 0 0; padding: 0; list-style: none; }
+.channel-list li { display: flex; align-items: center; gap: 11px; min-height: 38px; padding: 4px 8px; }
+.channel-list li svg { flex-shrink: 0; color: #e1aa6d; }
+.channel-list li span { overflow-wrap: anywhere; }
+.empty-list { margin-top: 11px; color: #aeb4be; font-size: 14px; }

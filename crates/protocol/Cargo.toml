@@ -1,0 +1,13 @@
+[package]
+name = "protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+ts-rs = { version = "11", features = ["uuid-impl", "no-serde-warnings"] }
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

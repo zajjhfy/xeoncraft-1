@@ -1,0 +1,364 @@
+use crate::{
+    probe,
+    profile::{self, SavedProfile},
+};
+use protocol::native::{DesktopBootstrap, NativeError, ProbeResult, ServerProfile, SetupInfo};
+use std::{
+    path::PathBuf,
+    sync::{Mutex, MutexGuard},
+};
+use tauri::{
+    AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    http::{HeaderValue, StatusCode, header},
+    webview::NewWindowResponse,
+};
+
+const SETUP: &str = "setup";
+const MAIN: &str = "main";
+
+struct Runtime {
+    path: PathBuf,
+    prefilled: Option<String>,
+    locked: bool,
+    state: Mutex<ProfileState>,
+}
+
+struct ProfileState {
+    saved: Option<SavedProfile>,
+    pending: Option<ServerProfile>,
+    startup_error: Option<NativeError>,
+}
+
+impl Runtime {
+    fn state(&self) -> Result<MutexGuard<'_, ProfileState>, NativeError> {
+        self.state.lock().map_err(|_| NativeError::LocalSettings)
+    }
+
+    fn allowed(&self, origin: &str) -> bool {
+        !self.locked || self.prefilled.as_deref() == Some(origin)
+    }
+}
+
+#[tauri::command]
+fn setup_info(runtime: State<'_, Runtime>) -> Result<SetupInfo, NativeError> {
+    let state = runtime.state()?;
+    let saved = state
+        .saved
+        .as_ref()
+        .map(|settings| settings.server.origin.clone());
+    Ok(SetupInfo {
+        origin: saved
+            .filter(|origin| runtime.allowed(origin))
+            .or_else(|| runtime.prefilled.clone()),
+        locked: runtime.locked,
+        startup_error: state.startup_error,
+    })
+}
+
+#[tauri::command]
+async fn probe_server(
+    url: String,
+    runtime: State<'_, Runtime>,
+) -> Result<ProbeResult, NativeError> {
+    let origin = probe::canonical_origin(&url)?;
+    if !runtime.allowed(&origin) {
+        return Err(NativeError::ProfileLocked);
+    }
+    runtime.state()?.pending = None;
+    let result = probe::server(origin).await?;
+    runtime.state()?.pending = Some(ServerProfile {
+        origin: result.origin.clone(),
+        server_id: result.info.server_id,
+    });
+    Ok(result)
+}
+
+#[tauri::command]
+async fn activate_server(
+    url: String,
+    app: AppHandle,
+    runtime: State<'_, Runtime>,
+) -> Result<(), NativeError> {
+    let origin = probe::canonical_origin(&url)?;
+    if !runtime.allowed(&origin) {
+        return Err(NativeError::ProfileLocked);
+    }
+    let settings = {
+        let mut state = runtime.state()?;
+        let server = state
+            .pending
+            .take()
+            .filter(|server| server.origin == origin)
+            .ok_or(NativeError::ConfirmationRequired)?;
+        let restore_session = state
+            .saved
+            .as_ref()
+            .is_some_and(|saved| saved.server == server && saved.restore_session);
+        let settings = SavedProfile {
+            server,
+            restore_session,
+        };
+        profile::save(&runtime.path, &settings)?;
+        if let Some(previous) = &state.saved
+            && previous.server != settings.server
+        {
+            let _ = profile::forget(&previous.server);
+        }
+        state.saved = Some(settings.clone());
+        state.startup_error = None;
+        settings
+    };
+    transition(&app, MAIN, Some(&settings.server.origin), Some(SETUP))
+}
+
+#[tauri::command]
+async fn desktop_bootstrap(runtime: State<'_, Runtime>) -> Result<DesktopBootstrap, NativeError> {
+    let mut state = runtime.state()?;
+    let saved = state
+        .saved
+        .clone()
+        .ok_or(NativeError::ConfirmationRequired)?;
+    let (token, storage_unavailable) = if saved.restore_session {
+        match profile::session(&saved.server) {
+            Ok(token) => (token, false),
+            Err(_) => (None, true),
+        }
+    } else {
+        (None, false)
+    };
+    if saved.restore_session && token.is_none() {
+        let cleared = SavedProfile {
+            server: saved.server.clone(),
+            restore_session: false,
+        };
+        profile::save(&runtime.path, &cleared)?;
+        state.saved = Some(cleared);
+    }
+    Ok(DesktopBootstrap {
+        profile: saved.server,
+        token,
+        storage_unavailable,
+        can_change_server: !runtime.locked,
+    })
+}
+
+#[tauri::command]
+async fn remember_session(token: String, runtime: State<'_, Runtime>) -> Result<(), NativeError> {
+    let mut state = runtime.state()?;
+    let mut saved = state
+        .saved
+        .clone()
+        .ok_or(NativeError::ConfirmationRequired)?;
+    profile::remember(&saved.server, &token)?;
+    saved.restore_session = true;
+    if let Err(error) = profile::save(&runtime.path, &saved) {
+        let _ = profile::forget(&saved.server);
+        return Err(error);
+    }
+    state.saved = Some(saved);
+    Ok(())
+}
+
+#[tauri::command]
+async fn forget_session(runtime: State<'_, Runtime>) -> Result<(), NativeError> {
+    let mut state = runtime.state()?;
+    let mut saved = state
+        .saved
+        .clone()
+        .ok_or(NativeError::ConfirmationRequired)?;
+    saved.restore_session = false;
+    let result = profile::save(&runtime.path, &saved);
+    let deleted = profile::forget(&saved.server);
+    if result.is_ok() || deleted.is_ok() {
+        state.saved = Some(saved);
+    }
+    match (result, deleted) {
+        (Ok(()), deletion) => deletion,
+        (save, deletion) => save.or(deletion),
+    }
+}
+
+#[tauri::command]
+async fn switch_server(app: AppHandle, runtime: State<'_, Runtime>) -> Result<(), NativeError> {
+    if runtime.locked {
+        return Err(NativeError::ProfileLocked);
+    }
+    {
+        let mut state = runtime.state()?;
+        if state
+            .saved
+            .as_ref()
+            .is_some_and(|saved| saved.restore_session)
+        {
+            return Err(NativeError::SessionActive);
+        }
+        state.pending = None;
+    }
+    transition(&app, SETUP, None, Some(MAIN))
+}
+
+fn local_app_url(url: &url::Url) -> bool {
+    matches!(
+        (url.scheme(), url.host_str()),
+        ("tauri", Some("localhost")) | ("https", Some("tauri.localhost"))
+    ) && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn extend_csp(policy: &str, origin: &str) -> Option<String> {
+    let authority = origin.strip_prefix("https://")?;
+    let mut found = false;
+    let directives = policy
+        .split(';')
+        .map(|directive| {
+            let directive = directive.trim();
+            if directive.split_ascii_whitespace().next() != Some("connect-src") {
+                return directive.to_owned();
+            }
+            found = true;
+            format!("{directive} {origin} wss://{authority}")
+        })
+        .collect::<Vec<_>>();
+    found.then(|| directives.join("; "))
+}
+
+fn transition(
+    app: &AppHandle,
+    label: &str,
+    origin: Option<&str>,
+    previous: Option<&str>,
+) -> Result<(), NativeError> {
+    let origin = origin.map(str::to_owned);
+    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+        .title("Xeoncraft")
+        .inner_size(980.0, 660.0)
+        .min_inner_size(570.0, 490.0)
+        .visible(false)
+        .use_https_scheme(true)
+        .on_navigation(local_app_url)
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_web_resource_request(move |_, response| {
+            let Some(origin) = &origin else { return };
+            if !response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .is_some_and(|value| value.as_bytes().starts_with(b"text/html"))
+            {
+                return;
+            }
+            let policy = response
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| extend_csp(value, origin))
+                .and_then(|value| HeaderValue::from_str(&value).ok());
+            if let Some(policy) = policy {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_SECURITY_POLICY, policy);
+            } else {
+                *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+                response.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/plain; charset=utf-8"),
+                );
+                *response.body_mut() = b"Unable to apply the server connection policy."
+                    .as_slice()
+                    .into();
+            }
+        });
+    // Match the native probe's direct connection in both Windows WebViews.
+    #[cfg(target_os = "windows")]
+    let window = window.additional_browser_args(concat!(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection ",
+        "--autoplay-policy=no-user-gesture-required ",
+        "--no-proxy-server",
+    ));
+    let window: WebviewWindow = window.build().map_err(|_| NativeError::Window)?;
+    if let Some(old) = previous.and_then(|label| app.get_webview_window(label)) {
+        old.destroy().map_err(|_| NativeError::Window)?;
+    }
+    window.show().map_err(|_| NativeError::Window)?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
+async fn start(app: AppHandle, saved: Option<SavedProfile>) -> Result<(), NativeError> {
+    let runtime = app.state::<Runtime>();
+    if let Some(saved) = saved.filter(|saved| runtime.allowed(&saved.server.origin)) {
+        let error = match probe::server(saved.server.origin.clone()).await {
+            Ok(result) if result.info.server_id == saved.server.server_id => {
+                return transition(&app, MAIN, Some(&saved.server.origin), None);
+            }
+            Ok(_) => NativeError::ServerChanged,
+            Err(error) => error,
+        };
+        runtime.state()?.startup_error = Some(error);
+    }
+    transition(&app, SETUP, None, None)
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let locked = option_env!("XEON_LOCK_SERVER") == Some("1");
+            let prefilled = option_env!("XEON_PREFILL_SERVER")
+                .map(probe::canonical_origin)
+                .transpose()
+                .map_err(|_| std::io::Error::other("invalid XEON_PREFILL_SERVER"))?;
+            if locked && prefilled.is_none() {
+                return Err(
+                    std::io::Error::other("XEON_LOCK_SERVER requires XEON_PREFILL_SERVER").into(),
+                );
+            }
+            let path = app.path().app_config_dir()?.join("server-profile.json");
+            let (saved, startup_error) = match profile::load(&path) {
+                Ok(saved) => (saved, None),
+                Err(error) => (None, Some(error)),
+            };
+            app.manage(Runtime {
+                path,
+                prefilled,
+                locked,
+                state: Mutex::new(ProfileState {
+                    saved: saved.clone(),
+                    pending: None,
+                    startup_error,
+                }),
+            });
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = start(handle.clone(), saved).await {
+                    eprintln!("Failed to start the local client: {error:?}");
+                    handle.exit(1);
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            setup_info,
+            probe_server,
+            activate_server,
+            desktop_bootstrap,
+            remember_session,
+            forget_session,
+            switch_server,
+        ])
+        .run(tauri::generate_context!())
+        .expect("run Xeoncraft desktop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caps_a_profile_to_its_specific_http_and_websocket_origin() {
+        assert_eq!(
+            extend_csp("default-src 'none'; script-src 'self' 'nonce-test'; connect-src ipc: https://ipc.localhost", "https://host.ts.net:8443").unwrap(),
+            "default-src 'none'; script-src 'self' 'nonce-test'; connect-src ipc: https://ipc.localhost https://host.ts.net:8443 wss://host.ts.net:8443"
+        );
+        assert!(extend_csp("default-src 'none'", "https://host.ts.net").is_none());
+    }
+}

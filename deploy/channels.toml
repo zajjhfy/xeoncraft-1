@@ -1,0 +1,11 @@
+[[channels]]
+slug = "general"
+name = "общий"
+kind = "text"
+position = 10
+
+[[channels]]
+slug = "voice"
+name = "Гостиная"
+kind = "voice"
+position = 20

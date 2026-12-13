@@ -1,0 +1,253 @@
+use crate::{Database, auth, channels, config::Config};
+use axum::{
+    Json, Router,
+    extract::{ConnectInfo, DefaultBodyLimit, Request, State, rejection::JsonRejection},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use protocol::{
+    ApiError, ErrorCode, PROTOCOL_VERSION, ServerInfo,
+    auth::{RedeemRequest, SessionGrant},
+    channels::Bootstrap,
+};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tower_http::{
+    cors::{AllowOrigin, CorsLayer},
+    set_header::SetResponseHeaderLayer,
+};
+
+const REDEEM_WINDOW: Duration = Duration::from_secs(60);
+const MAX_RATE_BUCKETS: usize = 4096;
+
+#[derive(Clone)]
+struct AppState {
+    db: Arc<Database>,
+    allowed_origins: Arc<[HeaderValue]>,
+    trusted_caddy_ip: IpAddr,
+    limiter: Arc<RedeemLimiter>,
+}
+
+pub fn router(db: Database, config: &Config) -> Router {
+    let state = AppState {
+        db: Arc::new(db),
+        allowed_origins: config.allowed_origins.clone().into(),
+        trusted_caddy_ip: config.trusted_caddy_ip,
+        limiter: Arc::new(RedeemLimiter {
+            max_attempts: config.redeem_attempts,
+            buckets: Mutex::default(),
+        }),
+    };
+    let application = Router::new()
+        .route("/api/v1/auth/redeem", post(redeem))
+        .route("/api/v1/auth/logout", post(logout))
+        .route("/api/v1/bootstrap", get(bootstrap))
+        .route_layer(middleware::from_fn_with_state(state.clone(), verify_origin));
+    Router::new()
+        .merge(application)
+        .route("/api/v1/server", get(server_info))
+        .route("/health/ready", get(ready))
+        .layer(DefaultBodyLimit::max(4096))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        ))
+        .layer(
+            CorsLayer::new()
+                .allow_origin(AllowOrigin::list(config.allowed_origins.clone()))
+                .allow_methods([Method::GET, Method::POST])
+                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+                .expose_headers([header::RETRY_AFTER]),
+        )
+        .with_state(state)
+}
+
+async fn verify_origin(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    if single_header(request.headers(), header::ORIGIN.as_str())
+        .is_some_and(|origin| state.allowed_origins.contains(origin))
+    {
+        next.run(request).await
+    } else {
+        ApiFailure::new(StatusCode::FORBIDDEN, ErrorCode::OriginForbidden).into_response()
+    }
+}
+
+async fn server_info(State(state): State<AppState>) -> Json<ServerInfo> {
+    Json(ServerInfo {
+        server_id: state.db.server_id,
+        protocol_version: PROTOCOL_VERSION,
+    })
+}
+
+async fn ready(State(state): State<AppState>) -> Result<StatusCode, ApiFailure> {
+    sqlx::query("SELECT 1")
+        .execute(&state.db.pool)
+        .await
+        .map_err(ApiFailure::internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn redeem(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    payload: Result<Json<RedeemRequest>, JsonRejection>,
+) -> Result<Json<SessionGrant>, ApiFailure> {
+    let ip = client_ip(&headers, peer.ip(), state.trusted_caddy_ip)
+        .ok_or_else(ApiFailure::unavailable)?;
+    state.limiter.check(ip)?;
+    let Json(request) = payload.map_err(|_| ApiFailure::invalid_request())?;
+    let grant = auth::redeem(&state.db.pool, request)
+        .await
+        .map_err(|error| match error {
+            auth::RedeemError::InvalidRequest => ApiFailure::invalid_request(),
+            auth::RedeemError::InvalidCode => {
+                ApiFailure::new(StatusCode::BAD_REQUEST, ErrorCode::CodeInvalid)
+            }
+            auth::RedeemError::Internal(error) => ApiFailure::internal(error),
+        })?;
+    Ok(Json(grant))
+}
+
+async fn bootstrap(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Bootstrap>, ApiFailure> {
+    let user = auth::session_user(&state.db.pool, bearer(&headers)?)
+        .await
+        .map_err(ApiFailure::internal)?
+        .ok_or_else(ApiFailure::session_invalid)?;
+    let channels = channels::list(&state.db.pool)
+        .await
+        .map_err(ApiFailure::internal)?;
+    Ok(Json(Bootstrap { user, channels }))
+}
+
+async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiFailure> {
+    if auth::logout(&state.db.pool, bearer(&headers)?)
+        .await
+        .map_err(ApiFailure::internal)?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiFailure::session_invalid())
+    }
+}
+
+fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a HeaderValue> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?;
+    values.next().is_none().then_some(value)
+}
+
+fn bearer(headers: &HeaderMap) -> Result<&str, ApiFailure> {
+    single_header(headers, header::AUTHORIZATION.as_str())
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or_else(ApiFailure::session_invalid)
+}
+
+fn client_ip(headers: &HeaderMap, socket_ip: IpAddr, trusted_ip: IpAddr) -> Option<IpAddr> {
+    if socket_ip.to_canonical() != trusted_ip {
+        return None;
+    }
+    single_header(headers, "x-real-ip")?
+        .to_str()
+        .ok()?
+        .parse::<IpAddr>()
+        .ok()
+        .map(|ip| ip.to_canonical())
+}
+
+struct RedeemLimiter {
+    max_attempts: usize,
+    buckets: Mutex<HashMap<IpAddr, Bucket>>,
+}
+
+struct Bucket {
+    until: Instant,
+    attempts: usize,
+}
+
+impl RedeemLimiter {
+    fn check(&self, ip: IpAddr) -> Result<(), ApiFailure> {
+        let now = Instant::now();
+        let mut buckets = self.buckets.lock().map_err(|_| ApiFailure::unavailable())?;
+        if buckets.len() >= MAX_RATE_BUCKETS && !buckets.contains_key(&ip) {
+            buckets.retain(|_, bucket| bucket.until > now);
+            if buckets.len() >= MAX_RATE_BUCKETS {
+                return Err(ApiFailure::unavailable());
+            }
+        }
+        let fresh = || Bucket {
+            until: now + REDEEM_WINDOW,
+            attempts: 0,
+        };
+        let bucket = buckets.entry(ip).or_insert_with(fresh);
+        if bucket.until <= now {
+            *bucket = fresh();
+        }
+        if bucket.attempts >= self.max_attempts {
+            let millis = (bucket.until - now).as_millis();
+            let mut error = ApiFailure::new(StatusCode::TOO_MANY_REQUESTS, ErrorCode::RateLimited);
+            error.retry_after = Some(millis.div_ceil(1000).max(1) as u64);
+            return Err(error);
+        }
+        bucket.attempts += 1;
+        Ok(())
+    }
+}
+
+struct ApiFailure {
+    status: StatusCode,
+    code: ErrorCode,
+    retry_after: Option<u64>,
+}
+
+impl ApiFailure {
+    fn new(status: StatusCode, code: ErrorCode) -> Self {
+        Self {
+            status,
+            code,
+            retry_after: None,
+        }
+    }
+
+    fn invalid_request() -> Self {
+        Self::new(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest)
+    }
+
+    fn session_invalid() -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, ErrorCode::SessionInvalid)
+    }
+
+    fn unavailable() -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Unavailable)
+    }
+
+    fn internal(error: impl std::fmt::Display) -> Self {
+        tracing::error!(%error, "application operation failed");
+        Self::unavailable()
+    }
+}
+
+impl IntoResponse for ApiFailure {
+    fn into_response(self) -> Response {
+        let mut result = (self.status, Json(ApiError { code: self.code })).into_response();
+        if let Some(seconds) = self.retry_after {
+            result
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+        }
+        result
+    }
+}

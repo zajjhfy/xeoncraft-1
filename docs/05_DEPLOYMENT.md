@@ -28,8 +28,34 @@ Compose явно передаёт переменные контейнерам. �
 ### Доверенная цепочка клиентского IP
 
 - На выделенном входе для Serve Caddy принимает `X-Forwarded-For` только от настроенного непосредственного peer. После проброса loopback-порта через Docker это может быть адрес шлюза контейнера. Используй фактический адрес этого peer, узкий список `trusted_proxies` и разбор справа налево через `trusted_proxies_strict`. Публичный вход Caddy определяет IP по входящему соединению.
+- Caddy и LiveKit используют одну общую bridge-сеть `edge`. На Docker Desktop запрос на опубликованный loopback-порт Caddy приходит через шлюз этой сети. Это позволяет указать в списке доверия конкретный шлюз, который по умолчанию имеет адрес `172.30.78.1`.
 - Caddy перезаписывает `X-Real-IP` одним проверенным IP клиента. Если Serve не передал корректный адрес или цепочка доверия не подтверждена, Caddy не подставляет адрес шлюза в качестве клиента. Axum принимает `X-Real-IP` только от адреса Caddy в выделенной внутренней сети Compose. Порт Axum не публикуется на хосте. [Caddy trusted proxies](https://caddyserver.com/docs/caddyfile/options#trusted-proxies) · [Заголовки reverse_proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#headers)
+- Во внутренней сети `application` статический адрес Caddy `172.30.77.2` находится вне динамического диапазона `172.30.77.8/29`. Для другой подсети согласуйте `XEON_APP_SUBNET`, `XEON_APP_IP_RANGE` и `CADDY_APP_IP`. После изменения диапазона пересоздайте сеть через `docker compose down` и `docker compose up -d --wait`. Команда `down` без флага удаления томов сохраняет SQLite. [Статические адреса и динамический диапазон Docker](https://docs.docker.com/reference/cli/docker/network/connect/)
 - На стенде хост и ВМ должны расходовать отдельные лимиты через один адрес MagicDNS. Проверить, что подставленные клиентом `X-Real-IP` и `X-Forwarded-For` не меняют ключ лимитера, а недостоверный адрес даёт `503` вместо погашения кода. [Ответы API](04_PROTOCOL.md)
+
+### Запуск Среза 1 на Windows
+
+1. Подключить хост и ВМ к одному tailnet и включить MagicDNS и HTTPS Certificates. На хосте установить Docker Desktop в режиме Linux-контейнеров с Compose 2.33 или новее.
+2. Скопировать `.env.example` в `.env`. Вписать IP хоста из `tailscale ip -4` в `LIVEKIT_BIND_IP` и `LIVEKIT_NODE_IP`, а в `LIVEKIT_API_SECRET` — приватный случайный секрет длиной не менее 32 символов. Настроить `deploy/channels.toml` до первой инициализации тома.
+3. Из корня репозитория запустить стек и включить Serve из PowerShell с правами администратора.
+
+   ```powershell
+   docker compose up -d --build --wait
+   tailscale serve --bg --https=443 http://127.0.0.1:8080
+   tailscale serve status
+   docker compose exec -T server xeoncraft-admin invite create --uses 2
+   ```
+
+4. Собрать установщик. Запустить его на хосте и в ВМ, ввести один HTTPS-адрес из `tailscale serve status` и зарегистрировать два аккаунта по инвайту на два использования. Проверить каталог и восстановление сессии после закрытия и запуска.
+
+   ```powershell
+   pnpm --dir apps/desktop/ui install --frozen-lockfile
+   pnpm --dir apps/desktop/ui desktop:build
+   ```
+
+   Windows-установщик находится в `target/release/bundle/nsis/`. Для предзаполнения адреса укажите `XEON_PREFILL_SERVER` в окружении сборки, а для фиксированного адреса дополнительно задайте `XEON_LOCK_SERVER=1`. Для повторного входа по другой сессии администратор получает идентификатор через `docker compose exec -T server xeoncraft-admin users` и создаёт персональный код командой `docker compose exec -T server xeoncraft-admin login-code create --user-id <UUID>`.
+
+Если адрес проходит проверку, а погашение возвращает `503`, открыть `docker compose logs --tail 30 caddy` и сверить `remote_ip` и `client_ip` у запроса. Для входа Serve через Docker Desktop при несовпадении разрешённого адреса указать наблюдаемый адрес непосредственного узла в `TAILSCALE_PROXY_PEERS` с маской `/32` или `/128`, убедиться, что публикация Caddy ограничена loopback, и применить конфигурацию командой `docker compose up -d caddy`. Успешная цепочка покажет в `client_ip` адрес конкретного узла tailnet.
 
 ## Локальный тест с двумя клиентами
 

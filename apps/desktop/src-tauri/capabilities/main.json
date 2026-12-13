@@ -1,0 +1,11 @@
+{
+  "identifier": "main",
+  "description": "Access the active profile and its session",
+  "windows": ["main"],
+  "permissions": [
+    "allow-desktop-bootstrap",
+    "allow-remember-session",
+    "allow-forget-session",
+    "allow-switch-server"
+  ]
+}

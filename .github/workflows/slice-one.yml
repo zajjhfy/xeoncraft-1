@@ -1,0 +1,75 @@
+name: Slice 1
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.24.0
+      - name: Install Linux build prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libssl-dev libdbus-1-dev librsvg2-dev patchelf
+      - name: Install Rust and project dependencies
+        run: |
+          rustup show active-toolchain
+          npm install --global pnpm@11.25.0
+          pnpm --dir apps/desktop/ui install --frozen-lockfile
+      - name: Check frontend and prepare bundled assets
+        run: |
+          pnpm --dir apps/desktop/ui lint
+          pnpm --dir apps/desktop/ui typecheck
+          pnpm --dir apps/desktop/ui test
+          pnpm --dir apps/desktop/ui build
+      - name: Check workspace and wire contracts
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+          cargo run --locked -p protocol --bin export-ts -- --check
+      - name: Build Tauri package
+        run: pnpm --dir apps/desktop/ui desktop:build
+      - name: Upload desktop package
+        uses: actions/upload-artifact@v6
+        with:
+          name: xeoncraft-${{ matrix.os }}
+          path: target/release/bundle/
+          if-no-files-found: error
+
+  compose:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Validate and start Compose
+        run: |
+          docker compose --env-file deploy/.env.ci config -q
+          docker compose --env-file deploy/.env.ci up -d --build --wait --wait-timeout 120
+      - name: Verify the HTTPS access flow
+        run: |
+          for attempt in $(seq 1 20); do
+            if docker compose --env-file deploy/.env.ci cp caddy:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/xeon-root.crt" && curl --fail --silent --cacert "$RUNNER_TEMP/xeon-root.crt" https://localhost:18080/health/ready; then
+              break
+            fi
+            sleep 1
+          done
+          python deploy/smoke.py --ca-file "$RUNNER_TEMP/xeon-root.crt"
+      - name: Show startup diagnostics on failure
+        if: failure()
+        run: docker compose --env-file deploy/.env.ci logs --tail 60
+      - name: Shut down the test stack
+        if: always()
+        run: docker compose --env-file deploy/.env.ci down -v

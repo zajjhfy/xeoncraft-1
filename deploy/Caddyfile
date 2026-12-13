@@ -1,0 +1,59 @@
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+	servers {
+		trusted_proxies static {$TAILSCALE_PROXY_PEERS:127.0.0.1/32 ::1/128}
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+	}
+}
+
+{$CADDY_SITE:http://:8080} {
+	bind {$CADDY_BIND:0.0.0.0} 
+	{$CADDY_TLS:}
+	log {
+		format filter {
+			request>uri delete
+			request>headers delete
+			resp_headers delete
+		}
+	}
+	log_skip /rtc*
+
+	@verified_redeem {
+		path /api/v1/auth/redeem
+		remote_ip {$TAILSCALE_PROXY_PEERS:127.0.0.1/32 ::1/128}
+		client_ip 100.64.0.0/10 fd7a:115c:a1e0::/48
+	}
+	@application path /api/v1/* /health/ready
+	@signaling {
+		path /rtc /rtc/*
+		expression `{http.request.header.Origin} in ['https://tauri.localhost', 'tauri://localhost']`
+	}
+
+	route {
+		handle @verified_redeem {
+			reverse_proxy {$APP_UPSTREAM:server:3000} {
+				header_up X-Real-IP {client_ip}
+			}
+		}
+		handle @application {
+			reverse_proxy {$APP_UPSTREAM:server:3000} {
+				header_up -X-Real-IP
+			}
+		}
+		handle @signaling {
+			reverse_proxy {$LIVEKIT_UPSTREAM:livekit:7880} {
+				header_down Access-Control-Allow-Origin {http.request.header.Origin}
+				header_down +Vary Origin
+			}
+		}
+		handle /rtc* {
+			respond 403
+		}
+		handle {
+			respond 404
+		}
+	}
+}
