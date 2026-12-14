@@ -1,8 +1,10 @@
 import type {
-  ApiError, Bootstrap, RedeemRequest, ServerProfile, SessionGrant,
+  ApiError, Bootstrap, Message, MessagePage, MessagePageQuery, RedeemRequest, SendMessageRequest,
+  ServerProfile, SessionGrant,
 } from "../generated/protocol";
 
-type Route = "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap";
+type MessageRoute = `/api/v1/channels/${string}/messages`;
+type Route = "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap" | MessageRoute;
 
 export class HttpError extends Error {
   constructor(
@@ -17,12 +19,19 @@ export class HttpError extends Error {
 async function request(
   profile: ServerProfile,
   route: Route,
-  options: { token?: string; body?: RedeemRequest; method?: "GET" | "POST" } = {},
+  options: {
+    token?: string;
+    body?: RedeemRequest | SendMessageRequest;
+    method?: "GET" | "POST";
+    query?: URLSearchParams;
+  } = {},
 ): Promise<Response> {
   const headers = new Headers({ Accept: "application/json" });
   if (options.token) headers.set("Authorization", `Bearer ${options.token}`);
   if (options.body) headers.set("Content-Type", "application/json");
-  const response = await fetch(new URL(route, profile.origin), {
+  const url = new URL(route, profile.origin);
+  if (options.query) url.search = options.query.toString();
+  const response = await fetch(url, {
     method: options.method ?? "GET",
     body: options.body ? JSON.stringify(options.body) : undefined,
     headers,
@@ -66,4 +75,57 @@ export async function bootstrap(profile: ServerProfile, token: string): Promise<
 
 export async function logout(profile: ServerProfile, token: string): Promise<void> {
   await request(profile, "/api/v1/auth/logout", { method: "POST", token });
+}
+
+function messageRoute(channelId: string): MessageRoute {
+  return `/api/v1/channels/${encodeURIComponent(channelId)}/messages`;
+}
+
+function isCursor(value: unknown): value is string {
+  return typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value);
+}
+
+function isMessage(value: unknown, channelId: string): value is Message {
+  if (!value || typeof value !== "object") return false;
+  const message = value as Partial<Message>;
+  return message.channel_id === channelId && typeof message.id === "string"
+    && typeof message.client_message_id === "string" && isCursor(message.seq)
+    && message.seq !== "0" && typeof message.body === "string"
+    && typeof message.created_at === "string" && Number.isFinite(Date.parse(message.created_at))
+    && typeof message.author?.id === "string" && typeof message.author.display_name === "string";
+}
+
+export async function readMessages(
+  profile: ServerProfile, token: string, channelId: string, page: MessagePageQuery = {},
+): Promise<MessagePage> {
+  const query = new URLSearchParams();
+  if (page.before !== undefined) query.set("before", page.before);
+  if (page.after !== undefined) query.set("after", page.after);
+  if (page.until !== undefined) query.set("until", page.until);
+  if (page.limit !== undefined) query.set("limit", String(page.limit));
+  const response = await request(profile, messageRoute(channelId), { token, query });
+  const result = await response.json() as Partial<MessagePage> | null;
+  if (!result || !Array.isArray(result.messages)
+    || !result.messages.every((message) => isMessage(message, channelId))
+    || !isCursor(result.snapshot_seq)
+    || (result.next_before !== null && !isCursor(result.next_before))
+    || (result.next_after !== null && !isCursor(result.next_after))) {
+    throw new Error("Сервер вернул некорректную страницу сообщений.");
+  }
+  return {
+    messages: result.messages, snapshot_seq: result.snapshot_seq,
+    next_before: result.next_before, next_after: result.next_after,
+  };
+}
+
+export async function sendMessage(
+  profile: ServerProfile, token: string, channelId: string, body: SendMessageRequest,
+): Promise<Message> {
+  const response = await request(profile, messageRoute(channelId), { token, method: "POST", body });
+  const message: unknown = await response.json();
+  if (!isMessage(message, channelId) || message.client_message_id !== body.client_message_id
+    || message.body !== body.body) {
+    throw new Error("Сервер вернул некорректное подтверждение отправки.");
+  }
+  return message;
 }

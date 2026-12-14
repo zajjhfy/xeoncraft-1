@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod channels;
+pub mod messages;
 pub mod native;
 
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,9 @@ pub enum ErrorCode {
     CodeInvalid,
     SessionInvalid,
     OriginForbidden,
+    ChannelNotFound,
+    ChannelNotText,
+    MessageConflict,
     RateLimited,
     Unavailable,
 }

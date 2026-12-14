@@ -1,7 +1,10 @@
-use crate::{Database, auth, channels, config::Config};
+use crate::{Database, auth, channels, config::Config, messages};
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, DefaultBodyLimit, Request, State, rejection::JsonRejection},
+    extract::{
+        ConnectInfo, DefaultBodyLimit, Path, Query, Request, State,
+        rejection::{JsonRejection, PathRejection, QueryRejection},
+    },
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -11,6 +14,9 @@ use protocol::{
     ApiError, ErrorCode, PROTOCOL_VERSION, ServerInfo,
     auth::{RedeemRequest, SessionGrant},
     channels::Bootstrap,
+    messages::{
+        MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, SendMessageRequest,
+    },
 };
 use std::{
     collections::HashMap,
@@ -22,6 +28,7 @@ use tower_http::{
     cors::{AllowOrigin, CorsLayer},
     set_header::SetResponseHeaderLayer,
 };
+use uuid::Uuid;
 
 const REDEEM_WINDOW: Duration = Duration::from_secs(60);
 const MAX_RATE_BUCKETS: usize = 4096;
@@ -48,6 +55,14 @@ pub fn router(db: Database, config: &Config) -> Router {
         .route("/api/v1/auth/redeem", post(redeem))
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/bootstrap", get(bootstrap))
+        .route(
+            "/api/v1/channels/{channel_id}/messages",
+            get(list_messages).merge(
+                post(send_message)
+                    // JSON may encode each byte as a six-byte escape before decoding.
+                    .layer(DefaultBodyLimit::max(MAX_MESSAGE_BODY_BYTES * 6 + 512)),
+            ),
+        )
         .route_layer(middleware::from_fn_with_state(state.clone(), verify_origin));
     Router::new()
         .merge(application)
@@ -141,6 +156,36 @@ async fn logout(
     } else {
         Err(ApiFailure::session_invalid())
     }
+}
+
+async fn list_messages(
+    State(state): State<AppState>,
+    path: Result<Path<Uuid>, PathRejection>,
+    query: Result<Query<MessagePageQuery>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Json<MessagePage>, ApiFailure> {
+    let token = bearer(&headers)?;
+    let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
+    let Query(query) = query.map_err(|_| ApiFailure::invalid_request())?;
+    Ok(Json(
+        messages::page(&state.db.pool, token, channel_id, query).await?,
+    ))
+}
+
+async fn send_message(
+    State(state): State<AppState>,
+    path: Result<Path<Uuid>, PathRejection>,
+    headers: HeaderMap,
+    payload: Result<Json<SendMessageRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<Message>), ApiFailure> {
+    let token = bearer(&headers)?;
+    let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
+    let Json(request) = payload.map_err(|_| ApiFailure::invalid_request())?;
+    let result = match messages::send(&state.db.pool, token, channel_id, request).await? {
+        messages::SendOutcome::Created(message) => (StatusCode::CREATED, Json(message)),
+        messages::SendOutcome::Existing(message) => (StatusCode::OK, Json(message)),
+    };
+    Ok(result)
 }
 
 fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a HeaderValue> {
@@ -249,5 +294,23 @@ impl IntoResponse for ApiFailure {
                 .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
         }
         result
+    }
+}
+
+impl From<messages::MessageError> for ApiFailure {
+    fn from(error: messages::MessageError) -> Self {
+        use messages::MessageError;
+        match error {
+            MessageError::InvalidRequest => Self::invalid_request(),
+            MessageError::InvalidSession => Self::session_invalid(),
+            MessageError::ChannelNotFound => {
+                Self::new(StatusCode::NOT_FOUND, ErrorCode::ChannelNotFound)
+            }
+            MessageError::ChannelNotText => {
+                Self::new(StatusCode::FORBIDDEN, ErrorCode::ChannelNotText)
+            }
+            MessageError::Conflict => Self::new(StatusCode::CONFLICT, ErrorCode::MessageConflict),
+            MessageError::Internal(error) => Self::internal(error),
+        }
     }
 }

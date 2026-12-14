@@ -2,9 +2,10 @@ import { ArrowRight, Hash, KeyRound, LogOut, Server, Volume2 } from "lucide-reac
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Button } from "../components/ui/button";
-import type { Bootstrap, ChannelKind, RedeemRequest } from "../generated/protocol";
+import type { Bootstrap, ChannelKind, RedeemRequest, ServerProfile } from "../generated/protocol";
 import { nativeMessage, switchServer } from "../native/desktop";
 import { useSession } from "./session";
+import { TextChannel } from "./text-channel";
 
 function SignIn() {
   const { desktop, busy, error, notice, signIn } = useSession();
@@ -87,7 +88,12 @@ function SignIn() {
   );
 }
 
-function ChannelList({ data, kind }: { data: Bootstrap; kind: ChannelKind }) {
+function ChannelList({ data, kind, activeId, select }: {
+  data: Bootstrap;
+  kind: ChannelKind;
+  activeId?: string;
+  select?: (id: string) => void;
+}) {
   const isText = kind === "text";
   const Icon = isText ? Hash : Volume2;
   const channels = data.channels.filter((channel) => channel.kind === kind);
@@ -97,11 +103,49 @@ function ChannelList({ data, kind }: { data: Bootstrap; kind: ChannelKind }) {
       {channels.length ? (
         <ul className="channel-list">
           {channels.map(({ id, name }) => (
-            <li key={id}><Icon size={18} aria-hidden="true" /><span>{name}</span></li>
+            <li key={id}>
+              {select ? (
+                <button type="button" aria-pressed={id === activeId} onClick={() => select(id)}>
+                  <Icon size={18} aria-hidden="true" /><span>{name}</span>
+                </button>
+              ) : (
+                <div><Icon size={18} aria-hidden="true" /><span>{name}</span></div>
+              )}
+            </li>
           ))}
         </ul>
       ) : <p className="empty-list">Нет каналов</p>}
     </section>
+  );
+}
+
+function ChannelWorkspace({ data, profile, token, disabled }: {
+  data: Bootstrap;
+  profile: ServerProfile;
+  token: string;
+  disabled: boolean;
+}) {
+  const firstText = data.channels.find((channel) => channel.kind === "text");
+  const [activeId, setActiveId] = useState(firstText?.id);
+  const [openedIds, setOpenedIds] = useState(firstText ? [firstText.id] : []);
+  function select(id: string) {
+    setActiveId(id);
+    setOpenedIds((opened) => opened.includes(id) ? opened : [...opened, id]);
+  }
+
+  return (
+    <div className="chat-workspace">
+      <nav className="channel-sidebar" aria-label="Каналы">
+        <ChannelList data={data} kind="text" activeId={activeId} select={select} />
+        <ChannelList data={data} kind="voice" />
+      </nav>
+      {data.channels.filter((channel) => openedIds.includes(channel.id)).map((channel) => (
+        <TextChannel
+          key={channel.id} channel={channel} profile={profile} token={token}
+          active={channel.id === activeId} disabled={disabled}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -126,7 +170,7 @@ export function ServerScreen() {
       </main>
     );
   }
-  if (!data) return <SignIn />;
+  if (!data || !token) return <SignIn />;
 
   return (
     <main className="server-page">
@@ -145,14 +189,8 @@ export function ServerScreen() {
           </Button>
         </div>
       </header>
-      <div className="server-content">
-        <h1>Каналы</h1>
-        {notice && <p className="notice mb-4" role="status">{notice}</p>}
-        <div className="channel-grid">
-          <ChannelList data={data} kind="text" />
-          <ChannelList data={data} kind="voice" />
-        </div>
-      </div>
+      {notice && <p className="notice server-notice" role="status">{notice}</p>}
+      <ChannelWorkspace data={data} profile={desktop.profile} token={token} disabled={busy} />
     </main>
   );
 }

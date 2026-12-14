@@ -1,4 +1,4 @@
-"""Check slice 1 through HTTPS using synthetic Serve headers on the CI loopback listener."""
+"""Check access and text chat through HTTPS on the CI loopback listener."""
 
 import argparse
 import json
@@ -18,7 +18,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def smoke(base_url, ca_file, admin):
+def smoke(base_url, ca_file, admin, restart=None):
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         NoRedirect(),
@@ -84,6 +84,32 @@ def smoke(base_url, ca_file, admin):
     assert {channel["kind"] for channel in screen["channels"]} == {"text", "voice"}
     assert screen["user"]["display_name"] == "CI Test"
     user_id = screen["user"]["id"]
+    text_id = next(channel["id"] for channel in screen["channels"] if channel["kind"] == "text")
+    channel = f"/api/v1/channels/{text_id}/messages"
+    first_message = {"client_message_id": str(uuid.uuid4()), "body": "первое сообщение"}
+    created, _ = request("POST", channel, 201, headers=bearer, body=first_message)
+    assert created["seq"] == "1"
+    assert created["author"]["id"] == user_id
+    replay, _ = request("POST", channel, 200, headers=bearer, body=first_message)
+    assert replay == created
+    conflict, _ = request("POST", channel, 409, headers=bearer, body={**first_message, "body": "изменено"})
+    assert conflict["code"] == "MESSAGE_CONFLICT"
+    second_message, _ = request("POST", channel, 201, headers=bearer, body={
+        "client_message_id": str(uuid.uuid4()), "body": "второе сообщение",
+    })
+    latest, _ = request("GET", channel + "?limit=1", 200, headers=bearer)
+    assert latest["messages"] == [second_message] and latest["next_before"] == "2"
+    history, _ = request("GET", channel + "?before=2", 200, headers=bearer)
+    assert history["messages"] == [created] and history["next_before"] is None
+    catch_up, _ = request("GET", channel + "?after=0&until=1", 200, headers=bearer)
+    assert catch_up["messages"] == [created] and catch_up["snapshot_seq"] == "1"
+    if restart:
+        restart()
+        installation, _ = request("GET", "/api/v1/server", 200)
+        assert installation == info
+        persisted, _ = request("GET", channel, 200, headers=bearer)
+        assert persisted["messages"] == [created, second_message] and persisted["snapshot_seq"] == "2"
+
     code = issue("login-code", "create", "--user-id", user_id)
     second, _ = request("POST", REDEEM, 200, headers=guest, body={"purpose": "device_login", "code": code})
     session = {"Origin": ORIGIN, "Authorization": "Bearer " + second["token"]}
@@ -96,7 +122,9 @@ def smoke(base_url, ca_file, admin):
     session_id, = [line.split("\t")[0] for line in records if line.endswith("\t-")]
     issue("revoke-session", "--session-id", session_id)
     request("GET", "/api/v1/bootstrap", 401, headers=session)
-    print("HTTPS smoke passed: probe, CORS, proxy IP, rate limit, invite, login, channels, logout, revoke.")
+    print("HTTPS smoke passed: access, channels, message send/replay/conflict, pagination.")
+    if restart:
+        print("Messages, active session and server ID survived a Compose server restart.")
 
 
 if __name__ == "__main__":
@@ -104,8 +132,19 @@ if __name__ == "__main__":
     parser.add_argument("--base-url", default="https://localhost:18080")
     parser.add_argument("--ca-file", required=True)
     parser.add_argument("--admin", help="Path to a local admin binary instead of Docker Compose")
+    parser.add_argument("--project-name", help="Compose project containing the test server")
+    parser.add_argument("--restart-server", action="store_true", help="Verify history across a Compose restart")
     args = parser.parse_args()
-    admin = [args.admin] if args.admin else [
-        "docker", "compose", "--env-file", "deploy/.env.ci", "exec", "-T", "server", "xeoncraft-admin",
-    ]
-    smoke(args.base_url.rstrip("/"), args.ca_file, admin)
+    if args.admin and args.restart_server:
+        parser.error("--restart-server requires Docker Compose")
+    compose = ["docker", "compose", "--env-file", "deploy/.env.ci"]
+    if args.project_name:
+        compose += ["--project-name", args.project_name]
+    admin = [args.admin] if args.admin else [*compose, "exec", "-T", "server", "xeoncraft-admin"]
+
+    def restart_server():
+        subprocess.run([*compose, "restart", "server"], check=True, timeout=60)
+        subprocess.run([*compose, "up", "-d", "--no-deps", "--wait", "--wait-timeout", "60", "server"],
+                       check=True, timeout=90)
+
+    smoke(args.base_url.rstrip("/"), args.ca_file, admin, restart_server if args.restart_server else None)

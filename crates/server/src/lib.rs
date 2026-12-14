@@ -2,6 +2,7 @@ pub mod auth;
 mod channels;
 pub mod config;
 pub mod http;
+mod messages;
 
 use anyhow::{Context, Result};
 use config::Config;

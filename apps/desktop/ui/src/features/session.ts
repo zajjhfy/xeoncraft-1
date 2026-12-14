@@ -12,6 +12,7 @@ type SessionState = {
   notice: string;
   initialize: () => Promise<void>;
   openServer: () => Promise<void>;
+  expireSession: (token: string) => Promise<void>;
   signIn: (request: RedeemRequest) => Promise<void>;
   signOut: () => Promise<void>;
 };
@@ -63,20 +64,24 @@ export const useSession = create<SessionState>((set, get) => ({
       set({ data: await bootstrap(desktop.profile, token) });
     } catch (failure) {
       if (failure instanceof HttpError && failure.status === 401) {
-        const forgotten = await forgetSession().then(() => true, () => false);
-        set({
-          token: null,
-          data: null,
-          notice: forgotten
-            ? "Сессия истекла или была отозвана. Войдите по новому коду."
-            : "Сессия недействительна. Очистить запись в системном хранилище не удалось.",
-        });
+        await get().expireSession(token);
       } else {
         set({ error: "Не удалось загрузить список каналов. Проверьте соединение и повторите." });
       }
     } finally {
       set({ busy: false });
     }
+  },
+  expireSession: async (token) => {
+    if (get().token !== token) return;
+    set({ token: null, data: null, busy: true, error: "" });
+    const forgotten = await forgetSession().then(() => true, () => false);
+    set({
+      busy: false,
+      notice: forgotten
+        ? "Сессия истекла или была отозвана. Войдите по новому коду."
+        : "Сессия недействительна. Очистить запись в системном хранилище не удалось.",
+    });
   },
   signIn: async (request) => {
     const { desktop } = get();

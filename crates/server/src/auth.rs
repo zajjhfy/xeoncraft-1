@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use protocol::auth::{RedeemRequest, SessionGrant, User};
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use sqlx::{Executor, Sqlite, SqlitePool};
 use uuid::Uuid;
 
 const SESSION_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
@@ -155,7 +155,10 @@ pub async fn redeem(
     Ok(grant)
 }
 
-pub async fn session_user(pool: &SqlitePool, token: &str) -> Result<Option<User>> {
+pub async fn session_user<'e>(
+    executor: impl Executor<'e, Database = Sqlite>,
+    token: &str,
+) -> Result<Option<User>> {
     let Some(token_hash) = Secret::hash_input(token) else {
         return Ok(None);
     };
@@ -166,7 +169,7 @@ pub async fn session_user(pool: &SqlitePool, token: &str) -> Result<Option<User>
     )
     .bind(token_hash.as_slice())
     .bind(now_ms())
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
     row.map(to_user).transpose()
 }

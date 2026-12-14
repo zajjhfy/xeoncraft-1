@@ -1,5 +1,8 @@
 use protocol::auth::{RedeemRequest, SessionGrant, User};
 use protocol::channels::{Bootstrap, Channel, ChannelKind};
+use protocol::messages::{
+    MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, SendMessageRequest,
+};
 use protocol::native::{DesktopBootstrap, NativeError, ProbeResult, ServerProfile, SetupInfo};
 use protocol::{ApiError, ErrorCode, ServerInfo};
 use std::{env, fs, io, path::Path};
@@ -29,6 +32,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         declaration::<ChannelKind>(),
         declaration::<Channel>(),
         declaration::<Bootstrap>(),
+        format!("export const MAX_MESSAGE_BODY_BYTES = {MAX_MESSAGE_BODY_BYTES};"),
+        declaration::<MessagePageQuery>(),
+        declaration::<SendMessageRequest>(),
+        declaration::<Message>(),
+        declaration::<MessagePage>(),
         declaration::<ServerProfile>(),
         declaration::<ProbeResult>(),
         declaration::<NativeError>(),

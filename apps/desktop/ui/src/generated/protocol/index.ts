@@ -2,7 +2,7 @@
 
 export type ServerInfo = { server_id: string, protocol_version: number, };
 
-export type ErrorCode = "INVALID_REQUEST" | "CODE_INVALID" | "SESSION_INVALID" | "ORIGIN_FORBIDDEN" | "RATE_LIMITED" | "UNAVAILABLE";
+export type ErrorCode = "INVALID_REQUEST" | "CODE_INVALID" | "SESSION_INVALID" | "ORIGIN_FORBIDDEN" | "CHANNEL_NOT_FOUND" | "CHANNEL_NOT_TEXT" | "MESSAGE_CONFLICT" | "RATE_LIMITED" | "UNAVAILABLE";
 
 export type ApiError = { code: ErrorCode, };
 
@@ -17,6 +17,16 @@ export type ChannelKind = "text" | "voice";
 export type Channel = { id: string, slug: string, name: string, kind: ChannelKind, position: number, };
 
 export type Bootstrap = { user: User, channels: Array<Channel>, };
+
+export const MAX_MESSAGE_BODY_BYTES = 4000;
+
+export type MessagePageQuery = { before?: string, after?: string, until?: string, limit?: number, };
+
+export type SendMessageRequest = { client_message_id: string, body: string, };
+
+export type Message = { id: string, channel_id: string, author: User, client_message_id: string, seq: string, body: string, created_at: string, };
+
+export type MessagePage = { messages: Array<Message>, snapshot_seq: string, next_before: string | null, next_after: string | null, };
 
 export type ServerProfile = { origin: string, server_id: string, };
 
