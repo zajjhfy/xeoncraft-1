@@ -9,6 +9,8 @@ services:
       XEON_CHANNELS_SEED: /etc/xeoncraft/channels.toml
       XEON_TRUSTED_CADDY_IP: ${CADDY_APP_IP:-172.30.77.2}
       XEON_REDEEM_ATTEMPTS: ${XEON_REDEEM_ATTEMPTS:-10}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?set LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?set LIVEKIT_API_SECRET}
     volumes:
       - server-data:/var/lib/xeoncraft
       - ${CHANNELS_FILE:-./deploy/channels.toml}:/etc/xeoncraft/channels.toml:ro
@@ -33,6 +35,8 @@ services:
       - "${LIVEKIT_BIND_IP:?set LIVEKIT_BIND_IP}:7881:7881/tcp"
     networks:
       edge:
+        gw_priority: 1
+      application:
     restart: unless-stopped
 
   caddy:
@@ -43,11 +47,13 @@ services:
     environment:
       CADDY_SITE: "${CADDY_SITE:-http://:8080}"
       CADDY_TLS: "${CADDY_TLS:-}"
+      CADDY_HTTPS_PORT: "${CADDY_HTTPS_PORT:-443}"
+      CADDY_INGRESS: "${CADDY_INGRESS:-tailscale}"
       TAILSCALE_PROXY_PEERS: "${TAILSCALE_PROXY_PEERS:-172.30.78.1/32 192.168.65.1/32 127.0.0.1/32 ::1/128}"
       APP_UPSTREAM: server:3000
       LIVEKIT_UPSTREAM: livekit:7880
     ports:
-      - "127.0.0.1:${XEON_CADDY_PORT:-8080}:8080"
+      - "${XEON_CADDY_HOST:-127.0.0.1}:${XEON_CADDY_PORT:-8080}:8080"
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

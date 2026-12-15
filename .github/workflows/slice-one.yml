@@ -23,7 +23,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libssl-dev libdbus-1-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - name: Install Rust and project dependencies
         run: |
           rustup show active-toolchain
@@ -57,19 +57,27 @@ jobs:
       - name: Validate and start Compose
         run: |
           docker compose --env-file deploy/.env.ci config -q
-          docker compose --env-file deploy/.env.ci up -d --build --wait --wait-timeout 120
-      - name: Verify access and message history through HTTPS
+          docker compose --env-file deploy/.env.ci --project-name xeoncraft-ci-source run --rm --no-deps -T -e CADDY_SITE=http://:8080 -e CADDY_TLS= caddy caddy validate --config /etc/caddy/Caddyfile
+          docker compose --env-file deploy/.env.ci --project-name xeoncraft-ci-source up -d --build --wait --wait-timeout 120
+      - name: Verify access and chat through HTTPS and WSS
         run: |
+          python -m pip install --disable-pip-version-check --no-deps websockets==16.0
           for attempt in $(seq 1 20); do
-            if docker compose --env-file deploy/.env.ci cp caddy:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/xeon-root.crt" && curl --fail --silent --cacert "$RUNNER_TEMP/xeon-root.crt" https://localhost:18080/health/ready; then
+            if docker compose --env-file deploy/.env.ci --project-name xeoncraft-ci-source cp caddy:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/xeon-root.crt" && curl --fail --silent --cacert "$RUNNER_TEMP/xeon-root.crt" https://localhost:18080/health/ready; then
               break
             fi
             sleep 1
           done
-          python deploy/smoke.py --ca-file "$RUNNER_TEMP/xeon-root.crt" --restart-server
+          python deploy/smoke.py --project-name xeoncraft-ci-source --ca-file "$RUNNER_TEMP/xeon-root.crt" --restart-server --restart-livekit
+      - name: Restore SQLite and verify cutover
+        run: python deploy/migration_smoke.py --source xeoncraft-ci-source --target xeoncraft-ci-target --ca-file "$RUNNER_TEMP/xeon-root.crt"
       - name: Show startup diagnostics on failure
         if: failure()
-        run: docker compose --env-file deploy/.env.ci logs --tail 60
+        run: |
+          docker compose --env-file deploy/.env.ci --project-name xeoncraft-ci-source logs --tail 60
+          docker compose --env-file deploy/.env.ci --project-name xeoncraft-ci-target logs --tail 60
       - name: Shut down the test stack
         if: always()
-        run: docker compose --env-file deploy/.env.ci down -v
+        run: |
+          docker compose --env-file deploy/.env.ci --project-name xeoncraft-ci-target down -v
+          docker compose --env-file deploy/.env.ci --project-name xeoncraft-ci-source down -v

@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Xeoncraft запрашивает доступ к микрофону при проверке аудиоустройства.</string>
+  <string>Xeoncraft использует микрофон, когда вы входите в голосовой канал.</string>
 </dict>
 </plist>

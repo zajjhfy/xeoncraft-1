@@ -1,5 +1,5 @@
 use crate::{
-    probe,
+    background, probe,
     profile::{self, SavedProfile},
 };
 use protocol::native::{DesktopBootstrap, NativeError, ProbeResult, ServerProfile, SetupInfo};
@@ -10,11 +10,11 @@ use std::{
 use tauri::{
     AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     http::{HeaderValue, StatusCode, header},
-    webview::NewWindowResponse,
+    webview::{NewWindowResponse, PermissionKind, PermissionResponse},
 };
 
-const SETUP: &str = "setup";
-const MAIN: &str = "main";
+pub(crate) const SETUP: &str = "setup";
+pub(crate) const MAIN: &str = "main";
 
 struct Runtime {
     path: PathBuf,
@@ -223,12 +223,26 @@ fn extend_csp(policy: &str, origin: &str) -> Option<String> {
     found.then(|| directives.join("; "))
 }
 
+fn media_permission(main: bool, kind: PermissionKind) -> PermissionResponse {
+    match kind {
+        PermissionKind::Microphone if main && cfg!(target_os = "linux") => {
+            PermissionResponse::Allow
+        }
+        PermissionKind::Microphone if main => PermissionResponse::Default,
+        PermissionKind::Microphone | PermissionKind::Camera | PermissionKind::DisplayCapture => {
+            PermissionResponse::Deny
+        }
+        _ => PermissionResponse::Default,
+    }
+}
+
 fn transition(
     app: &AppHandle,
     label: &str,
     origin: Option<&str>,
     previous: Option<&str>,
 ) -> Result<(), NativeError> {
+    let main = label == MAIN && origin.is_some();
     let origin = origin.map(str::to_owned);
     let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title("Xeoncraft")
@@ -238,6 +252,7 @@ fn transition(
         .use_https_scheme(true)
         .on_navigation(local_app_url)
         .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_permission_request(move |_, kind| media_permission(main, kind))
         .on_web_resource_request(move |_, response| {
             let Some(origin) = &origin else { return };
             if !response
@@ -270,11 +285,24 @@ fn transition(
         });
     // Match the native probe's direct connection in both Windows WebViews.
     #[cfg(target_os = "windows")]
-    let window = window.additional_browser_args(concat!(
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection ",
-        "--autoplay-policy=no-user-gesture-required ",
-        "--no-proxy-server",
-    ));
+    let window = {
+        let flags = concat!(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection ",
+            "--autoplay-policy=no-user-gesture-required --no-proxy-server",
+        );
+        if main {
+            window
+                .additional_browser_args(&format!("{flags} --disable-background-timer-throttling"))
+        } else {
+            window.additional_browser_args(flags)
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let window = if main {
+        window.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+    } else {
+        window
+    };
     let window: WebviewWindow = window.build().map_err(|_| NativeError::Window)?;
     if let Some(old) = previous.and_then(|label| app.get_webview_window(label)) {
         old.destroy().map_err(|_| NativeError::Window)?;
@@ -301,6 +329,8 @@ async fn start(app: AppHandle, saved: Option<SavedProfile>) -> Result<(), Native
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .on_window_event(background::window_event)
         .setup(|app| {
             let locked = option_env!("XEON_LOCK_SERVER") == Some("1");
             let prefilled = option_env!("XEON_PREFILL_SERVER")
@@ -327,6 +357,7 @@ pub fn run() {
                     startup_error,
                 }),
             });
+            background::setup(app);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = start(handle.clone(), saved).await {
@@ -344,6 +375,10 @@ pub fn run() {
             remember_session,
             forget_session,
             switch_server,
+            background::background_info,
+            background::hide_to_tray,
+            background::set_tray_microphone,
+            background::notify_chat_message,
         ])
         .run(tauri::generate_context!())
         .expect("run Xeoncraft desktop");
@@ -352,6 +387,26 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_cannot_capture_and_only_the_main_window_can_request_a_microphone() {
+        for kind in [PermissionKind::Camera, PermissionKind::DisplayCapture] {
+            assert!(matches!(
+                media_permission(true, kind),
+                PermissionResponse::Deny
+            ));
+        }
+        assert!(matches!(
+            media_permission(false, PermissionKind::Microphone),
+            PermissionResponse::Deny
+        ));
+        let response = media_permission(true, PermissionKind::Microphone);
+        if cfg!(target_os = "linux") {
+            assert!(matches!(response, PermissionResponse::Allow));
+        } else {
+            assert!(matches!(response, PermissionResponse::Default));
+        }
+    }
 
     #[test]
     fn caps_a_profile_to_its_specific_http_and_websocket_origin() {

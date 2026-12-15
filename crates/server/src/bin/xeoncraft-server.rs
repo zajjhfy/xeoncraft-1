@@ -1,5 +1,5 @@
 use anyhow::Result;
-use server::{Database, config::Config, http};
+use server::{Database, config::Config, http, voice::Voice};
 use std::net::SocketAddr;
 use tracing_subscriber::EnvFilter;
 
@@ -10,11 +10,15 @@ async fn main() -> Result<()> {
         .init();
     let config = Config::from_env()?;
     let db = Database::open(&config).await?;
+    let app = match Voice::from_env()? {
+        Some(voice) => http::router_with_voice(db, &config, voice),
+        None => http::router(db, &config),
+    };
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     tracing::info!(address = %listener.local_addr()?, "server ready");
     axum::serve(
         listener,
-        http::router(db, &config).into_make_service_with_connect_info::<SocketAddr>(),
+        app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown())
     .await?;

@@ -1,5 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { DesktopBootstrap, NativeError, ProbeResult, SetupInfo } from "../generated/protocol";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { TOGGLE_MICROPHONE_EVENT } from "../generated/protocol";
+import type {
+  BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, SetupInfo, TrayMicrophone,
+} from "../generated/protocol";
 
 export const setupInfo = () => invoke<SetupInfo>("setup_info");
 export const probeServer = (url: string) => invoke<ProbeResult>("probe_server", { url });
@@ -8,6 +12,12 @@ export const desktopBootstrap = () => invoke<DesktopBootstrap>("desktop_bootstra
 export const rememberSession = (token: string) => invoke<void>("remember_session", { token });
 export const forgetSession = () => invoke<void>("forget_session");
 export const switchServer = () => invoke<void>("switch_server");
+export const backgroundInfo = () => invoke<BackgroundInfo>("background_info");
+export const hideToTray = () => invoke<void>("hide_to_tray");
+export const setTrayMicrophone = (state: TrayMicrophone) => invoke<void>("set_tray_microphone", { state });
+export const notifyChatMessage = (channel: string) => invoke<void>("notify_chat_message", { channel });
+export const onToggleMicrophone = (toggle: () => void) =>
+  getCurrentWebviewWindow().listen<null>(TOGGLE_MICROPHONE_EVENT, toggle);
 
 const messages: Record<NativeError, string> = {
   invalid_url: "Введите полный HTTPS-адрес сервера без пути и параметров.",
@@ -21,6 +31,7 @@ const messages: Record<NativeError, string> = {
   credential_store: "Системное хранилище сессии недоступно.",
   local_settings: "Не удалось прочитать или сохранить локальные настройки.",
   window: "Не удалось открыть окно приложения.",
+  notification: "Не удалось показать системное уведомление.",
 };
 
 export function nativeMessage(error: unknown): string {

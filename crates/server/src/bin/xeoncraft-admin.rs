@@ -3,13 +3,15 @@ use clap::{Parser, Subcommand};
 use server::{
     Database,
     auth::{self, InviteFor},
+    backup,
     config::Config,
     utc_iso,
 };
+use std::path::PathBuf;
 use uuid::Uuid;
 
 #[derive(Parser)]
-#[command(about = "Manage Xeoncraft invitations and sessions")]
+#[command(about = "Manage Xeoncraft invitations, sessions and backups")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -33,6 +35,14 @@ enum Command {
     RevokeSession {
         #[arg(long)]
         session_id: Uuid,
+    },
+    Backup {
+        #[arg(long)]
+        output: PathBuf,
+    },
+    Restore {
+        #[arg(long)]
+        input: PathBuf,
     },
 }
 
@@ -59,14 +69,20 @@ enum LoginCode {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let db = Database::open(&Config::from_env()?).await?;
+    let config = Config::from_env()?;
+    let database = Database::open(&config);
     match cli.command {
         Command::Invite {
             action: Invite::Create { uses, ttl_minutes },
         } => {
             println!(
                 "{}",
-                auth::issue_code(&db.pool, InviteFor::Registration { uses }, ttl_minutes).await?
+                auth::issue_code(
+                    &database.await?.pool,
+                    InviteFor::Registration { uses },
+                    ttl_minutes
+                )
+                .await?
             );
         }
         Command::LoginCode {
@@ -78,16 +94,21 @@ async fn main() -> Result<()> {
         } => {
             println!(
                 "{}",
-                auth::issue_code(&db.pool, InviteFor::DeviceLogin { user_id }, ttl_minutes).await?
+                auth::issue_code(
+                    &database.await?.pool,
+                    InviteFor::DeviceLogin { user_id },
+                    ttl_minutes
+                )
+                .await?
             );
         }
         Command::Users => {
-            for user in auth::users(&db.pool).await? {
+            for user in auth::users(&database.await?.pool).await? {
                 println!("{}\t{}", user.id, user.display_name);
             }
         }
         Command::Sessions { user_id } => {
-            for session in auth::sessions(&db.pool, user_id).await? {
+            for session in auth::sessions(&database.await?.pool, user_id).await? {
                 let revoked = session
                     .revoked_at
                     .map(utc_iso)
@@ -103,9 +124,15 @@ async fn main() -> Result<()> {
         }
         Command::RevokeSession { session_id } => {
             ensure!(
-                auth::revoke_session(&db.pool, session_id).await?,
+                auth::revoke_session(&database.await?.pool, session_id).await?,
                 "unknown session"
             );
+        }
+        Command::Backup { output } => {
+            println!("{}", backup::create(&config.db_path, &output).await?)
+        }
+        Command::Restore { input } => {
+            println!("{}", backup::restore(&input, &config.db_path).await?)
         }
     }
     Ok(())

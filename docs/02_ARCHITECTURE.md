@@ -26,7 +26,7 @@ flowchart LR
     CLI -->|SQLx| Sqlite
 ```
 
-В профиле Tailscale блок `HTTPS / WSS` означает Tailscale Serve перед контейнерным Caddy. В будущем публичном профиле Caddy выполняет обе роли.
+В профиле Tailscale блок `HTTPS / WSS` означает Tailscale Serve перед контейнерным Caddy. В прямом публичном профиле Caddy выполняет обе роли. Статус проверки обоих профилей указан в [приёмке MVP](06_MVP_SLICES.md#состояние-реализации-и-приёмки).
 
 | Компонент | Ответственность |
 |---|---|
@@ -37,47 +37,19 @@ flowchart LR
 | LiveKit | WebRTC, сигналинг, медиа, фактическое присутствие в голосовых комнатах. Серверный API доступен Axum внутри Compose. |
 | Caddy | Прикладной API и сигналинг LiveKit через один внешний адрес. В публичном профиле также TLS. |
 
-## Структура репозитория
+## Карта кода
 
-```text
-/
-├── AGENTS.md
-├── Cargo.toml
-├── Cargo.lock
-├── crates/
-│   ├── protocol/src/
-│   │   ├── auth.rs
-│   │   ├── channels.rs
-│   │   ├── messages.rs
-│   │   ├── realtime.rs
-│   │   ├── voice.rs
-│   │   ├── native.rs
-│   │   └── bin/export-ts.rs
-│   └── server/
-│       ├── src/
-│       │   ├── bin/                # сервер и CLI администратора
-│       │   ├── auth/
-│       │   ├── channels/
-│       │   ├── messages/
-│       │   ├── realtime/
-│       │   └── voice/
-│       ├── migrations/
-│       └── tests/
-├── apps/desktop/
-│   ├── src-tauri/
-│   │   ├── capabilities/
-│   │   └── src/
-│   └── ui/src/
-│       ├── api/
-│       ├── components/ui/
-│       ├── features/               # auth, channels, chat, voice
-│       ├── generated/protocol/
-│       └── native/
-├── docker-compose.yml
-├── .env.example
-├── deploy/
-└── docs/
-```
+| Если меняется | С чего начать | Где проверять |
+|---|---|---|
+| Контракты REST, WS или IPC | [DTO Rust](../crates/protocol/src), [экспорт TS](../crates/protocol/src/bin/export-ts.rs) и [спецификация](04_PROTOCOL.md). Клиент импортирует [сгенерированный индекс](../apps/desktop/ui/src/generated/protocol/index.ts). | `export-ts --check`, тесты протокола и типизация UI. |
+| Запуск сервера, маршруты и конфигурация | [Точка входа Axum](../crates/server/src/bin/xeoncraft-server.rs), [HTTP и Origin](../crates/server/src/http.rs), [параметры](../crates/server/src/config.rs). [lib.rs](../crates/server/src/lib.rs) открывает SQLite и применяет [миграции](../crates/server/migrations). | [Серверные тесты](../crates/server/tests) и [проверка HTTPS](../deploy/smoke.py). |
+| Регистрация, сессия или выбор сервера | [Серверный auth](../crates/server/src/auth.rs), [CLI администратора](../crates/server/src/bin/xeoncraft-admin.rs), [состояние сессии UI](../apps/desktop/ui/src/features/session.ts). [Настройка UI](../apps/desktop/ui/src/features/setup.tsx) вызывает [IPC](../apps/desktop/ui/src/native/desktop.ts), [probe](../apps/desktop/src-tauri/src/probe.rs) и [профиль](../apps/desktop/src-tauri/src/profile.rs) реализованы в Tauri. | [Срез 1](../crates/server/tests/slice_one.rs), тесты Tauri и [HTTP-клиента](../apps/desktop/ui/src/api/client.test.ts). |
+| Каналы, запись и история сообщений | [Импорт каталога](../crates/server/src/channels.rs) читает [seed](../deploy/channels.toml). [Хранилище сообщений](../crates/server/src/messages.rs), [REST-клиент](../apps/desktop/ui/src/api/client.ts) и [текстовый канал](../apps/desktop/ui/src/features/text-channel.tsx) отвечают за запись и чтение. | [Срез 2](../crates/server/tests/slice_two.rs) и [тесты API сообщений](../apps/desktop/ui/src/api/messages.test.ts). |
+| Доставка событий и догрузка | [WS на сервере](../crates/server/src/realtime.rs), [WS-клиент](../apps/desktop/ui/src/api/realtime.ts), [курсор истории](../apps/desktop/ui/src/features/channel-timeline.ts). | [Сокетные тесты](../crates/server/src/http/tests.rs), [восстановление WS](../apps/desktop/ui/src/api/realtime.test.ts), [курсор истории](../apps/desktop/ui/src/features/channel-timeline.test.ts). |
+| Голос и управление аудио | [JWT и присутствие](../crates/server/src/voice.rs), [адаптер RoomService](../crates/server/src/voice/livekit.rs), [звонок, аудио и элементы управления](../apps/desktop/ui/src/features/voice). | [Тесты голоса на сервере](../crates/server/src/voice/tests.rs) и тесты `call` и `audio` рядом с UI. |
+| Трей, хоткей, уведомления и права окон | [Нативный фон](../apps/desktop/src-tauri/src/background.rs), [окна и CSP](../apps/desktop/src-tauri/src/desktop.rs), [регистрация IPC](../apps/desktop/src-tauri/build.rs), [capabilities](../apps/desktop/src-tauri/capabilities), [фильтр уведомлений](../apps/desktop/ui/src/features/chat-notifications.ts). | [Тесты уведомлений](../apps/desktop/ui/src/features/chat-notifications.test.ts) и [ручная приёмка](05_DEPLOYMENT.md#приёмка-аудиоуправления-и-фона). |
+| Экран сервера и внешний вид | [Вход React](../apps/desktop/ui/src/main.tsx), [экран сервера](../apps/desktop/ui/src/features/server.tsx), [UI-компоненты](../apps/desktop/ui/src/components/ui) и [стили](../apps/desktop/ui/src/style.css). | UI-проверки из [DoD](AGENTS.md#definition-of-done) и просмотр собранного клиента. |
+| Docker, HTTPS и перенос данных | [Compose](../docker-compose.yml), [Caddy](../deploy/Caddyfile), [LiveKit](../deploy/livekit.yaml), [модуль снимков](../crates/server/src/backup.rs) и [команда переноса](../deploy/transfer.py). | [Тесты копии](../crates/server/tests/backup.rs), [smoke переноса](../deploy/migration_smoke.py) и [CI](../.github/workflows/slice-one.yml). |
 
 Сервер собирает зависимости и маршруты в точке запуска. Модуль владеет своей операцией и транзакцией, а смежные модули обращаются к его сервисному интерфейсу. `auth` создаёт и проверяет сессии, `channels` определяет доступные каналы, `messages` записывает и читает сообщения, `realtime` обслуживает подключения и публикует события, `voice` изолирует RoomService и подпись JWT. CLI использует те же операции доступа и модель хранения.
 
@@ -127,6 +99,10 @@ Rust проверяет все источники адреса одним вал
 - **Фон.** Rust передаёт действие трей-меню и хоткея в одну голосовую модель WebView. Мьют подтверждается состоянием SDK, отключение входящего звука управляет воспроизведением. Обработка поздних событий и переподключения сохраняет выбранный мьют. Уведомления доставляются системным API, пока приложение запущено. В установленной сборке проверяются скрытое окно, смена устройств и фактический звук на втором клиенте. Для Wayland предусмотрен fallback из видимого окна. [Поддержка устройств в JS SDK](https://docs.livekit.io/reference/client-sdk-js/classes/Room.html)
 - **Аудиовыход.** Клиент проверяет поддержку выбора выхода в текущем WebView через `livekit-client` и возможность применения `setSinkId()`. При наличии поддержки UI предлагает выбор выхода. При отсутствии используется системное устройство вывода по умолчанию, а UI показывает «Системный выход по умолчанию» вместо активного селектора. На macOS и Linux этот режим проходит приёмку. Выбор микрофона проверяется отдельно. [Проверка поддержки выбора выхода в LiveKit JS](https://docs.livekit.io/reference/client-sdk-js/functions/supportsAudioOutputSelection.html)
 
+Кнопка «Скрыть в трей» оставляет рабочий WebView открытым. Из трея можно открыть окно, переключить мьют и завершить работу. Глобальный мьют использует `Ctrl+Shift+M` на Windows и X11 и `⌘⇧M` на macOS. При недоступной регистрации приложение показывает управление мьютом из окна. Голосовая модель применяет смену микрофона и мьют последовательно и восстанавливает настройки при переподключении. При отключении входящего звука новые входящие треки также воспроизводятся без звука до включения. [Трей Tauri](https://v2.tauri.app/learn/system-tray/) · [Глобальный хоткей](https://v2.tauri.app/plugin/global-shortcut/)
+
+WebView передаёт Rust только название канала при новом сообщении другого участника. Native-слой проверяет, находится ли окно в фоне, и показывает системное уведомление. Клиент подавляет повторные `seq` в пределах канала. Страницы REST и события, восстановленные вместе с ними, обновляют историю без уведомлений. [Уведомления Tauri](https://v2.tauri.app/plugin/notification/)
+
 ## Стартовый сетевой профиль
 
 1. Хост и гостевая ВМ с обычным NAT-адаптером входят в один tailnet как два узла. На хосте работает Compose, в госте — установленный клиент и другая тестовая учётная запись. Оба клиента используют полный HTTPS-адрес MagicDNS хоста.
@@ -135,5 +111,7 @@ Rust проверяет все источники адреса одним вал
 4. Если Docker Desktop на Windows не пропускает медиа через tailnet в выбранной конфигурации, воспроизводимый резервный стенд — Linux-ВМ на том же ПК, где Docker Engine и Tailscale находятся на одном узле. Второй участник теста остаётся отдельной клиентской системой. Оба варианта используют доверенный HTTPS. [Сеть Docker Desktop](https://docs.docker.com/desktop/features/networking)
 
 HTTPS сигналинга и безопасный контекст микрофона проверяются отдельно. Микрофон захватывается на локальной странице Tauri по действию пользователя. Доверенный сертификат MagicDNS нужен для удалённых REST/WSS. В финальном релизном чеклисте проверяются `isSecureContext`, разрешения микрофона и поведение выхода в каждой целевой ОС. Для физического голосового теста ВМ должен быть доступен виртуальный микрофон или проброшенная гарнитура.
+
+Доступ к микрофону ограничен рабочим окном с локальными ресурсами. На Windows и macOS решение принимает платформенный механизм разрешений. На Linux нативный обработчик разрешает запрос микрофона из рабочего окна, поскольку необработанный запрос WebKitGTK отклоняется. UI запрашивает микрофон при входе в комнату. Камера и захват экрана отклоняются. [Разрешение захвата WebKitGTK](https://webkitgtk.org/reference/webkit2gtk/2.41.3/class.UserMediaPermissionRequest.html)
 
 Будущий публичный профиль сохраняет один адрес приложения для API и сигналинга. Caddy получает сертификат для публичного имени, а медиа публикуется отдельно. TURN/TLS при необходимости использует отдельное TURN-имя и совместимую L4-маршрутизацию на общем порту. Сопоставление адресов, восстановление БД и смена клиентского адреса описаны в [05_DEPLOYMENT.md](05_DEPLOYMENT.md).

@@ -1,0 +1,332 @@
+use super::*;
+use crate::realtime::EVENT_CAPACITY;
+use axum::body::{Body, to_bytes};
+use futures_util::{SinkExt, StreamExt};
+use protocol::realtime::{ClientFrame, PROTOCOL_CLOSED, SESSION_CLOSED, ServerFrame};
+use sqlx::SqlitePool;
+use tempfile::TempDir;
+use tokio::{net::TcpStream, task::JoinHandle, time::timeout};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Error as WsError, Message as WsMessage, client::IntoClientRequest},
+};
+use tower::ServiceExt;
+
+const ORIGIN: &str = "https://tauri.localhost";
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+struct TestServer {
+    _directory: TempDir,
+    listener: JoinHandle<()>,
+    address: SocketAddr,
+    app: Router,
+    pool: SqlitePool,
+    realtime: Realtime,
+    channel: Uuid,
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.listener.abort();
+    }
+}
+
+impl TestServer {
+    async fn start() -> Self {
+        let directory = TempDir::new().unwrap();
+        let config = Config {
+            db_path: directory.path().join("test.sqlite3"),
+            seed_path: directory.path().join("channels.toml"),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            trusted_caddy_ip: "127.0.0.1".parse().unwrap(),
+            allowed_origins: vec![ORIGIN.parse().unwrap()],
+            redeem_attempts: 10,
+        };
+        tokio::fs::write(
+            &config.seed_path,
+            include_str!("../../../../deploy/channels.toml"),
+        )
+        .await
+        .unwrap();
+        let db = Database::open(&config).await.unwrap();
+        let pool = db.pool.clone();
+        let channel = channels::list(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|channel| channel.slug == "general")
+            .unwrap()
+            .id;
+        let realtime = Realtime::default();
+        let app = router_with_realtime(db, &config, realtime.clone());
+        let listener = tokio::net::TcpListener::bind(config.listen).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let application = app.clone();
+        let listener = tokio::spawn(async move {
+            axum::serve(listener, application).await.unwrap();
+        });
+        Self {
+            _directory: directory,
+            listener,
+            address,
+            app,
+            pool,
+            realtime,
+            channel,
+        }
+    }
+
+    fn upgrade_request(&self, query: &str, origins: &[&str]) -> axum::http::Request<()> {
+        let mut request = format!("ws://{}/api/v1/ws{query}", self.address)
+            .into_client_request()
+            .unwrap();
+        for origin in origins {
+            request
+                .headers_mut()
+                .append(header::ORIGIN, origin.parse().unwrap());
+        }
+        request
+    }
+
+    async fn socket(&self) -> Socket {
+        connect_async(self.upgrade_request("", &[ORIGIN]))
+            .await
+            .unwrap()
+            .0
+    }
+
+    async fn ready_socket(&self, token: &str) -> Socket {
+        let mut socket = self.socket().await;
+        frame(
+            &mut socket,
+            ClientFrame::Auth {
+                token: token.into(),
+            },
+        )
+        .await;
+        assert!(matches!(event(&mut socket).await, ServerFrame::Ready));
+        socket
+    }
+
+    async fn user(&self, name: &str) -> (String, Uuid) {
+        let code = auth::issue_code(&self.pool, auth::InviteFor::Registration { uses: 1 }, 5)
+            .await
+            .unwrap();
+        let token = auth::redeem(
+            &self.pool,
+            RedeemRequest::Registration {
+                code,
+                display_name: name.into(),
+            },
+        )
+        .await
+        .unwrap()
+        .token;
+        let user = auth::session_user(&self.pool, &token)
+            .await
+            .unwrap()
+            .unwrap();
+        let record = auth::sessions(&self.pool, user.id).await.unwrap().remove(0);
+        (token, record.id.parse().unwrap())
+    }
+
+    async fn request(
+        &self,
+        token: &str,
+        path: &str,
+        payload: Option<&SendMessageRequest>,
+    ) -> (StatusCode, serde_json::Value) {
+        let request = Request::builder()
+            .method(if payload.is_some() {
+                Method::POST
+            } else {
+                Method::GET
+            })
+            .uri(format!("/api/v1/channels/{}/messages{path}", self.channel))
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(payload.map_or_else(Body::empty, |value| {
+                Body::from(serde_json::to_vec(value).unwrap())
+            }))
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let (parts, body) = response.into_parts();
+        let json = serde_json::from_slice(&to_bytes(body, usize::MAX).await.unwrap()).unwrap();
+        (parts.status, json)
+    }
+}
+
+async fn frame(socket: &mut Socket, frame: ClientFrame) {
+    socket
+        .send(WsMessage::Text(
+            serde_json::to_string(&frame).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+}
+
+async fn receive(socket: &mut Socket) -> WsMessage {
+    timeout(Duration::from_secs(20), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+}
+
+async fn event(socket: &mut Socket) -> ServerFrame {
+    let WsMessage::Text(text) = receive(socket).await else {
+        panic!("expected application event")
+    };
+    serde_json::from_str(&text).unwrap()
+}
+
+async fn assert_close(socket: &mut Socket, code: u16) {
+    let WsMessage::Close(Some(frame)) = receive(socket).await else {
+        panic!("expected close")
+    };
+    assert_eq!(u16::from(frame.code), code);
+}
+
+#[tokio::test]
+async fn websocket_requires_exact_origin_and_first_frame_authentication() {
+    let server = TestServer::start().await;
+    for origins in [
+        &[][..],
+        &["null"],
+        &["https://other.invalid"],
+        &[ORIGIN, ORIGIN],
+    ] {
+        let error = connect_async(server.upgrade_request("", origins))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, WsError::Http(response) if response.status() == StatusCode::FORBIDDEN)
+        );
+    }
+    let error = connect_async(server.upgrade_request("?token=placeholder", &[ORIGIN]))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, WsError::Http(response) if response.status() == StatusCode::BAD_REQUEST)
+    );
+
+    let mut silent = server.socket().await;
+    let mut invalid = server.socket().await;
+    frame(
+        &mut invalid,
+        ClientFrame::Auth {
+            token: "invalid".into(),
+        },
+    )
+    .await;
+    assert_close(&mut invalid, SESSION_CLOSED).await;
+    let mut out_of_order = server.socket().await;
+    frame(&mut out_of_order, ClientFrame::Pong { id: "1".into() }).await;
+    assert_close(&mut out_of_order, PROTOCOL_CLOSED).await;
+    assert_close(&mut silent, PROTOCOL_CLOSED).await;
+}
+
+#[tokio::test]
+async fn heartbeat_checks_revoked_and_expired_sessions_and_matches_pong() {
+    let server = TestServer::start().await;
+    let (active, _) = server.user("Active").await;
+    let (revoked, revoked_id) = server.user("Revoked").await;
+    let (expired, expired_id) = server.user("Expired").await;
+    let mut active = server.ready_socket(&active).await;
+    let mut revoked = server.ready_socket(&revoked).await;
+    let mut expired = server.ready_socket(&expired).await;
+    assert!(
+        auth::revoke_session(&server.pool, revoked_id)
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE sessions SET created_at = 1, expires_at = 2 WHERE id = ?")
+        .bind(expired_id.to_string())
+        .execute(&server.pool)
+        .await
+        .unwrap();
+
+    let ServerFrame::Ping { id } = event(&mut active).await else {
+        panic!("expected heartbeat")
+    };
+    frame(&mut active, ClientFrame::Pong { id }).await;
+    assert!(
+        timeout(Duration::from_millis(100), active.next())
+            .await
+            .is_err()
+    );
+    frame(&mut active, ClientFrame::Pong { id: "wrong".into() }).await;
+    assert_close(&mut active, PROTOCOL_CLOSED).await;
+    assert_close(&mut revoked, SESSION_CLOSED).await;
+    assert_close(&mut expired, SESSION_CLOSED).await;
+}
+
+#[tokio::test]
+async fn broadcasts_only_new_commits_and_recovers_a_commit_without_a_broadcast() {
+    let server = TestServer::start().await;
+    let (writer, _) = server.user("Writer").await;
+    let (reader, _) = server.user("Reader").await;
+    let mut socket = server.ready_socket(&reader).await;
+    let draft = SendMessageRequest {
+        client_message_id: Uuid::new_v4(),
+        body: "first".into(),
+    };
+    let (status, created) = server.request(&writer, "", Some(&draft)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let ServerFrame::MessageCreated { message } = event(&mut socket).await else {
+        panic!("expected message")
+    };
+    assert_eq!(serde_json::to_value(message).unwrap(), created);
+    let (_, history) = server.request(&reader, "?after=0", None).await;
+    assert_eq!(history["messages"][0], created);
+    assert_eq!(
+        server.request(&writer, "", Some(&draft)).await,
+        (StatusCode::OK, created)
+    );
+    let changed = SendMessageRequest {
+        body: "different".into(),
+        ..draft
+    };
+    assert_eq!(
+        server.request(&writer, "", Some(&changed)).await.0,
+        StatusCode::CONFLICT
+    );
+
+    // Simulate the failure window after SQLite commits and before HTTP publishes the event.
+    let skipped = SendMessageRequest {
+        client_message_id: Uuid::new_v4(),
+        body: "skipped".into(),
+    };
+    let outcome = messages::send(&server.pool, &writer, server.channel, skipped)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, messages::SendOutcome::Created(message) if message.seq == "2"));
+    assert!(
+        timeout(Duration::from_millis(100), socket.next())
+            .await
+            .is_err()
+    );
+    let (_, catch_up) = server.request(&reader, "?after=1", None).await;
+    assert_eq!(catch_up["snapshot_seq"], "2");
+    assert_eq!(catch_up["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(catch_up["messages"][0]["body"], "skipped");
+}
+
+#[tokio::test]
+async fn a_lagging_subscription_closes_with_a_retryable_code() {
+    let server = TestServer::start().await;
+    let (token, _) = server.user("Reader").await;
+    let draft = SendMessageRequest {
+        client_message_id: Uuid::new_v4(),
+        body: "first".into(),
+    };
+    let (_, created) = server.request(&token, "", Some(&draft)).await;
+    let message: Message = serde_json::from_value(created).unwrap();
+    let mut socket = server.ready_socket(&token).await;
+    // No yield on this single-thread runtime between publications.
+    for _ in 0..=EVENT_CAPACITY {
+        server.realtime.message_created(message.clone());
+    }
+    assert_close(&mut socket, 1013).await;
+}

@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
+pub const TOGGLE_MICROPHONE_EVENT: &str = "xeoncraft://toggle-microphone";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ServerProfile {
@@ -30,6 +32,7 @@ pub enum NativeError {
     CredentialStore,
     LocalSettings,
     Window,
+    Notification,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS)]
@@ -45,4 +48,17 @@ pub struct DesktopBootstrap {
     pub token: Option<String>,
     pub storage_unavailable: bool,
     pub can_change_server: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS)]
+pub struct BackgroundInfo {
+    pub tray_available: bool,
+    pub mute_shortcut: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct TrayMicrophone {
+    pub available: bool,
+    pub muted: bool,
 }

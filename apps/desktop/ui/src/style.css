@@ -90,7 +90,7 @@ h1 { color: #f7f5f0; font-size: 30px; font-weight: 650; letter-spacing: -0.035em
 .channel-section { margin-bottom: 16px; padding: 0 6px; }
 .channel-section h2 { color: #b6bcc6; font-size: 13px; font-weight: 650; }
 .channel-list { display: grid; gap: 4px; margin: 11px 0 0; padding: 0; list-style: none; }
-.channel-list li > :is(button, div) {
+.channel-list li > button {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -105,8 +105,18 @@ h1 { color: #f7f5f0; font-size: 30px; font-weight: 650; letter-spacing: -0.035em
 .channel-list li svg { flex-shrink: 0; color: #e1aa6d; }
 .channel-list li span { overflow-wrap: anywhere; }
 .empty-list { margin-top: 11px; color: #aeb4be; font-size: 14px; }
+.voice-status { margin: 4px 8px; color: #b6bcc6; font-size: 12px; }
+.voice-participants { display: grid; gap: 4px; padding: 2px 8px 8px 35px; color: #d3d6dc; font-size: 13px; overflow-wrap: anywhere; }
+.voice-error { margin: 4px 0; overflow-wrap: anywhere; }
+.voice-controls { display: grid; gap: 5px; padding: 3px 4px 8px; }
+.voice-controls button { justify-content: flex-start; min-height: 34px; padding: 4px; white-space: normal; text-align: left; }
+.voice-controls button[aria-pressed="true"] { background: #3a2f28; color: #ffd9a8; }
+.voice-controls .voice-status { margin-inline: 4px; }
+.voice-device { display: grid; gap: 3px; margin: 3px 4px; color: #d3d6dc; font-size: 13px; }
+.voice-device select { min-width: 0; width: 100%; padding: 5px; border: 1px solid #444852; border-radius: 6px; background: #15171a; }
 .chat-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .chat-panel[hidden] { display: none; }
+.chat-connection { margin: 0 0 12px; color: #aeb4be; font-size: 13px; overflow-wrap: anywhere; }
 .chat-header {
   display: flex;
   align-items: center;

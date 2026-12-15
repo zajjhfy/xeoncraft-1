@@ -1,11 +1,14 @@
-import { ArrowRight, Hash, KeyRound, LogOut, Server, Volume2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ArrowRight, Hash, KeyRound, LogOut, Minimize2, Server } from "lucide-react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
 import { Button } from "../components/ui/button";
-import type { Bootstrap, ChannelKind, RedeemRequest, ServerProfile } from "../generated/protocol";
-import { nativeMessage, switchServer } from "../native/desktop";
+import { ChatConnection } from "../api/realtime";
+import type { BackgroundInfo, Bootstrap, Channel, RedeemRequest, ServerProfile } from "../generated/protocol";
+import { backgroundInfo, hideToTray, nativeMessage, switchServer } from "../native/desktop";
+import { ChatNotifications } from "./chat-notifications";
 import { useSession } from "./session";
 import { TextChannel } from "./text-channel";
+import { VoiceChannels } from "./voice/channels";
 
 function SignIn() {
   const { desktop, busy, error, notice, signIn } = useSession();
@@ -88,29 +91,21 @@ function SignIn() {
   );
 }
 
-function ChannelList({ data, kind, activeId, select }: {
-  data: Bootstrap;
-  kind: ChannelKind;
+function TextChannels({ channels, activeId, select }: {
+  channels: Channel[];
   activeId?: string;
-  select?: (id: string) => void;
+  select: (id: string) => void;
 }) {
-  const isText = kind === "text";
-  const Icon = isText ? Hash : Volume2;
-  const channels = data.channels.filter((channel) => channel.kind === kind);
   return (
-    <section className="channel-section" aria-labelledby={`channels-${kind}`}>
-      <h2 id={`channels-${kind}`}>{isText ? "Текстовые" : "Голосовые"}</h2>
+    <section className="channel-section" aria-labelledby="channels-text">
+      <h2 id="channels-text">Текстовые</h2>
       {channels.length ? (
         <ul className="channel-list">
           {channels.map(({ id, name }) => (
             <li key={id}>
-              {select ? (
-                <button type="button" aria-pressed={id === activeId} onClick={() => select(id)}>
-                  <Icon size={18} aria-hidden="true" /><span>{name}</span>
-                </button>
-              ) : (
-                <div><Icon size={18} aria-hidden="true" /><span>{name}</span></div>
-              )}
+              <button type="button" aria-pressed={id === activeId} onClick={() => select(id)}>
+                <Hash size={18} aria-hidden="true" /><span>{name}</span>
+              </button>
             </li>
           ))}
         </ul>
@@ -119,15 +114,26 @@ function ChannelList({ data, kind, activeId, select }: {
   );
 }
 
-function ChannelWorkspace({ data, profile, token, disabled }: {
+function ChannelWorkspace({ data, profile, token, disabled, shortcut }: {
   data: Bootstrap;
   profile: ServerProfile;
   token: string;
   disabled: boolean;
+  shortcut: string | null;
 }) {
   const firstText = data.channels.find((channel) => channel.kind === "text");
+  const expireSession = useSession((state) => state.expireSession);
+  const [connection] = useState(() => new ChatConnection(profile, token, expireSession));
+  const [notifications] = useState(() => new ChatNotifications(data.user.id, data.channels));
+  const status = useSyncExternalStore(connection.subscribeStatus, connection.getStatus);
   const [activeId, setActiveId] = useState(firstText?.id);
   const [openedIds, setOpenedIds] = useState(firstText ? [firstText.id] : []);
+  useEffect(() => connection.start(), [connection]);
+  useEffect(() => connection.subscribe((update) => {
+    if (update.type === "message.created" && update.message.channel_id !== activeId) {
+      notifications.observe(update.message, "live");
+    }
+  }), [activeId, connection, notifications]);
   function select(id: string) {
     setActiveId(id);
     setOpenedIds((opened) => opened.includes(id) ? opened : [...opened, id]);
@@ -136,13 +142,24 @@ function ChannelWorkspace({ data, profile, token, disabled }: {
   return (
     <div className="chat-workspace">
       <nav className="channel-sidebar" aria-label="Каналы">
-        <ChannelList data={data} kind="text" activeId={activeId} select={select} />
-        <ChannelList data={data} kind="voice" />
+        <p className="chat-connection" role="status">
+          {{
+            connecting: "Подключаем чат…",
+            ready: "Чат подключён",
+            reconnecting: "Переподключаем чат…",
+            "protocol-error": "Ошибка протокола чата",
+          }[status]}
+        </p>
+        <TextChannels channels={data.channels.filter((channel) => channel.kind === "text")} activeId={activeId} select={select} />
+        <VoiceChannels
+          channels={data.channels.filter((channel) => channel.kind === "voice")}
+          connection={connection} profile={profile} token={token} disabled={disabled} shortcut={shortcut}
+        />
       </nav>
       {data.channels.filter((channel) => openedIds.includes(channel.id)).map((channel) => (
         <TextChannel
           key={channel.id} channel={channel} profile={profile} token={token}
-          active={channel.id === activeId} disabled={disabled}
+          active={channel.id === activeId} disabled={disabled} connection={connection} notifications={notifications}
         />
       ))}
     </div>
@@ -151,7 +168,21 @@ function ChannelWorkspace({ data, profile, token, disabled }: {
 
 export function ServerScreen() {
   const { desktop, data, token, busy, error, notice, initialize, openServer, signOut } = useSession();
+  const [background, setBackground] = useState<BackgroundInfo>();
+  const [trayError, setTrayError] = useState("");
   useEffect(() => { void initialize(); }, [initialize]);
+  useEffect(() => {
+    void backgroundInfo().then(setBackground).catch(() => undefined);
+  }, []);
+
+  async function hide() {
+    setTrayError("");
+    try {
+      await hideToTray();
+    } catch {
+      setTrayError("Не удалось скрыть окно в системный трей.");
+    }
+  }
 
   if (!desktop || (token && !data)) {
     return (
@@ -184,13 +215,22 @@ export function ServerScreen() {
         </div>
         <div className="flex min-w-0 items-center gap-3">
           <span className="truncate text-sm text-[#e2e4e9]" title={data.user.display_name}>{data.user.display_name}</span>
+          {background?.tray_available && (
+            <Button variant="ghost" aria-label="Скрыть в трей" title="Скрыть в трей" onClick={hide}>
+              <Minimize2 size={16} aria-hidden="true" />
+            </Button>
+          )}
           <Button variant="ghost" disabled={busy} onClick={signOut}>
             <LogOut size={16} aria-hidden="true" /> Выйти
           </Button>
         </div>
       </header>
       {notice && <p className="notice server-notice" role="status">{notice}</p>}
-      <ChannelWorkspace data={data} profile={desktop.profile} token={token} disabled={busy} />
+      {trayError && <p className="error server-notice" role="alert">{trayError}</p>}
+      <ChannelWorkspace
+        data={data} profile={desktop.profile} token={token} disabled={busy}
+        shortcut={background?.mute_shortcut ?? null}
+      />
     </main>
   );
 }

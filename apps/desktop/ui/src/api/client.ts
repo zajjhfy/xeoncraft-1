@@ -1,10 +1,12 @@
 import type {
   ApiError, Bootstrap, Message, MessagePage, MessagePageQuery, RedeemRequest, SendMessageRequest,
   ServerProfile, SessionGrant,
+  VoiceToken,
 } from "../generated/protocol";
 
 type MessageRoute = `/api/v1/channels/${string}/messages`;
-type Route = "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap" | MessageRoute;
+type VoiceRoute = `/api/v1/channels/${string}/voice-token`;
+type Route = "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap" | MessageRoute | VoiceRoute;
 
 export class HttpError extends Error {
   constructor(
@@ -24,6 +26,7 @@ async function request(
     body?: RedeemRequest | SendMessageRequest;
     method?: "GET" | "POST";
     query?: URLSearchParams;
+    signal?: AbortSignal;
   } = {},
 ): Promise<Response> {
   const headers = new Headers({ Accept: "application/json" });
@@ -31,6 +34,7 @@ async function request(
   if (options.body) headers.set("Content-Type", "application/json");
   const url = new URL(route, profile.origin);
   if (options.query) url.search = options.query.toString();
+  const deadline = AbortSignal.timeout(10_000);
   const response = await fetch(url, {
     method: options.method ?? "GET",
     body: options.body ? JSON.stringify(options.body) : undefined,
@@ -38,7 +42,7 @@ async function request(
     credentials: "omit",
     redirect: "error",
     cache: "no-store",
-    signal: AbortSignal.timeout(10_000),
+    signal: options.signal ? AbortSignal.any([options.signal, deadline]) : deadline,
   });
   if (response.ok) return response;
   const error = (await response.json().catch(() => undefined)) as Partial<ApiError> | undefined;
@@ -77,18 +81,33 @@ export async function logout(profile: ServerProfile, token: string): Promise<voi
   await request(profile, "/api/v1/auth/logout", { method: "POST", token });
 }
 
+export async function voiceToken(
+  profile: ServerProfile, token: string, channelId: string, signal: AbortSignal,
+): Promise<VoiceToken> {
+  const response = await request(profile, `/api/v1/channels/${encodeURIComponent(channelId)}/voice-token`,
+    { token, method: "POST", signal });
+  const grant = (await response.json()) as Partial<VoiceToken> | null;
+  if (!grant || typeof grant.token !== "string" || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(grant.token)
+    || typeof grant.expires_at !== "string" || !Number.isFinite(Date.parse(grant.expires_at))) {
+    throw new Error("Некорректный голосовой токен");
+  }
+  return { token: grant.token, expires_at: grant.expires_at };
+}
+
 function messageRoute(channelId: string): MessageRoute {
   return `/api/v1/channels/${encodeURIComponent(channelId)}/messages`;
 }
 
 function isCursor(value: unknown): value is string {
-  return typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value);
+  return typeof value === "string" && /^(0|[1-9][0-9]{0,18})$/.test(value)
+    && BigInt(value) <= 9223372036854775807n;
 }
 
-function isMessage(value: unknown, channelId: string): value is Message {
+export function isMessage(value: unknown, channelId?: string): value is Message {
   if (!value || typeof value !== "object") return false;
   const message = value as Partial<Message>;
-  return message.channel_id === channelId && typeof message.id === "string"
+  return typeof message.channel_id === "string"
+    && (channelId === undefined || message.channel_id === channelId) && typeof message.id === "string"
     && typeof message.client_message_id === "string" && isCursor(message.seq)
     && message.seq !== "0" && typeof message.body === "string"
     && typeof message.created_at === "string" && Number.isFinite(Date.parse(message.created_at))
@@ -97,13 +116,14 @@ function isMessage(value: unknown, channelId: string): value is Message {
 
 export async function readMessages(
   profile: ServerProfile, token: string, channelId: string, page: MessagePageQuery = {},
+  signal?: AbortSignal,
 ): Promise<MessagePage> {
   const query = new URLSearchParams();
   if (page.before !== undefined) query.set("before", page.before);
   if (page.after !== undefined) query.set("after", page.after);
   if (page.until !== undefined) query.set("until", page.until);
   if (page.limit !== undefined) query.set("limit", String(page.limit));
-  const response = await request(profile, messageRoute(channelId), { token, query });
+  const response = await request(profile, messageRoute(channelId), { token, query, signal });
   const result = await response.json() as Partial<MessagePage> | null;
   if (!result || !Array.isArray(result.messages)
     || !result.messages.every((message) => isMessage(message, channelId))
@@ -120,8 +140,9 @@ export async function readMessages(
 
 export async function sendMessage(
   profile: ServerProfile, token: string, channelId: string, body: SendMessageRequest,
+  signal?: AbortSignal,
 ): Promise<Message> {
-  const response = await request(profile, messageRoute(channelId), { token, method: "POST", body });
+  const response = await request(profile, messageRoute(channelId), { token, method: "POST", body, signal });
   const message: unknown = await response.json();
   if (!isMessage(message, channelId) || message.client_message_id !== body.client_message_id
     || message.body !== body.body) {

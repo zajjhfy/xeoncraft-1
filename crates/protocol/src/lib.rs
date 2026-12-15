@@ -2,6 +2,8 @@ pub mod auth;
 pub mod channels;
 pub mod messages;
 pub mod native;
+pub mod realtime;
+pub mod voice;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -25,6 +27,7 @@ pub enum ErrorCode {
     OriginForbidden,
     ChannelNotFound,
     ChannelNotText,
+    ChannelNotVoice,
     MessageConflict,
     RateLimited,
     Unavailable,

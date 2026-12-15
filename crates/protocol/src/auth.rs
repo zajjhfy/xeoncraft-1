@@ -15,7 +15,7 @@ pub struct SessionGrant {
     pub expires_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct User {
     pub id: Uuid,
     pub display_name: String,

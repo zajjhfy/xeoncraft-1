@@ -1,12 +1,18 @@
-"""Check access and text chat through HTTPS on the CI loopback listener."""
+"""Check access and text chat through HTTPS and WSS on the CI loopback listener."""
 
 import argparse
 import json
 import ssl
 import subprocess
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
+from contextlib import contextmanager
+
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.sync.client import connect
 
 
 ORIGIN = "https://tauri.localhost"
@@ -18,29 +24,68 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def smoke(base_url, ca_file, admin, restart=None):
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        NoRedirect(),
-        urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=ca_file)),
-    )
+class Client:
+    def __init__(self, base_url, ca_file):
+        self.base_url = base_url.rstrip("/")
+        self.ws_origin = "wss://" + self.base_url.removeprefix("https://")
+        self.ssl_context = ssl.create_default_context(cafile=ca_file)
+        self.opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            NoRedirect(),
+            urllib.request.HTTPSHandler(context=self.ssl_context),
+        )
 
-    def request(method, path, status, *, headers=None, body=None):
+    def socket(self, origin, path="/api/v1/ws"):
+        return connect(self.ws_origin + path, ssl=self.ssl_context, origin=origin, proxy=None,
+                       ping_interval=None, close_timeout=2)
+
+    @contextmanager
+    def subscribed(self, token):
+        with self.socket(ORIGIN) as stream:
+            stream.send(json.dumps({"type": "auth", "token": token}))
+            assert json.loads(stream.recv(timeout=5)) == {"type": "ready"}
+            yield stream
+
+    def request(self, method, path, status, *, headers=None, body=None):
         headers = dict(headers or {})
         data = None
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
-        request = urllib.request.Request(base_url + path, data=data, headers=headers, method=method)
+        request = urllib.request.Request(self.base_url + path, data=data, headers=headers, method=method)
         try:
-            response = opener.open(request, timeout=10)
+            response = self.opener.open(request, timeout=10)
         except urllib.error.HTTPError as error:
             response = error
         with response:
             if response.code != status:
-                raise AssertionError(f"{method} {path}: expected {status}, got {response.code}")
+                route = urllib.parse.urlsplit(path).path
+                raise AssertionError(f"{method} {route}: expected {status}, got {response.code}")
             payload = response.read()
-            return (json.loads(payload) if payload else None), response.headers
+            if response.headers.get_content_type() == "application/json":
+                return json.loads(payload), response.headers
+            return payload or None, response.headers
+
+
+def receive(stream, kind, predicate=lambda frame: True, timeout=8):
+    deadline = time.monotonic() + timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        frame = json.loads(stream.recv(timeout=remaining))
+        if frame["type"] == "ping":
+            stream.send(json.dumps({"type": "pong", "id": frame["id"]}))
+        elif frame["type"] == kind and predicate(frame):
+            return frame
+    raise AssertionError(f"Missing event {kind}")
+
+
+def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=None):
+    client = Client(base_url, ca_file)
+    request, socket, subscribed = client.request, client.socket, client.subscribed
+    try:
+        with socket("https://other.invalid"):
+            raise AssertionError("Unexpected upgrade for a foreign Origin")
+    except InvalidStatus as error:
+        assert error.response.status_code == 403
 
     def issue(*args):
         return subprocess.check_output([*admin, *args], text=True, timeout=15).strip()
@@ -84,10 +129,34 @@ def smoke(base_url, ca_file, admin, restart=None):
     assert {channel["kind"] for channel in screen["channels"]} == {"text", "voice"}
     assert screen["user"]["display_name"] == "CI Test"
     user_id = screen["user"]["id"]
+    reader, _ = request("POST", REDEEM, 200,
+                        headers={**guest, "X-Forwarded-For": "100.64.10.3"}, body={
+                            "purpose": "registration", "display_name": "CI Reader",
+                            "code": issue("invite", "create", "--uses", "1"),
+                        })
     text_id = next(channel["id"] for channel in screen["channels"] if channel["kind"] == "text")
+    voice_id = next(channel["id"] for channel in screen["channels"] if channel["kind"] == "voice")
     channel = f"/api/v1/channels/{text_id}/messages"
+    voice_path = f"/api/v1/channels/{voice_id}/voice-token"
+    request("POST", voice_path, 401, headers={"Origin": ORIGIN})
+    rejected, _ = request("POST", f"/api/v1/channels/{text_id}/voice-token", 403, headers=bearer)
+    assert rejected["code"] == "CHANNEL_NOT_VOICE"
+    voice, voice_headers = request("POST", voice_path, 200, headers=bearer)
+    assert voice_headers["Cache-Control"] == "no-store"
+    query = "?" + urllib.parse.urlencode({"access_token": voice["token"], "protocol": 15})
+    success, cors = request("GET", "/rtc/validate" + query, 200, headers={"Origin": ORIGIN})
+    assert success == b"success" and cors.get_all("Access-Control-Allow-Origin") == [ORIGIN]
+    with socket(ORIGIN, "/rtc" + query) as signal:
+        assert signal.recv(timeout=5)
+
     first_message = {"client_message_id": str(uuid.uuid4()), "body": "первое сообщение"}
-    created, _ = request("POST", channel, 201, headers=bearer, body=first_message)
+    with subscribed(reader["token"]) as stream:
+        fresh = receive(stream, "voice.snapshot", lambda frame: not frame["snapshot"]["stale"],
+                        timeout=15)
+        assert fresh["snapshot"]["observed_at"] is not None
+        assert fresh["snapshot"]["rooms"] == [{"channel_id": voice_id, "participants": []}]
+        created, _ = request("POST", channel, 201, headers=bearer, body=first_message)
+        assert receive(stream, "message.created")["message"] == created
     assert created["seq"] == "1"
     assert created["author"]["id"] == user_id
     replay, _ = request("POST", channel, 200, headers=bearer, body=first_message)
@@ -104,11 +173,42 @@ def smoke(base_url, ca_file, admin, restart=None):
     catch_up, _ = request("GET", channel + "?after=0&until=1", 200, headers=bearer)
     assert catch_up["messages"] == [created] and catch_up["snapshot_seq"] == "1"
     if restart:
-        restart()
+        with subscribed(reader["token"]) as stream:
+            receive(stream, "voice.snapshot")
+            restart()
+            try:
+                receive(stream, "message.created")
+                raise AssertionError("Restarted server still delivered a frame on the old socket")
+            except ConnectionClosed:
+                pass
         installation, _ = request("GET", "/api/v1/server", 200)
         assert installation == info
         persisted, _ = request("GET", channel, 200, headers=bearer)
         assert persisted["messages"] == [created, second_message] and persisted["snapshot_seq"] == "2"
+        during_disconnect, _ = request("POST", channel, 201, headers=bearer, body={
+            "client_message_id": str(uuid.uuid4()), "body": "во время переподключения",
+        })
+        reader_bearer = {"Origin": ORIGIN, "Authorization": "Bearer " + reader["token"]}
+        with subscribed(reader["token"]) as stream:
+            recovered, _ = request("GET", channel + "?after=2", 200, headers=reader_bearer)
+            assert recovered["messages"] == [during_disconnect] and recovered["snapshot_seq"] == "3"
+            live, _ = request("POST", channel, 201, headers=bearer, body={
+                "client_message_id": str(uuid.uuid4()), "body": "после переподключения",
+            })
+            assert receive(stream, "message.created")["message"] == live
+
+    if restart_livekit:
+        with subscribed(reader["token"]) as stream:
+            fresh = receive(stream, "voice.snapshot", lambda frame: not frame["snapshot"]["stale"], timeout=15)
+            with restart_livekit():
+                stale = receive(stream, "voice.snapshot", lambda frame: frame["snapshot"]["stale"])
+                assert stale["snapshot"]["rooms"] == fresh["snapshot"]["rooms"]
+                assert stale["snapshot"]["observed_at"] == fresh["snapshot"]["observed_at"]
+                available, _ = request("POST", channel, 201, headers=bearer, body={
+                    "client_message_id": str(uuid.uuid4()), "body": "чат без LiveKit",
+                })
+                assert receive(stream, "message.created")["message"] == available
+            receive(stream, "voice.snapshot", lambda frame: not frame["snapshot"]["stale"], timeout=15)
 
     code = issue("login-code", "create", "--user-id", user_id)
     second, _ = request("POST", REDEEM, 200, headers=guest, body={"purpose": "device_login", "code": code})
@@ -120,11 +220,23 @@ def smoke(base_url, ca_file, admin, restart=None):
     request("GET", "/api/v1/bootstrap", 401, headers=bearer)
     records = issue("sessions", "--user-id", user_id).splitlines()
     session_id, = [line.split("\t")[0] for line in records if line.endswith("\t-")]
-    issue("revoke-session", "--session-id", session_id)
+    with subscribed(second["token"]) as stream:
+        issue("revoke-session", "--session-id", session_id)
+        try:
+            receive(stream, "message.created", timeout=20)
+            raise AssertionError("Expected the revoked WebSocket session to close")
+        except ConnectionClosed as error:
+            assert error.rcvd is not None and error.rcvd.code == 4401
     request("GET", "/api/v1/bootstrap", 401, headers=session)
     print("HTTPS smoke passed: access, channels, message send/replay/conflict, pagination.")
+    print("WSS smoke passed: exact Origin, delivery between users, and CLI session revocation.")
+    if logs:
+        assert voice["token"] not in logs(), "A short-lived voice credential appeared in container logs"
+    print("Voice smoke passed: scoped token, validated signaling, and initial RoomService snapshot.")
     if restart:
-        print("Messages, active session and server ID survived a Compose server restart.")
+        print("Compose restart smoke passed: persisted messages, REST catch-up, and resumed WSS.")
+    if restart_livekit:
+        print("LiveKit outage smoke passed: stale presence, continued chat, and presence recovery.")
 
 
 if __name__ == "__main__":
@@ -134,9 +246,10 @@ if __name__ == "__main__":
     parser.add_argument("--admin", help="Path to a local admin binary instead of Docker Compose")
     parser.add_argument("--project-name", help="Compose project containing the test server")
     parser.add_argument("--restart-server", action="store_true", help="Verify history across a Compose restart")
+    parser.add_argument("--restart-livekit", action="store_true", help="Verify chat during a LiveKit outage")
     args = parser.parse_args()
-    if args.admin and args.restart_server:
-        parser.error("--restart-server requires Docker Compose")
+    if args.admin and (args.restart_server or args.restart_livekit):
+        parser.error("restart checks require Docker Compose")
     compose = ["docker", "compose", "--env-file", "deploy/.env.ci"]
     if args.project_name:
         compose += ["--project-name", args.project_name]
@@ -147,4 +260,17 @@ if __name__ == "__main__":
         subprocess.run([*compose, "up", "-d", "--no-deps", "--wait", "--wait-timeout", "60", "server"],
                        check=True, timeout=90)
 
-    smoke(args.base_url.rstrip("/"), args.ca_file, admin, restart_server if args.restart_server else None)
+    @contextmanager
+    def restart_livekit():
+        subprocess.run([*compose, "stop", "livekit"], check=True, timeout=60)
+        try:
+            yield
+        finally:
+            subprocess.run([*compose, "start", "livekit"], check=True, timeout=60)
+
+    def logs():
+        return subprocess.check_output([*compose, "logs", "--no-color"], text=True, timeout=15)
+
+    smoke(args.base_url.rstrip("/"), args.ca_file, admin,
+          restart_server if args.restart_server else None,
+          restart_livekit if args.restart_livekit else None, None if args.admin else logs)

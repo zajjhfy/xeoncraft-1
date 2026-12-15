@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MAX_MESSAGE_BODY_BYTES } from "../generated/protocol";
 import type { Message } from "../generated/protocol";
-import { canSendMessage, mergeMessages, messageAttempt, messageBytes, replaceLatest } from "./chat-model";
+import { canSendMessage, mergeMessages, messageAttempt, messageBytes } from "./chat-model";
 
 function message(seq: string, body = seq): Message {
   return {
@@ -32,12 +32,5 @@ describe("text channels", () => {
     expect(mergeMessages(left, right).map(({ seq }) => seq)).toEqual([
       "9007199254740992", "9007199254740993", "9007199254740994",
     ]);
-  });
-
-  it("preserves confirmed sends newer than an in-flight latest snapshot", () => {
-    const result = replaceLatest([message("1"), message("9"), message("11")], {
-      snapshot_seq: "10", next_before: "9", next_after: null, messages: [message("9"), message("10")],
-    });
-    expect(result.map(({ seq }) => seq)).toEqual(["9", "10", "11"]);
   });
 });

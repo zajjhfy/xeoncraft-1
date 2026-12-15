@@ -25,7 +25,7 @@ pub struct SendMessageRequest {
     pub body: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Message {
     pub id: Uuid,
     pub channel_id: Uuid,

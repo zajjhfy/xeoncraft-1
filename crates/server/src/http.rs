@@ -1,11 +1,12 @@
-use crate::{Database, auth, channels, config::Config, messages};
+use crate::{Database, auth, channels, config::Config, messages, realtime::Realtime, voice::Voice};
 use axum::{
     Json, Router,
     extract::{
         ConnectInfo, DefaultBodyLimit, Path, Query, Request, State,
         rejection::{JsonRejection, PathRejection, QueryRejection},
+        ws::WebSocketUpgrade,
     },
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -13,10 +14,11 @@ use axum::{
 use protocol::{
     ApiError, ErrorCode, PROTOCOL_VERSION, ServerInfo,
     auth::{RedeemRequest, SessionGrant},
-    channels::Bootstrap,
+    channels::{Bootstrap, ChannelKind},
     messages::{
         MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, SendMessageRequest,
     },
+    voice::VoiceToken,
 };
 use std::{
     collections::HashMap,
@@ -33,15 +35,33 @@ use uuid::Uuid;
 const REDEEM_WINDOW: Duration = Duration::from_secs(60);
 const MAX_RATE_BUCKETS: usize = 4096;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone)]
 struct AppState {
     db: Arc<Database>,
     allowed_origins: Arc<[HeaderValue]>,
     trusted_caddy_ip: IpAddr,
     limiter: Arc<RedeemLimiter>,
+    realtime: Realtime,
+    voice: Option<Voice>,
 }
 
 pub fn router(db: Database, config: &Config) -> Router {
+    router_with_realtime(db, config, Realtime::default())
+}
+
+pub fn router_with_voice(db: Database, config: &Config, voice: Voice) -> Router {
+    let realtime = Realtime::with_voice(voice.observe(db.pool.clone()));
+    build_router(db, config, realtime, Some(voice))
+}
+
+fn router_with_realtime(db: Database, config: &Config, realtime: Realtime) -> Router {
+    build_router(db, config, realtime, None)
+}
+
+fn build_router(db: Database, config: &Config, realtime: Realtime, voice: Option<Voice>) -> Router {
     let state = AppState {
         db: Arc::new(db),
         allowed_origins: config.allowed_origins.clone().into(),
@@ -50,11 +70,18 @@ pub fn router(db: Database, config: &Config) -> Router {
             max_attempts: config.redeem_attempts,
             buckets: Mutex::default(),
         }),
+        realtime,
+        voice,
     };
     let application = Router::new()
         .route("/api/v1/auth/redeem", post(redeem))
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/bootstrap", get(bootstrap))
+        .route("/api/v1/ws", get(upgrade_websocket))
+        .route(
+            "/api/v1/channels/{channel_id}/voice-token",
+            post(voice_token),
+        )
         .route(
             "/api/v1/channels/{channel_id}/messages",
             get(list_messages).merge(
@@ -108,6 +135,20 @@ async fn ready(State(state): State<AppState>) -> Result<StatusCode, ApiFailure> 
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn upgrade_websocket(
+    State(state): State<AppState>,
+    uri: Uri,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, ApiFailure> {
+    if uri.query().is_some() {
+        return Err(ApiFailure::invalid_request());
+    }
+    state
+        .realtime
+        .upgrade(upgrade, state.db.pool.clone())
+        .ok_or_else(ApiFailure::unavailable)
+}
+
 async fn redeem(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -158,6 +199,36 @@ async fn logout(
     }
 }
 
+async fn voice_token(
+    State(state): State<AppState>,
+    path: Result<Path<Uuid>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<Json<VoiceToken>, ApiFailure> {
+    let (session, user) = auth::active_session(&state.db.pool, bearer(&headers)?)
+        .await
+        .map_err(ApiFailure::internal)?
+        .ok_or_else(ApiFailure::session_invalid)?;
+    let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
+    let channel = channels::list(&state.db.pool)
+        .await
+        .map_err(ApiFailure::internal)?
+        .into_iter()
+        .find(|channel| channel.id == channel_id)
+        .ok_or_else(|| ApiFailure::new(StatusCode::NOT_FOUND, ErrorCode::ChannelNotFound))?;
+    if channel.kind != ChannelKind::Voice {
+        return Err(ApiFailure::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::ChannelNotVoice,
+        ));
+    }
+    let voice = state.voice.as_ref().ok_or_else(ApiFailure::unavailable)?;
+    Ok(Json(
+        voice
+            .issue(channel_id, session, user.display_name)
+            .map_err(ApiFailure::internal)?,
+    ))
+}
+
 async fn list_messages(
     State(state): State<AppState>,
     path: Result<Path<Uuid>, PathRejection>,
@@ -182,7 +253,10 @@ async fn send_message(
     let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
     let Json(request) = payload.map_err(|_| ApiFailure::invalid_request())?;
     let result = match messages::send(&state.db.pool, token, channel_id, request).await? {
-        messages::SendOutcome::Created(message) => (StatusCode::CREATED, Json(message)),
+        messages::SendOutcome::Created(message) => {
+            state.realtime.message_created(message.clone());
+            (StatusCode::CREATED, Json(message))
+        }
         messages::SendOutcome::Existing(message) => (StatusCode::OK, Json(message)),
     };
     Ok(result)

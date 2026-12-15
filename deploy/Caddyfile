@@ -1,6 +1,7 @@
 {
 	admin off
 	auto_https disable_redirects
+	https_port {$CADDY_HTTPS_PORT:443}
 	skip_install_trust
 	servers {
 		trusted_proxies static {$TAILSCALE_PROXY_PEERS:127.0.0.1/32 ::1/128}
@@ -10,7 +11,7 @@
 }
 
 {$CADDY_SITE:http://:8080} {
-	bind {$CADDY_BIND:0.0.0.0} 
+	bind {$CADDY_BIND:0.0.0.0}
 	{$CADDY_TLS:}
 	log {
 		format filter {
@@ -25,10 +26,15 @@
 		path /api/v1/auth/redeem
 		remote_ip {$TAILSCALE_PROXY_PEERS:127.0.0.1/32 ::1/128}
 		client_ip 100.64.0.0/10 fd7a:115c:a1e0::/48
+		expression `'{$CADDY_INGRESS:tailscale}' == 'tailscale'`
+	}
+	@direct_redeem {
+		path /api/v1/auth/redeem
+		expression `'{$CADDY_INGRESS:tailscale}' == 'direct'`
 	}
 	@application path /api/v1/* /health/ready
 	@signaling {
-		path /rtc /rtc/*
+		path /rtc /rtc/validate /rtc/v1 /rtc/v1/validate
 		expression `{http.request.header.Origin} in ['https://tauri.localhost', 'tauri://localhost']`
 	}
 
@@ -36,6 +42,11 @@
 		handle @verified_redeem {
 			reverse_proxy {$APP_UPSTREAM:server:3000} {
 				header_up X-Real-IP {client_ip}
+			}
+		}
+		handle @direct_redeem {
+			reverse_proxy {$APP_UPSTREAM:server:3000} {
+				header_up X-Real-IP {remote_host}
 			}
 		}
 		handle @application {

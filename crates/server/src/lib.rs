@@ -1,8 +1,11 @@
 pub mod auth;
+pub mod backup;
 mod channels;
 pub mod config;
 pub mod http;
 mod messages;
+mod realtime;
+pub mod voice;
 
 use anyhow::{Context, Result};
 use config::Config;
@@ -11,6 +14,8 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use std::time::Duration;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
+
+static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 
 pub struct Database {
     pub pool: SqlitePool,
@@ -30,10 +35,7 @@ impl Database {
             .connect_with(options)
             .await
             .context("open SQLite database")?;
-        sqlx::migrate!()
-            .run(&pool)
-            .await
-            .context("apply migrations")?;
+        MIGRATOR.run(&pool).await.context("apply migrations")?;
         let server_id = channels::initialize(&pool, &config.seed_path).await?;
         Ok(Self { pool, server_id })
     }

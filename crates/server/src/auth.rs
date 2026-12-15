@@ -3,7 +3,8 @@ use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use protocol::auth::{RedeemRequest, SessionGrant, User};
 use sha2::{Digest, Sha256};
-use sqlx::{Executor, Sqlite, SqlitePool};
+use sqlx::{Executor, QueryBuilder, Sqlite, SqlitePool};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 const SESSION_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
@@ -159,11 +160,18 @@ pub async fn session_user<'e>(
     executor: impl Executor<'e, Database = Sqlite>,
     token: &str,
 ) -> Result<Option<User>> {
+    Ok(active_session(executor, token).await?.map(|(_, user)| user))
+}
+
+pub(crate) async fn active_session<'e>(
+    executor: impl Executor<'e, Database = Sqlite>,
+    token: &str,
+) -> Result<Option<(Uuid, User)>> {
     let Some(token_hash) = Secret::hash_input(token) else {
         return Ok(None);
     };
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT users.id, users.display_name FROM sessions
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT sessions.id, users.id, users.display_name FROM sessions
          INNER JOIN users ON sessions.user_id = users.id
          WHERE token_hash = ? AND expires_at > ? AND revoked_at IS NULL",
     )
@@ -171,7 +179,33 @@ pub async fn session_user<'e>(
     .bind(now_ms())
     .fetch_optional(executor)
     .await?;
-    row.map(to_user).transpose()
+    row.map(|(session, user, name)| Ok((Uuid::parse_str(&session)?, to_user((user, name))?)))
+        .transpose()
+}
+
+pub(crate) async fn session_users(pool: &SqlitePool, ids: &[Uuid]) -> Result<HashMap<Uuid, User>> {
+    let mut users = HashMap::new();
+    for batch in ids.chunks(250) {
+        let mut query = QueryBuilder::new(
+            "SELECT sessions.id, users.id, users.display_name FROM sessions
+             INNER JOIN users ON sessions.user_id = users.id WHERE sessions.id IN (",
+        );
+        {
+            let mut list = query.separated(", ");
+            for id in batch {
+                list.push_bind(id.to_string());
+            }
+        }
+        query.push(")");
+        for (session, user, name) in query
+            .build_query_as::<(String, String, String)>()
+            .fetch_all(pool)
+            .await?
+        {
+            users.insert(Uuid::parse_str(&session)?, to_user((user, name))?);
+        }
+    }
+    Ok(users)
 }
 
 pub async fn logout(pool: &SqlitePool, token: &str) -> Result<bool> {

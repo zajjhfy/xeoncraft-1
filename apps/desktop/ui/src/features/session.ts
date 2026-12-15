@@ -105,15 +105,13 @@ export const useSession = create<SessionState>((set, get) => ({
   signOut: async () => {
     const { desktop, token } = get();
     if (!desktop || !token) return;
-    set({ busy: true, error: "", notice: "" });
+    set({ token: null, data: null, busy: true, error: "", notice: "" });
     const confirmed = await logout(desktop.profile, token).then(
       () => true,
       (error: unknown) => error instanceof HttpError && error.status === 401,
     );
     const forgotten = await forgetSession().then(() => true, () => false);
     set({
-      token: null,
-      data: null,
       busy: false,
       notice: [
         confirmed ? "" : "Вы вышли на этом устройстве. Серверный отзыв сессии не подтверждён.",

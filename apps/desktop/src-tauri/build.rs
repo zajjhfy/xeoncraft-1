@@ -10,6 +10,10 @@ fn main() {
             "remember_session",
             "forget_session",
             "switch_server",
+            "background_info",
+            "hide_to_tray",
+            "set_tray_microphone",
+            "notify_chat_message",
         ]),
     ))
     .expect("prepare Tauri build");

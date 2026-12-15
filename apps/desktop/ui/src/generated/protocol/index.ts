@@ -2,7 +2,7 @@
 
 export type ServerInfo = { server_id: string, protocol_version: number, };
 
-export type ErrorCode = "INVALID_REQUEST" | "CODE_INVALID" | "SESSION_INVALID" | "ORIGIN_FORBIDDEN" | "CHANNEL_NOT_FOUND" | "CHANNEL_NOT_TEXT" | "MESSAGE_CONFLICT" | "RATE_LIMITED" | "UNAVAILABLE";
+export type ErrorCode = "INVALID_REQUEST" | "CODE_INVALID" | "SESSION_INVALID" | "ORIGIN_FORBIDDEN" | "CHANNEL_NOT_FOUND" | "CHANNEL_NOT_TEXT" | "CHANNEL_NOT_VOICE" | "MESSAGE_CONFLICT" | "RATE_LIMITED" | "UNAVAILABLE";
 
 export type ApiError = { code: ErrorCode, };
 
@@ -28,12 +28,34 @@ export type Message = { id: string, channel_id: string, author: User, client_mes
 
 export type MessagePage = { messages: Array<Message>, snapshot_seq: string, next_before: string | null, next_after: string | null, };
 
+export type VoiceToken = { token: string, expires_at: string, };
+
+export type VoiceRoom = { channel_id: string, participants: Array<User>, };
+
+export type VoiceSnapshot = { rooms: Array<VoiceRoom>, observed_at: string | null, stale: boolean, };
+
+export const HEARTBEAT_SECONDS = 15;
+
+export const SESSION_CLOSED = 4401;
+
+export const PROTOCOL_CLOSED = 1002;
+
+export type ClientFrame = { "type": "auth", token: string, } | { "type": "pong", id: string, };
+
+export type ServerFrame = { "type": "ready" } | { "type": "message.created", message: Message, } | { "type": "voice.snapshot", snapshot: VoiceSnapshot, } | { "type": "ping", id: string, };
+
 export type ServerProfile = { origin: string, server_id: string, };
 
 export type ProbeResult = { origin: string, info: ServerInfo, };
 
-export type NativeError = "invalid_url" | "unreachable" | "invalid_response" | "incompatible_version" | "server_changed" | "confirmation_required" | "profile_locked" | "session_active" | "credential_store" | "local_settings" | "window";
+export type NativeError = "invalid_url" | "unreachable" | "invalid_response" | "incompatible_version" | "server_changed" | "confirmation_required" | "profile_locked" | "session_active" | "credential_store" | "local_settings" | "window" | "notification";
 
 export type SetupInfo = { origin: string | null, locked: boolean, startup_error: NativeError | null, };
 
 export type DesktopBootstrap = { profile: ServerProfile, token: string | null, storage_unavailable: boolean, can_change_server: boolean, };
+
+export const TOGGLE_MICROPHONE_EVENT = "xeoncraft://toggle-microphone";
+
+export type BackgroundInfo = { tray_available: boolean, mute_shortcut: string | null, };
+
+export type TrayMicrophone = { available: boolean, muted: boolean, };
