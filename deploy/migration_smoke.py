@@ -40,7 +40,8 @@ def verify_migration(source, target, url, ca_file):
     def register(name, address):
         grant, _ = current.request("POST", REDEEM, 200,
                                    headers={"Origin": ORIGIN, "X-Forwarded-For": address}, body={
-                                       "purpose": "registration", "display_name": name,
+                                       "purpose": "registration", "nickname": "ci_" + uuid.uuid4().hex[:16],
+                                       "display_name": name,
                                        "code": admin(source, "invite", "create"),
                                    })
         return bearer(grant["token"])
@@ -48,8 +49,14 @@ def verify_migration(source, target, url, ca_file):
     writer = register("Migration Writer", "100.64.20.1")
     reader = register("Migration Reader", "100.64.20.2")
     writer_screen, _ = current.request("GET", "/api/v1/bootstrap", 200, headers=writer)
-    reader_screen, _ = current.request("GET", "/api/v1/bootstrap", 200, headers=reader)
     user_id = writer_screen["user"]["id"]
+    admin(source, "set-role", "--user-id", user_id, "--role", "admin")
+    current.request("POST", "/api/v1/profile", 200, headers=writer, body={
+        "display_name": "Migration Writer", "status": "Ready to move", "bio": "Profile before migration",
+    })
+    writer_screen, _ = current.request("GET", "/api/v1/bootstrap", 200, headers=writer)
+    assert writer_screen["user"]["role"] == "admin" and writer_screen["user"]["bio"] == "Profile before migration"
+    reader_screen, _ = current.request("GET", "/api/v1/bootstrap", 200, headers=reader)
     channel_id = next(channel["id"] for channel in writer_screen["channels"] if channel["kind"] == "text")
     route = f"/api/v1/channels/{channel_id}/messages"
     draft = {"client_message_id": str(uuid.uuid4()), "body": "before migration"}
@@ -114,7 +121,7 @@ def verify_migration(source, target, url, ca_file):
         query = urlencode({"access_token": voice["token"], "protocol": 15})
         with recovered.socket(ORIGIN, "/rtc?" + query) as signal:
             assert signal.recv(timeout=5)
-    print("Cutover smoke passed: server_id, users, sessions, channels, history, replay, seq and WSS.")
+    print("Cutover smoke passed: server_id, profiles, roles, sessions, channels, history, replay, seq and WSS.")
     print("RoomService and LiveKit signaling are reachable on the restored stack.")
     print("Direct HTTPS ingress passed: forged proxy headers did not bypass the rate limiter.")
 

@@ -1,4 +1,4 @@
-use crate::auth::User;
+use crate::auth::AccountProfile;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
@@ -21,6 +21,6 @@ pub struct Channel {
 
 #[derive(Debug, Serialize, Deserialize, TS)]
 pub struct Bootstrap {
-    pub user: User,
+    pub user: AccountProfile,
     pub channels: Vec<Channel>,
 }

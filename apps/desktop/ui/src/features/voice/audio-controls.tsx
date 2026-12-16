@@ -1,5 +1,3 @@
-import { Mic, MicOff, Volume2, VolumeX } from "lucide-react";
-import { Button } from "../../components/ui/button";
 import type { AudioView } from "./audio";
 import type { VoiceCall } from "./call";
 
@@ -10,14 +8,6 @@ export function AudioControls({ audio, call, shortcut }: {
 }) {
   return (
     <div className="voice-controls">
-      <Button variant="ghost" aria-pressed={audio.muted} onClick={call.toggleMute}>
-        {audio.muted ? <MicOff size={16} aria-hidden="true" /> : <Mic size={16} aria-hidden="true" />}
-        {audio.muted ? "Включить микрофон" : "Выключить микрофон"}
-      </Button>
-      <Button variant="ghost" aria-pressed={audio.deafened} onClick={call.toggleDeafen}>
-        {audio.deafened ? <VolumeX size={16} aria-hidden="true" /> : <Volume2 size={16} aria-hidden="true" />}
-        {audio.deafened ? "Включить входящий звук" : "Отключить входящий звук"}
-      </Button>
       <p className="voice-status">
         {shortcut ? <>Глобальный мьют <kbd>{shortcut}</kbd></> : "Глобальный хоткей недоступен. Используйте кнопку микрофона."}
       </p>

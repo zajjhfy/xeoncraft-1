@@ -1,16 +1,13 @@
 use crate::{auth, now_ms, utc_iso};
 use anyhow::Context;
-use protocol::{
-    auth::User,
-    messages::{
-        MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, SendMessageRequest,
-    },
+use protocol::messages::{
+    MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, SendMessageRequest,
 };
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
 const SELECT_MESSAGES: &str =
-    "SELECT m.id, m.author_id, u.display_name, m.client_message_id, m.seq, m.body, m.created_at
+    "SELECT m.id, m.author_id, u.display_name, u.avatar_id, m.client_message_id, m.seq, m.body, m.created_at
      FROM messages AS m JOIN users AS u ON u.id = m.author_id WHERE m.channel_id = ";
 
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +37,7 @@ struct MessageRow {
     id: String,
     author_id: String,
     display_name: String,
+    avatar_id: Option<String>,
     client_message_id: String,
     seq: i64,
     body: String,
@@ -51,10 +49,7 @@ impl MessageRow {
         Ok(Message {
             id: Uuid::parse_str(&self.id)?,
             channel_id,
-            author: User {
-                id: Uuid::parse_str(&self.author_id)?,
-                display_name: self.display_name,
-            },
+            author: auth::to_user(self.author_id, self.display_name, self.avatar_id)?,
             client_message_id: Uuid::parse_str(&self.client_message_id)?,
             seq: self.seq.to_string(),
             body: self.body,

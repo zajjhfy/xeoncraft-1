@@ -104,7 +104,7 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
     request("GET", "/twirp/livekit.RoomService/ListRooms", 404)
 
     registration = {
-        "purpose": "registration", "display_name": "CI Test",
+        "purpose": "registration", "nickname": "ci_" + uuid.uuid4().hex[:16], "display_name": "CI Test",
         "code": issue("invite", "create", "--uses", "1"),
     }
     host = {"Origin": ORIGIN, "X-Forwarded-For": "100.64.10.1"}
@@ -128,12 +128,47 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
     screen, _ = request("GET", "/api/v1/bootstrap", 200, headers=bearer)
     assert {channel["kind"] for channel in screen["channels"]} == {"text", "voice"}
     assert screen["user"]["display_name"] == "CI Test"
+    assert screen["user"]["nickname"] == registration["nickname"] and screen["user"]["role"] == "member"
     user_id = screen["user"]["id"]
     reader, _ = request("POST", REDEEM, 200,
                         headers={**guest, "X-Forwarded-For": "100.64.10.3"}, body={
-                            "purpose": "registration", "display_name": "CI Reader",
+                            "purpose": "registration", "nickname": "ci_" + uuid.uuid4().hex[:16], "display_name": "CI Reader",
                             "code": issue("invite", "create", "--uses", "1"),
                         })
+    saved, _ = request("POST", "/api/v1/profile", 200, headers=bearer, body={
+        "display_name": "CI Test", "status": "Ready", "bio": "Smoke profile",
+    })
+    assert saved["nickname"] == registration["nickname"] and saved["status"] == "Ready"
+    issue("set-role", "--user-id", user_id, "--role", "admin")
+    reader_bearer = {
+        "Origin": ORIGIN, "Authorization": "Bearer " + reader["token"],
+    }
+    shared, _ = request("GET", f"/api/v1/users/{user_id}", 200, headers=reader_bearer)
+    assert shared["role"] == "admin" and shared["bio"] == "Smoke profile"
+    request("GET", "/api/v1/users", 401, headers={"Origin": ORIGIN})
+    members, _ = request("GET", "/api/v1/users", 200, headers=bearer)
+    member_by_name = {member["display_name"]: member for member in members}
+    assert member_by_name["CI Test"]["status"] == "Ready"
+    assert "status" not in member_by_name["CI Reader"]
+    reader_screen, _ = request("GET", "/api/v1/bootstrap", 200, headers=reader_bearer)
+    reader_id = reader_screen["user"]["id"]
+    with subscribed(reader["token"]) as observer:
+        initial = receive(observer, "presence.snapshot")
+        assert reader_id in initial["online_user_ids"]
+        assert user_id not in initial["online_user_ids"]
+        with subscribed(first["token"]):
+            joined = receive(observer, "presence.snapshot", lambda frame: user_id in frame["online_user_ids"])
+            assert reader_id in joined["online_user_ids"]
+        receive(observer, "presence.snapshot", lambda frame: user_id not in frame["online_user_ids"])
+        for status in ("Updated live", ""):
+            request("POST", "/api/v1/profile", 200, headers=bearer, body={
+                "display_name": "CI Test", "status": status, "bio": "Smoke profile",
+            })
+            event = receive(observer, "member.updated", lambda frame: frame["member"]["id"] == user_id)
+            assert event["member"].get("status") == (status or None)
+            assert ("status" in event["member"]) == bool(status)
+            assert event["profile"]["status"] == (status or None)
+            assert event["profile"]["bio"] == "Smoke profile"
     text_id = next(channel["id"] for channel in screen["channels"] if channel["kind"] == "text")
     voice_id = next(channel["id"] for channel in screen["channels"] if channel["kind"] == "voice")
     channel = f"/api/v1/channels/{text_id}/messages"
@@ -188,7 +223,6 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
         during_disconnect, _ = request("POST", channel, 201, headers=bearer, body={
             "client_message_id": str(uuid.uuid4()), "body": "во время переподключения",
         })
-        reader_bearer = {"Origin": ORIGIN, "Authorization": "Bearer " + reader["token"]}
         with subscribed(reader["token"]) as stream:
             recovered, _ = request("GET", channel + "?after=2", 200, headers=reader_bearer)
             assert recovered["messages"] == [during_disconnect] and recovered["snapshot_seq"] == "3"
@@ -228,8 +262,10 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
         except ConnectionClosed as error:
             assert error.rcvd is not None and error.rcvd.code == 4401
     request("GET", "/api/v1/bootstrap", 401, headers=session)
-    print("HTTPS smoke passed: access, channels, message send/replay/conflict, pagination.")
+    print("HTTPS smoke passed: access, profiles, roles, member roster, channels, message send/replay/conflict, pagination.")
     print("WSS smoke passed: exact Origin, delivery between users, and CLI session revocation.")
+    print("Application presence smoke passed: connected and disconnected outside voice.")
+    print("Profile status smoke passed: live update and clear delivered to another account.")
     if logs:
         assert voice["token"] not in logs(), "A short-lived voice credential appeared in container logs"
     print("Voice smoke passed: scoped token, validated signaling, and initial RoomService snapshot.")

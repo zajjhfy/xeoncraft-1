@@ -58,7 +58,9 @@ impl TestServer {
             .unwrap()
             .id;
         let realtime = Realtime::default();
-        let app = router_with_realtime(db, &config, realtime.clone());
+        let app = router_with_realtime(db, &config, realtime.clone())
+            .await
+            .unwrap();
         let listener = tokio::net::TcpListener::bind(config.listen).await.unwrap();
         let address = listener.local_addr().unwrap();
         let application = app.clone();
@@ -96,6 +98,10 @@ impl TestServer {
     }
 
     async fn ready_socket(&self, token: &str) -> Socket {
+        self.connect_as(token).await.0
+    }
+
+    async fn connect_as(&self, token: &str) -> (Socket, Vec<Uuid>) {
         let mut socket = self.socket().await;
         frame(
             &mut socket,
@@ -105,7 +111,8 @@ impl TestServer {
         )
         .await;
         assert!(matches!(event(&mut socket).await, ServerFrame::Ready));
-        socket
+        let online_users = presence(&mut socket).await;
+        (socket, online_users)
     }
 
     async fn user(&self, name: &str) -> (String, Uuid) {
@@ -116,7 +123,11 @@ impl TestServer {
             &self.pool,
             RedeemRequest::Registration {
                 code,
-                display_name: name.into(),
+                nickname: Uuid::new_v4().simple().to_string(),
+                display_name: Some(name.into()),
+                status: None,
+                bio: None,
+                avatar_png: None,
             },
         )
         .await
@@ -181,11 +192,144 @@ async fn event(socket: &mut Socket) -> ServerFrame {
     serde_json::from_str(&text).unwrap()
 }
 
+async fn presence(socket: &mut Socket) -> Vec<Uuid> {
+    loop {
+        match event(socket).await {
+            ServerFrame::PresenceSnapshot { online_user_ids } => return online_user_ids,
+            ServerFrame::MemberUpdated { .. } => {}
+            _ => panic!("expected presence snapshot"),
+        }
+    }
+}
+
+async fn receive_without_member_events(socket: &mut Socket) -> WsMessage {
+    loop {
+        let message = receive(socket).await;
+        if !matches!(
+            &message,
+            WsMessage::Text(text) if matches!(
+                serde_json::from_str::<ServerFrame>(text),
+                Ok(ServerFrame::PresenceSnapshot { .. } | ServerFrame::MemberUpdated { .. })
+            )
+        ) {
+            return message;
+        }
+    }
+}
+
 async fn assert_close(socket: &mut Socket, code: u16) {
-    let WsMessage::Close(Some(frame)) = receive(socket).await else {
+    let WsMessage::Close(Some(frame)) = receive_without_member_events(socket).await else {
         panic!("expected close")
     };
     assert_eq!(u16::from(frame.code), code);
+}
+
+#[tokio::test]
+async fn profile_edits_and_external_role_changes_reach_another_user_over_websocket() {
+    let server = TestServer::start().await;
+    let (writer, _) = server.user("Writer").await;
+    let (reader, _) = server.user("Reader").await;
+    let mut observer = server.ready_socket(&reader).await;
+
+    for (alias, status, bio) in [("New alias", "На связи", "Описание"), ("Writer", "", "")]
+    {
+        let request = Request::post("/api/v1/profile")
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::AUTHORIZATION, format!("Bearer {writer}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({"display_name": alias, "status": status, "bio": bio})
+                    .to_string(),
+            ))
+            .unwrap();
+        let response = server.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let saved: AccountProfile =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+
+        loop {
+            if let ServerFrame::MemberUpdated {
+                member,
+                profile: Some(profile),
+            } = event(&mut observer).await
+                && profile == saved
+            {
+                assert_eq!(member.user, saved.user);
+                assert_eq!(member.status, saved.status);
+                break;
+            }
+        }
+    }
+
+    let id = auth::session_user(&server.pool, &writer)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    assert!(
+        auth::set_role(&server.pool, id, protocol::auth::Role::Admin)
+            .await
+            .unwrap()
+    );
+    loop {
+        if let ServerFrame::MemberUpdated {
+            profile: Some(profile),
+            ..
+        } = event(&mut observer).await
+            && profile.user.id == id
+        {
+            assert_eq!(profile.role, protocol::auth::Role::Admin);
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn presence_tracks_authenticated_connections_until_the_last_socket_closes() {
+    let server = TestServer::start().await;
+    let (observer, _) = server.user("Observer").await;
+    let (participant, _) = server.user("Participant").await;
+    let observer_id = auth::session_user(&server.pool, &observer)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let participant_id = auth::session_user(&server.pool, &participant)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let (mut observer, initial) = server.connect_as(&observer).await;
+    assert_eq!(initial, [observer_id]);
+
+    let mut first = server.ready_socket(&participant).await;
+    let mut both = [observer_id, participant_id];
+    both.sort_unstable();
+    assert_eq!(presence(&mut observer).await, both);
+
+    let code = auth::issue_code(
+        &server.pool,
+        auth::InviteFor::DeviceLogin {
+            user_id: participant_id,
+        },
+        5,
+    )
+    .await
+    .unwrap();
+    let grant = auth::redeem(&server.pool, RedeemRequest::DeviceLogin { code })
+        .await
+        .unwrap();
+    let (mut second, current) = server.connect_as(&grant.token).await;
+    assert_eq!(current, both);
+    first.close(None).await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(100), presence(&mut observer))
+            .await
+            .is_err()
+    );
+    second.close(None).await.unwrap();
+    assert_eq!(presence(&mut observer).await, [observer_id]);
 }
 
 #[tokio::test]
@@ -247,14 +391,20 @@ async fn heartbeat_checks_revoked_and_expired_sessions_and_matches_pong() {
         .await
         .unwrap();
 
-    let ServerFrame::Ping { id } = event(&mut active).await else {
+    let WsMessage::Text(ping) = receive_without_member_events(&mut active).await else {
+        panic!("expected heartbeat")
+    };
+    let ServerFrame::Ping { id } = serde_json::from_str(&ping).unwrap() else {
         panic!("expected heartbeat")
     };
     frame(&mut active, ClientFrame::Pong { id }).await;
     assert!(
-        timeout(Duration::from_millis(100), active.next())
-            .await
-            .is_err()
+        timeout(
+            Duration::from_millis(100),
+            receive_without_member_events(&mut active)
+        )
+        .await
+        .is_err()
     );
     frame(&mut active, ClientFrame::Pong { id: "wrong".into() }).await;
     assert_close(&mut active, PROTOCOL_CLOSED).await;
@@ -274,7 +424,11 @@ async fn broadcasts_only_new_commits_and_recovers_a_commit_without_a_broadcast()
     };
     let (status, created) = server.request(&writer, "", Some(&draft)).await;
     assert_eq!(status, StatusCode::CREATED);
-    let ServerFrame::MessageCreated { message } = event(&mut socket).await else {
+    let WsMessage::Text(created_event) = receive_without_member_events(&mut socket).await else {
+        panic!("expected message")
+    };
+    let ServerFrame::MessageCreated { message } = serde_json::from_str(&created_event).unwrap()
+    else {
         panic!("expected message")
     };
     assert_eq!(serde_json::to_value(message).unwrap(), created);
@@ -303,9 +457,12 @@ async fn broadcasts_only_new_commits_and_recovers_a_commit_without_a_broadcast()
         .unwrap();
     assert!(matches!(outcome, messages::SendOutcome::Created(message) if message.seq == "2"));
     assert!(
-        timeout(Duration::from_millis(100), socket.next())
-            .await
-            .is_err()
+        timeout(
+            Duration::from_millis(100),
+            receive_without_member_events(&mut socket)
+        )
+        .await
+        .is_err()
     );
     let (_, catch_up) = server.request(&reader, "?after=1", None).await;
     assert_eq!(catch_up["snapshot_seq"], "2");

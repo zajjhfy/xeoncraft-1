@@ -1,21 +1,15 @@
-import { PhoneOff, Volume2 } from "lucide-react";
+import { ChevronDown, Headphones, HeadphoneOff, Mic, MicOff, Plus, Volume2 } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { ChatConnection } from "../../api/realtime";
 import { Button } from "../../components/ui/button";
-import type { Channel, ServerProfile, VoiceSnapshot } from "../../generated/protocol";
+import type { Channel, MemberSummary, ServerProfile, VoiceSnapshot } from "../../generated/protocol";
 import { onToggleMicrophone, setTrayMicrophone } from "../../native/desktop";
+import { ServerAvatar } from "../server-avatar";
 import { useSession } from "../session";
 import { AudioControls } from "./audio-controls";
 import { VoiceCall } from "./call";
 
-export function VoiceChannels({ channels, connection, profile, token, disabled, shortcut }: {
-  channels: Channel[];
-  connection: ChatConnection;
-  profile: ServerProfile;
-  token: string;
-  disabled: boolean;
-  shortcut: string | null;
-}) {
+export function useVoiceRooms(connection: ChatConnection, profile: ServerProfile, token: string) {
   const expire = useSession((state) => state.expireSession);
   const [call] = useState(() => new VoiceCall(profile, token, expire));
   const callView = useSyncExternalStore(call.subscribe, call.getView);
@@ -46,16 +40,29 @@ export function VoiceChannels({ channels, connection, profile, token, disabled, 
     void setTrayMicrophone({ available: canMute, muted }).catch(() => undefined);
   }, [canMute, muted]);
 
-  const recorded = snapshot?.observed_at != null;
-  const stale = snapshot?.stale || network !== "ready";
+  return { call, callView, snapshot, stale: !snapshot || snapshot.stale || network !== "ready" };
+}
+
+type VoiceRooms = ReturnType<typeof useVoiceRooms>;
+
+export function VoiceChannels({ channels, voice, members, disabled }: {
+  channels: Channel[];
+  voice: VoiceRooms;
+  members?: ReadonlyMap<string, MemberSummary>;
+  disabled: boolean;
+}) {
+  const { call, callView, snapshot, stale } = voice;
   return (
     <section className="channel-section" aria-labelledby="channels-voice">
-      <h2 id="channels-voice">Голосовые</h2>
+      <h2 id="channels-voice">
+        <ChevronDown size={12} aria-hidden="true" />Голосовые каналы
+        <Plus className="channel-add" size={12} aria-hidden="true" />
+      </h2>
       {channels.length > 0 ? (
         <>
-          {(!recorded || stale) && (
+          {stale && (
             <p className="voice-status" role="status">
-              {recorded ? "Состав комнат устарел" : "Состав комнат пока недоступен"}
+              {snapshot?.observed_at ? "Состав комнат устарел" : "Состав комнат пока недоступен"}
             </p>
           )}
           <ul className="channel-list">
@@ -70,28 +77,23 @@ export function VoiceChannels({ channels, connection, profile, token, disabled, 
                     disabled={disabled || callView.phase === "leaving" || (phase === "idle" && callView.phase !== "idle")}
                     onClick={() => { void (phase === "idle" ? call.join(id) : call.leave()); }}
                   >
-                    {phase === "idle" ? <Volume2 size={18} aria-hidden="true" /> : <PhoneOff size={18} aria-hidden="true" />}
-                    <span>{name}</span>
+                    <Volume2 size={16} aria-hidden="true" />
+                    <span className="channel-name">{name}</span>
+                    {participants.length > 0 && <span className="channel-count" aria-hidden="true">{participants.length}</span>}
                   </button>
-                  {phase !== "idle" && <p className="voice-status" role="status">{{
-                    joining: "Подключаем голос…", connected: "В голосовом канале",
-                    reconnecting: "Переподключаем голос…", leaving: "Выходим…",
-                  }[phase]}</p>}
-                  {phase === "connected" && callView.ice && (
-                    <p className="voice-status" title="Выбранная пара ICE">ICE · {callView.ice}</p>
-                  )}
-                  {phase === "connected" && callView.playbackBlocked && (
-                    <Button variant="ghost" onClick={call.play}>Разрешить звук</Button>
-                  )}
-                  {phase !== "idle" && callView.audio && (
-                    <AudioControls audio={callView.audio} call={call} shortcut={shortcut} />
-                  )}
                   {callView.channelId === id && callView.error && (
                     <p className="error voice-error" role="alert">{callView.error}</p>
                   )}
                   {participants.length > 0 && (
                     <ul className="voice-participants" aria-label={`Участники канала ${name}`}>
-                      {participants.map((participant) => <li key={participant.id}>{participant.display_name}</li>)}
+                      {participants.map((entry) => {
+                        const participant = members?.get(entry.id) ?? entry;
+                        return (
+                          <li key={participant.id}>
+                            <ServerAvatar user={participant} /><span title={participant.display_name}>{participant.display_name}</span>
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </li>
@@ -101,5 +103,67 @@ export function VoiceChannels({ channels, connection, profile, token, disabled, 
         </>
       ) : <p className="empty-list">Нет каналов</p>}
     </section>
+  );
+}
+
+export function VoiceCallStatus({ voice, channels, disabled, shortcut }: {
+  voice: VoiceRooms;
+  channels: Channel[];
+  disabled: boolean;
+  shortcut: string | null;
+}) {
+  const { call, callView } = voice;
+  if (callView.phase === "idle") return null;
+  const { phase, ice, audio, playbackBlocked } = callView;
+  const name = channels.find(({ id }) => id === callView.channelId)?.name;
+  return (
+    <section className="voice-call" aria-label="Голосовое подключение">
+      <div className="voice-call-heading">
+        <span className="presence-dot" data-active={phase === "connected"} aria-hidden="true" />
+        <strong className="truncate" title={name}>{name}</strong>
+        <Button
+          variant="ghost" className="voice-leave" aria-label="Выйти из голосового"
+          disabled={disabled || phase === "leaving"} onClick={call.leave}
+        >Выйти</Button>
+      </div>
+      <p className="voice-status" role="status">{{
+        joining: "Подключаем голос…", connected: "В голосовом канале",
+        reconnecting: "Переподключаем голос…", leaving: "Выходим…",
+      }[phase]}</p>
+      {phase === "connected" && ice && (
+        <p className="voice-status" title="Выбранная пара ICE">ICE · {ice}</p>
+      )}
+      {phase === "connected" && playbackBlocked && (
+        <Button variant="ghost" className="voice-play" onClick={call.play}>Разрешить звук</Button>
+      )}
+      {audio && (
+        <details className="voice-devices">
+          <summary>Аудиоустройства</summary>
+          <AudioControls audio={audio} call={call} shortcut={shortcut} />
+        </details>
+      )}
+    </section>
+  );
+}
+
+export function VoiceQuickControls({ voice }: { voice: VoiceRooms }) {
+  const { call, callView: { audio } } = voice;
+  const microphone = audio?.muted ? "Включить микрофон" : "Выключить микрофон";
+  const playback = audio?.deafened ? "Включить входящий звук" : "Отключить входящий звук";
+  return (
+    <>
+      <Button
+        variant="ghost" className="profile-action" aria-label={microphone} title={microphone}
+        disabled={!audio} aria-pressed={audio?.muted} onClick={call.toggleMute}
+      >
+        {audio?.muted ? <MicOff size={15} aria-hidden="true" /> : <Mic size={15} aria-hidden="true" />}
+      </Button>
+      <Button
+        variant="ghost" className="profile-action" aria-label={playback} title={playback}
+        disabled={!audio} aria-pressed={audio?.deafened} onClick={call.toggleDeafen}
+      >
+        {audio?.deafened ? <HeadphoneOff size={15} aria-hidden="true" /> : <Headphones size={15} aria-hidden="true" />}
+      </Button>
+    </>
   );
 }

@@ -1,5 +1,6 @@
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
+use protocol::auth::Role;
 use server::{
     Database,
     auth::{self, InviteFor},
@@ -11,7 +12,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 #[derive(Parser)]
-#[command(about = "Manage Xeoncraft invitations, sessions and backups")]
+#[command(about = "Manage Xeoncraft invitations, accounts, sessions and backups")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -28,6 +29,12 @@ enum Command {
         action: LoginCode,
     },
     Users,
+    SetRole {
+        #[arg(long)]
+        user_id: Uuid,
+        #[arg(long)]
+        role: Role,
+    },
     Sessions {
         #[arg(long)]
         user_id: Uuid,
@@ -103,9 +110,21 @@ async fn main() -> Result<()> {
             );
         }
         Command::Users => {
-            for user in auth::users(&database.await?.pool).await? {
-                println!("{}\t{}", user.id, user.display_name);
+            for profile in auth::users(&database.await?.pool).await? {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    profile.user.id,
+                    profile.user.display_name,
+                    profile.nickname,
+                    profile.role.as_str()
+                );
             }
+        }
+        Command::SetRole { user_id, role } => {
+            ensure!(
+                auth::set_role(&database.await?.pool, user_id, role).await?,
+                "unknown user"
+            );
         }
         Command::Sessions { user_id } => {
             for session in auth::sessions(&database.await?.pool, user_id).await? {

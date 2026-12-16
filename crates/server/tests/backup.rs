@@ -32,7 +32,11 @@ async fn register(db: &Database, name: &str) -> String {
         &db.pool,
         RedeemRequest::Registration {
             code,
-            display_name: name.into(),
+            nickname: uuid::Uuid::new_v4().simple().to_string(),
+            display_name: Some(name.into()),
+            status: None,
+            bio: None,
+            avatar_png: None,
         },
     )
     .await

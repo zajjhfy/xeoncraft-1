@@ -11,8 +11,8 @@ async fn main() -> Result<()> {
     let config = Config::from_env()?;
     let db = Database::open(&config).await?;
     let app = match Voice::from_env()? {
-        Some(voice) => http::router_with_voice(db, &config, voice),
-        None => http::router(db, &config),
+        Some(voice) => http::router_with_voice(db, &config, voice).await?,
+        None => http::router(db, &config).await?,
     };
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     tracing::info!(address = %listener.local_addr()?, "server ready");

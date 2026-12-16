@@ -23,6 +23,10 @@ pub struct ServerInfo {
 pub enum ErrorCode {
     InvalidRequest,
     CodeInvalid,
+    NicknameTaken,
+    InvalidAvatar,
+    ProfileNotFound,
+    AvatarNotFound,
     SessionInvalid,
     OriginForbidden,
     ChannelNotFound,

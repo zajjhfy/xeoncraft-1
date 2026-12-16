@@ -4,6 +4,7 @@ mod channels;
 pub mod config;
 pub mod http;
 mod messages;
+mod profiles;
 mod realtime;
 pub mod voice;
 

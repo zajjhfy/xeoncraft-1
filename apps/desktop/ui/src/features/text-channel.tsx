@@ -1,19 +1,22 @@
-import { Hash, RefreshCw, Send } from "lucide-react";
+import { Check, Hash, LoaderCircle, Paperclip, Send, Smile } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { HttpError, readMessages, sendMessage } from "../api/client";
 import type { ChatConnection } from "../api/realtime";
 import { Button } from "../components/ui/button";
 import { MAX_MESSAGE_BODY_BYTES } from "../generated/protocol";
-import type { Channel, Message, MessagePage, SendMessageRequest, ServerProfile } from "../generated/protocol";
+import type { Channel, MemberSummary, Message, MessagePage, SendMessageRequest, ServerProfile } from "../generated/protocol";
 import { ChannelTimeline } from "./channel-timeline";
 import { canSendMessage, mergeMessages, messageAttempt, messageBytes } from "./chat-model";
 import type { ChatNotifications } from "./chat-notifications";
+import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
 
 type History = { messages: Message[]; nextBefore: string | null };
 type ScrollTarget = "bottom" | { height: number; top: number };
-const timestamp = new Intl.DateTimeFormat("ru", { dateStyle: "short", timeStyle: "short" });
+const time = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
+const date = new Intl.DateTimeFormat("ru", { dateStyle: "long" });
+const dayAndMonth = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long" });
 const RECONCILE_INTERVAL = 20_000;
 
 function chatError(error: unknown, fallback: string): string {
@@ -29,16 +32,20 @@ function chatError(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function TextChannel({ channel, profile, token, active, disabled, connection, notifications }: {
+export function TextChannel({ channel, profile, token, members, active, disabled, connection, notifications, toolbar, openProfile }: {
   channel: Channel;
   profile: ServerProfile;
   token: string;
+  members?: ReadonlyMap<string, MemberSummary>;
   active: boolean;
   disabled: boolean;
   connection: ChatConnection;
   notifications: ChatNotifications;
+  toolbar: ReactNode;
+  openProfile: (id: string) => void;
 }) {
   const expireSession = useSession((state) => state.expireSession);
+  const self = useSession((state) => state.data?.user);
   const [history, setHistory] = useState<History | null>(null);
   const [checking, setChecking] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -46,12 +53,12 @@ export function TextChannel({ channel, profile, token, active, disabled, connect
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState("");
   const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(false);
   const [previousAttempt, setPreviousAttempt] = useState<SendMessageRequest | null>(null);
   const [timeline] = useState(() => new ChannelTimeline());
   const historyInFlight = useRef(false);
   const sendInFlight = useRef(false);
   const lifetime = useRef<AbortController | null>(null);
-  const refresh = useRef<(() => void) | null>(null);
   const acceptMessage = useRef<((message: Message) => void) | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const scrollTarget = useRef<ScrollTarget | null>(null);
@@ -137,7 +144,7 @@ export function TextChannel({ channel, profile, token, active, disabled, connect
           void expireSession(token);
           return;
         }
-        setHistoryError(chatError(error, "Не удалось сверить историю. Повторите запрос."));
+        setHistoryError(chatError(error, "Не удалось сверить историю. Клиент попробует снова автоматически."));
       } finally {
         running = false;
         if (!scope.signal.aborted) setChecking(false);
@@ -168,7 +175,6 @@ export function TextChannel({ channel, profile, token, active, disabled, connect
       }
     });
     acceptMessage.current = offer;
-    refresh.current = () => { void sync(); };
     // Load over REST even when WebSocket is unavailable.
     const first = window.setTimeout(() => { if (!running) void sync(); }, 0);
     const periodic = window.setInterval(() => { if (!running) void sync(); }, RECONCILE_INTERVAL);
@@ -176,7 +182,7 @@ export function TextChannel({ channel, profile, token, active, disabled, connect
       scope.abort();
       unsubscribe();
       timeline.clearPending();
-      acceptMessage.current = refresh.current = null;
+      acceptMessage.current = null;
       window.clearTimeout(first);
       window.clearInterval(periodic);
     };
@@ -199,6 +205,7 @@ export function TextChannel({ channel, profile, token, active, disabled, connect
     setPreviousAttempt(request);
     sendInFlight.current = true;
     setSending(true);
+    setSent(false);
     setSendError("");
     const signal = lifetime.current?.signal;
     try {
@@ -206,6 +213,7 @@ export function TextChannel({ channel, profile, token, active, disabled, connect
       signal?.throwIfAborted();
       setPreviousAttempt(null);
       setDraft("");
+      setSent(true);
       scrollTarget.current = "bottom";
       acceptMessage.current?.(message);
     } catch (error) {
@@ -222,64 +230,105 @@ export function TextChannel({ channel, profile, token, active, disabled, connect
     }
   }
 
+  const today = date.format(new Date());
+  const canSend = canSendMessage(draft, bytes);
+  const sendLabel = sending ? "Отправляем…" : sendError && previousAttempt ? "Повторить отправку" : "Отправить";
   return (
     <section className="chat-panel" hidden={!active} aria-labelledby={`chat-${channel.id}`}>
       <header className="chat-header">
-        <h1 id={`chat-${channel.id}`}><Hash size={21} aria-hidden="true" />{channel.name}</h1>
-        <Button variant="ghost" disabled={disabled || checking || loadingEarlier} onClick={() => refresh.current?.()}>
-          <RefreshCw size={16} aria-hidden="true" /> Обновить
-        </Button>
+        <h1 id={`chat-${channel.id}`}>
+          <span className="channel-type"><Hash size={20} aria-hidden="true" /></span>
+          <span className="truncate" title={channel.name}>{channel.name}</span>
+        </h1>
+        <div className="chat-header-actions">{toolbar}</div>
       </header>
 
-      <div className="chat-history" ref={viewport} aria-busy={!history && checking || loadingEarlier}>
-        {history?.nextBefore != null && (
-          <Button
-            variant="ghost" className="chat-older" disabled={disabled || loadingEarlier}
-            onClick={() => { if (history.nextBefore !== null) void loadEarlier(history.nextBefore); }}
-          >
-            {loadingEarlier ? "Загрузка…" : "Загрузить предыдущие"}
-          </Button>
-        )}
-        {historyError && <p className="error" role="alert">{historyError}</p>}
-        {!history && !historyError && <p className="chat-placeholder" role="status">Загружаем сообщения…</p>}
-        {history && history.messages.length === 0 && (
-          <p className="chat-placeholder">В этом канале пока нет сообщений.</p>
-        )}
-        <ol className="chat-messages">
-          {history?.messages.map((message) => (
-            <li key={message.id}>
-              <div className="chat-message-meta">
-                <strong>{message.author.display_name}</strong>
-                <time dateTime={message.created_at}>{timestamp.format(new Date(message.created_at))}</time>
-              </div>
-              <p>{message.body}</p>
-            </li>
-          ))}
-        </ol>
-      </div>
-
-      <form className="chat-composer" onSubmit={submit}>
-        <label className="field">
-          Сообщение
-          <textarea
-            rows={2} value={draft} disabled={disabled || sending}
-            onChange={(event) => {
-              setDraft(event.target.value);
-              setSendError("");
-            }}
-          />
-        </label>
-        {sendError && <p className="error" role="alert">{sendError}</p>}
-        <div className="chat-composer-actions">
-          <span className={bytes > MAX_MESSAGE_BODY_BYTES ? "chat-limit-exceeded" : "chat-limit"}>
-            {bytes} / {MAX_MESSAGE_BODY_BYTES} байт
-          </span>
-          <Button type="submit" disabled={disabled || sending || !canSendMessage(draft, bytes)}>
-            <Send size={16} aria-hidden="true" />
-            {sending ? "Отправляем…" : sendError && previousAttempt ? "Повторить отправку" : "Отправить"}
-          </Button>
+      <div className="chat-panel-body">
+        <div className="chat-history" ref={viewport} aria-busy={!history && checking || loadingEarlier}>
+          {history?.nextBefore != null && (
+            <Button
+              variant="ghost" className="chat-older" disabled={disabled || loadingEarlier}
+              onClick={() => { if (history.nextBefore !== null) void loadEarlier(history.nextBefore); }}
+            >
+              {loadingEarlier ? "Загрузка…" : "Загрузить предыдущие"}
+            </Button>
+          )}
+          {historyError && <p className="error" role="alert">{historyError}</p>}
+          {!history && !historyError && <p className="chat-placeholder" role="status">Загружаем сообщения…</p>}
+          {history && history.messages.length === 0 && (
+            <p className="chat-placeholder">В этом канале пока нет сообщений.</p>
+          )}
+          <ol className="chat-messages" aria-label="Сообщения">
+            {history?.messages.map((message, index, messages) => {
+              const author = members?.get(message.author.id) ?? (self?.id === message.author.id ? self : message.author);
+              const created = new Date(message.created_at);
+              const day = date.format(created);
+              const sameDay = index > 0 && date.format(new Date(messages[index - 1].created_at)) === day;
+              return (
+                <li key={message.id}>
+                  {!sameDay && <p className="chat-day">{day === today ? `Сегодня, ${dayAndMonth.format(created)}` : day}</p>}
+                  <article className="chat-message">
+                    <ServerAvatar user={author} />
+                    <div>
+                      <div className="chat-message-meta">
+                        <strong>
+                          <button type="button" className="profile-name-button" onClick={() => openProfile(author.id)}>
+                            {author.display_name}
+                          </button>
+                        </strong>
+                        <time dateTime={message.created_at} title={day}>{time.format(created)}</time>
+                      </div>
+                      <p className="chat-message-text">{message.body}</p>
+                    </div>
+                  </article>
+                </li>
+              );
+            })}
+          </ol>
         </div>
-      </form>
+
+        <form className="chat-composer" onSubmit={submit}>
+          {sendError && <p className="error" role="alert">{sendError}</p>}
+          <div className="chat-composer-status">
+            <p role="status">
+              {sending && <><LoaderCircle className="server-spinner" size={13} aria-hidden="true" />Отправляем…</>}
+              {sent && <><Check size={14} aria-hidden="true" />Сообщение отправлено</>}
+            </p>
+            {draft && <span className={bytes > MAX_MESSAGE_BODY_BYTES ? "chat-limit-exceeded" : "chat-limit"}>
+              {bytes} / {MAX_MESSAGE_BODY_BYTES} байт
+            </span>}
+          </div>
+          <div className="chat-composer-field">
+            <Button variant="ghost" className="composer-attachment" aria-label="Прикрепить файл" title="Прикрепить файл" disabled>
+              <Paperclip size={18} aria-hidden="true" />
+            </Button>
+            <textarea
+              rows={1} value={draft} disabled={disabled} readOnly={sending}
+              aria-label="Сообщение" placeholder={`Написать в #${channel.name}`}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                setSendError("");
+                setSent(false);
+              }}
+            />
+            <Button variant="ghost" className="composer-emoji" aria-label="Эмодзи" title="Эмодзи" disabled>
+              <Smile size={17} aria-hidden="true" />
+            </Button>
+            <Button
+              type="submit" className="composer-send" aria-label={sendLabel} title={sendLabel}
+              disabled={disabled || sending || !canSend}
+            >
+              {sending ? <LoaderCircle className="server-spinner" size={17} aria-hidden="true" /> : <Send size={17} aria-hidden="true" />}
+            </Button>
+          </div>
+        </form>
+      </div>
     </section>
   );
 }

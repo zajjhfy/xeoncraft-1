@@ -3880,6 +3880,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "hmac",
+ "png",
  "protocol",
  "reqwest 0.12.28",
  "serde",

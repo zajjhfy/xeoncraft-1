@@ -104,6 +104,41 @@ describe("application WebSocket", () => {
     }))).toThrow();
   });
 
+  it("replaces the online roster with each snapshot and clears it on disconnect", () => {
+    const { connection, socket } = start();
+    const changed = vi.fn();
+    connection.subscribePresence(changed);
+    socket.receive({ type: "ready" });
+    expect(connection.getPresence()).toBeUndefined();
+    socket.receive({ type: "presence.snapshot", online_user_ids: ["reader", "writer"] });
+    expect(connection.getPresence()).toEqual(new Set(["reader", "writer"]));
+    socket.receive({ type: "presence.snapshot", online_user_ids: ["reader"] });
+    expect(connection.getPresence()).toEqual(new Set(["reader"]));
+    socket.onclose?.({ code: 1006 });
+    expect(connection.getPresence()).toBeUndefined();
+    expect(changed).toHaveBeenCalledTimes(3);
+    expect(() => parseServerFrame('{"type":"presence.snapshot","online_user_ids":[42]}')).toThrow();
+  });
+
+  it("emits member updates including removal of an optional status", () => {
+    const { socket, updates } = start();
+    socket.receive({ type: "ready" });
+    const member = { id: "reader", display_name: "Лена" };
+    const changed = { type: "member.updated", member: { ...member, status: "На связи" } };
+    const cleared = { type: "member.updated", member };
+    socket.receive(changed);
+    socket.receive(cleared);
+    expect(updates).toHaveBeenNthCalledWith(2, changed);
+    expect(updates).toHaveBeenNthCalledWith(3, cleared);
+    expect(() => parseServerFrame(JSON.stringify({
+      type: "member.updated", member: { ...member, status: false },
+    }))).toThrow();
+    const profile = { ...member, nickname: "lena", bio: "Описание", role: "admin", status: null };
+    socket.receive({ ...cleared, profile });
+    expect(updates).toHaveBeenLastCalledWith({ ...cleared, profile });
+    expect(() => parseServerFrame(JSON.stringify({ ...cleared, profile: { ...profile, id: "other" } }))).toThrow();
+  });
+
   it("rechecks the active channel and reconnects a stale socket after sleep", () => {
     const { connection, socket, updates } = start();
     socket.receive({ type: "ready" });

@@ -14,7 +14,7 @@ describe("app API calls", () => {
       token: "A".repeat(43), expires_at: "2027-01-01T00:00:00Z",
     }));
     vi.stubGlobal("fetch", fetch);
-    await redeem(profile, { code: "invitation", purpose: "registration", display_name: "Лена" });
+    await redeem(profile, { code: "invitation", purpose: "registration", nickname: "lena", display_name: "Лена" });
     expect(fetch).toHaveBeenCalledWith(
       new URL("/api/v1/auth/redeem", profile.origin),
       expect.objectContaining({ credentials: "omit", redirect: "error", method: "POST" }),

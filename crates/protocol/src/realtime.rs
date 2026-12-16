@@ -1,7 +1,9 @@
+use crate::auth::{AccountProfile, MemberSummary};
 use crate::messages::Message;
 use crate::voice::VoiceSnapshot;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+use uuid::Uuid;
 
 pub const SESSION_CLOSED: u16 = 4401;
 pub const PROTOCOL_CLOSED: u16 = 1002;
@@ -23,8 +25,17 @@ pub enum ServerFrame {
     Ready,
     #[serde(rename = "message.created")]
     MessageCreated { message: Message },
+    #[serde(rename = "member.updated")]
+    MemberUpdated {
+        member: MemberSummary,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        profile: Option<AccountProfile>,
+    },
     #[serde(rename = "voice.snapshot")]
     VoiceSnapshot { snapshot: VoiceSnapshot },
+    #[serde(rename = "presence.snapshot")]
+    PresenceSnapshot { online_user_ids: Vec<Uuid> },
     #[serde(rename = "ping")]
     Ping { id: String },
 }
@@ -43,6 +54,13 @@ mod tests {
         assert_eq!(
             to_value(ServerFrame::Ping { id: "1".into() }).unwrap(),
             json!({"type": "ping", "id": "1"})
+        );
+        assert_eq!(
+            to_value(ServerFrame::PresenceSnapshot {
+                online_user_ids: vec![Uuid::nil()]
+            })
+            .unwrap(),
+            json!({"type": "presence.snapshot", "online_user_ids": ["00000000-0000-0000-0000-000000000000"]})
         );
         assert!(matches!(
             from_value::<ClientFrame>(json!({"type": "auth", "token": "test"})).unwrap(),

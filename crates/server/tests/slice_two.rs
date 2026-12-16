@@ -52,7 +52,7 @@ impl TestServer {
         let database = Database::open(&config).await.unwrap();
         let pool = database.pool.clone();
         let token = new_user(&pool, "Лена").await;
-        let app = http::router(database, &config);
+        let app = http::router(database, &config).await.unwrap();
         let bootstrap: Bootstrap = read_json(
             app.clone()
                 .oneshot(request(
@@ -94,7 +94,11 @@ async fn new_user(pool: &SqlitePool, name: &str) -> String {
         pool,
         RedeemRequest::Registration {
             code,
-            display_name: name.into(),
+            nickname: Uuid::new_v4().simple().to_string(),
+            display_name: Some(name.into()),
+            status: None,
+            bio: None,
+            avatar_png: None,
         },
     )
     .await
@@ -417,7 +421,9 @@ async fn failed_insert_rolls_back_the_sequence_and_retry_survives_reopen() {
     assert_eq!(first.seq, "1");
 
     test.pool.close().await;
-    let app = http::router(Database::open(&test.config).await.unwrap(), &test.config);
+    let app = http::router(Database::open(&test.config).await.unwrap(), &test.config)
+        .await
+        .unwrap();
     let persisted = page(&app, test.text, &test.token, "").await;
     assert_eq!(persisted.messages[0].id, first.id);
     let reply = send(&app, test.text, &test.token, id, "saved").await;
@@ -463,12 +469,25 @@ async fn migration_preserves_slice_one_installation_channel_and_active_session()
     .unwrap();
     sqlx::query("INSERT INTO channels (id, slug, name, kind, position) VALUES (?, 'existing', 'Existing', 'text', 1)")
         .bind(channel.to_string()).execute(&pool).await.unwrap();
-    let token = new_user(&pool, "Срез 1").await;
+    let author = Uuid::new_v4();
+    sqlx::query("INSERT INTO users (id, display_name, created_at) VALUES (?, ?, 1)")
+        .bind(author.to_string())
+        .bind("Срез 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let code = auth::issue_code(&pool, auth::InviteFor::DeviceLogin { user_id: author }, 5)
+        .await
+        .unwrap();
+    let token = auth::redeem(&pool, RedeemRequest::DeviceLogin { code })
+        .await
+        .unwrap()
+        .token;
     pool.close().await;
 
     let database = Database::open(&config).await.unwrap();
     assert_eq!(database.server_id, installation);
-    let app = http::router(database, &config);
+    let app = http::router(database, &config).await.unwrap();
     let result = page(&app, channel, &token, "").await;
     assert_eq!(result.snapshot_seq, "0");
     let reply = send(&app, channel, &token, Uuid::new_v4(), "after migration").await;

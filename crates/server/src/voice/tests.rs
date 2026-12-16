@@ -64,7 +64,11 @@ async fn user(pool: &SqlitePool) -> (String, Uuid, protocol::auth::User) {
         pool,
         RedeemRequest::Registration {
             code,
-            display_name: "Лена".into(),
+            nickname: "lena".into(),
+            display_name: Some("Лена".into()),
+            status: None,
+            bio: None,
+            avatar_png: None,
         },
     )
     .await
@@ -92,7 +96,9 @@ async fn voice_token_for_an_active_session_grants_only_its_room_and_microphone_f
         .unwrap()
         .id;
     let service = Voice::new("http://127.0.0.1:1", KEY.into(), SECRET.into()).unwrap();
-    let app = http::router_with_voice(database, &config, service);
+    let app = http::router_with_voice(database, &config, service)
+        .await
+        .unwrap();
     let request = |channel, token: &str| {
         let req = Request::builder()
             .method("POST")

@@ -1,19 +1,21 @@
-use crate::auth;
+use crate::{auth, profiles};
 use axum::{
     extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code},
     response::Response,
 };
 use protocol::{
+    auth::{AccountProfile, MemberSummary},
     messages::Message as ChatMessage,
     realtime::{ClientFrame, HEARTBEAT_SECONDS, PROTOCOL_CLOSED, SESSION_CLOSED, ServerFrame},
     voice::VoiceSnapshot,
 };
 use sqlx::SqlitePool;
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{
     sync::{Semaphore, broadcast, watch},
     time::{Instant, MissedTickBehavior, interval_at, timeout},
 };
+use uuid::Uuid;
 
 const MAX_CONNECTIONS: usize = 64;
 pub(crate) const EVENT_CAPACITY: usize = 128;
@@ -21,12 +23,17 @@ const MAX_INCOMING_BYTES: usize = 1024;
 const AUTH_DEADLINE: Duration = Duration::from_secs(5);
 const IO_DEADLINE: Duration = Duration::from_secs(3);
 const HEARTBEAT: Duration = Duration::from_secs(HEARTBEAT_SECONDS);
+const PROFILE_RECONCILE: Duration = Duration::from_secs(1);
+
+type OnlineUsers = BTreeMap<Uuid, usize>;
 
 #[derive(Clone)]
 pub(crate) struct Realtime {
     events: broadcast::Sender<Utf8Bytes>,
     connections: Arc<Semaphore>,
     voice: Option<watch::Receiver<VoiceSnapshot>>,
+    presence: watch::Sender<OnlineUsers>,
+    profile_changes: watch::Sender<()>,
 }
 
 impl Default for Realtime {
@@ -35,6 +42,8 @@ impl Default for Realtime {
             events: broadcast::channel(EVENT_CAPACITY).0,
             connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             voice: None,
+            presence: watch::Sender::default(),
+            profile_changes: watch::Sender::default(),
         }
     }
 }
@@ -51,6 +60,7 @@ impl Realtime {
         let permit = self.connections.clone().try_acquire_owned().ok()?;
         let events = self.events.clone();
         let voice = self.voice.clone();
+        let presence = self.presence.clone();
         Some(
             upgrade
                 .max_frame_size(MAX_INCOMING_BYTES)
@@ -59,17 +69,100 @@ impl Realtime {
                 .max_write_buffer_size(64 * 1024)
                 .on_upgrade(move |socket| async move {
                     let _permit = permit;
-                    serve(socket, pool, events, voice).await;
+                    serve(socket, pool, events, voice, presence).await;
                 }),
         )
     }
 
     pub(crate) fn message_created(&self, message: ChatMessage) {
+        self.publish(ServerFrame::MessageCreated { message });
+    }
+
+    pub(crate) async fn observe_profiles(&self, pool: SqlitePool) -> anyhow::Result<()> {
+        let mut changes = self.profile_changes.subscribe();
+        let mut previous = profile_index(&pool).await?;
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            let mut reconcile = interval_at(Instant::now() + PROFILE_RECONCILE, PROFILE_RECONCILE);
+            reconcile.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    result = changes.changed() => {
+                        if result.is_err() {
+                            break;
+                        }
+                    }
+                    _ = reconcile.tick() => {}
+                }
+                let current = match profile_index(&pool).await {
+                    Ok(current) => current,
+                    Err(error) => {
+                        tracing::error!(%error, "could not reconcile member profiles");
+                        continue;
+                    }
+                };
+                if events.receiver_count() > 0 {
+                    for (id, profile) in &current {
+                        if previous.get(id) != Some(profile) {
+                            let _ = events.send(encode(&ServerFrame::MemberUpdated {
+                                member: MemberSummary::from(profile),
+                                profile: Some(profile.clone()),
+                            }));
+                        }
+                    }
+                }
+                previous = current;
+            }
+        });
+        Ok(())
+    }
+
+    pub(crate) fn profiles_changed(&self) {
+        self.profile_changes.send_replace(());
+    }
+
+    fn publish(&self, frame: ServerFrame) {
         if self.events.receiver_count() > 0 {
-            let _ = self
-                .events
-                .send(encode(&ServerFrame::MessageCreated { message }));
+            let _ = self.events.send(encode(&frame));
         }
+    }
+}
+
+async fn profile_index(pool: &SqlitePool) -> anyhow::Result<BTreeMap<Uuid, AccountProfile>> {
+    Ok(profiles::list(pool)
+        .await?
+        .into_iter()
+        .map(|profile| (profile.user.id, profile))
+        .collect())
+}
+
+struct OnlineConnection {
+    user_id: Uuid,
+    presence: watch::Sender<OnlineUsers>,
+}
+
+impl OnlineConnection {
+    fn new(user_id: Uuid, presence: watch::Sender<OnlineUsers>) -> Self {
+        presence.send_if_modified(|users| {
+            let count = users.entry(user_id).or_default();
+            *count += 1;
+            *count == 1
+        });
+        Self { user_id, presence }
+    }
+}
+
+impl Drop for OnlineConnection {
+    fn drop(&mut self) {
+        self.presence.send_if_modified(|users| {
+            let count = users.get_mut(&self.user_id).expect("registered connection");
+            *count -= 1;
+            if *count > 0 {
+                return false;
+            }
+            users.remove(&self.user_id);
+            true
+        });
     }
 }
 
@@ -78,6 +171,7 @@ async fn serve(
     pool: SqlitePool,
     events: broadcast::Sender<Utf8Bytes>,
     mut voice: Option<watch::Receiver<VoiceSnapshot>>,
+    presence: watch::Sender<OnlineUsers>,
 ) {
     let token = match timeout(AUTH_DEADLINE, socket.recv()).await {
         Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str(&text) {
@@ -87,13 +181,19 @@ async fn serve(
         Ok(Some(Ok(Message::Close(_))) | None) => return,
         _ => return close(&mut socket, PROTOCOL_CLOSED).await,
     };
-    if let Err(code) = check_session(&pool, &token).await {
-        return close(&mut socket, code).await;
-    }
+    let user_id = match check_session(&pool, &token).await {
+        Ok(user_id) => user_id,
+        Err(code) => return close(&mut socket, code).await,
+    };
 
     // Register the subscription before the client can start taking its REST snapshot.
     let mut subscription = events.subscribe();
+    let mut online_users = presence.subscribe();
+    let online = OnlineConnection::new(user_id, presence);
     if !send(&mut socket, Message::Text(encode(&ServerFrame::Ready))).await {
+        return;
+    }
+    if !send_presence(&mut socket, &mut online_users).await {
         return;
     }
     if let Some(voice) = &mut voice {
@@ -134,6 +234,11 @@ async fn serve(
                 Some(Ok(Message::Binary(_))) => break PROTOCOL_CLOSED,
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
             },
+            changed = online_users.changed() => {
+                if changed.is_err() || !send_presence(&mut socket, &mut online_users).await {
+                    return;
+                }
+            }
             event = subscription.recv() => match event {
                 Ok(text) => {
                     if !send(&mut socket, Message::Text(text)).await {
@@ -154,6 +259,7 @@ async fn serve(
             }
         }
     };
+    drop(online);
     close(&mut socket, code).await;
 }
 
@@ -175,9 +281,21 @@ async fn send_voice(socket: &mut WebSocket, snapshot: VoiceSnapshot) -> bool {
     .await
 }
 
-async fn check_session(pool: &SqlitePool, token: &str) -> Result<(), u16> {
+async fn send_presence(
+    socket: &mut WebSocket,
+    presence: &mut watch::Receiver<OnlineUsers>,
+) -> bool {
+    let online_user_ids = presence.borrow_and_update().keys().copied().collect();
+    send(
+        socket,
+        Message::Text(encode(&ServerFrame::PresenceSnapshot { online_user_ids })),
+    )
+    .await
+}
+
+async fn check_session(pool: &SqlitePool, token: &str) -> Result<Uuid, u16> {
     match timeout(IO_DEADLINE, auth::session_user(pool, token)).await {
-        Ok(Ok(Some(_))) => Ok(()),
+        Ok(Ok(Some(user))) => Ok(user.id),
         Ok(Ok(None)) => Err(SESSION_CLOSED),
         Ok(Err(error)) => {
             tracing::error!(%error, "websocket session check failed");

@@ -2,21 +2,39 @@
 
 export type ServerInfo = { server_id: string, protocol_version: number, };
 
-export type ErrorCode = "INVALID_REQUEST" | "CODE_INVALID" | "SESSION_INVALID" | "ORIGIN_FORBIDDEN" | "CHANNEL_NOT_FOUND" | "CHANNEL_NOT_TEXT" | "CHANNEL_NOT_VOICE" | "MESSAGE_CONFLICT" | "RATE_LIMITED" | "UNAVAILABLE";
+export type ErrorCode = "INVALID_REQUEST" | "CODE_INVALID" | "NICKNAME_TAKEN" | "INVALID_AVATAR" | "PROFILE_NOT_FOUND" | "AVATAR_NOT_FOUND" | "SESSION_INVALID" | "ORIGIN_FORBIDDEN" | "CHANNEL_NOT_FOUND" | "CHANNEL_NOT_TEXT" | "CHANNEL_NOT_VOICE" | "MESSAGE_CONFLICT" | "RATE_LIMITED" | "UNAVAILABLE";
 
 export type ApiError = { code: ErrorCode, };
 
-export type RedeemRequest = { "purpose": "registration", code: string, display_name: string, } | { "purpose": "device_login", code: string, };
+export type RedeemRequest = { "purpose": "registration", code: string, nickname: string, display_name?: string, status?: string, bio?: string, avatar_png?: string, } | { "purpose": "device_login", code: string, };
 
 export type SessionGrant = { token: string, expires_at: string, };
 
-export type User = { id: string, display_name: string, };
+export type User = { id: string, display_name: string, avatar_id?: string, };
+
+export type MemberSummary = { status?: string, id: string, display_name: string, avatar_id?: string, };
+
+export type Role = "admin" | "member";
+
+export type AccountProfile = { nickname: string, role: Role, status: string | null, bio: string | null, id: string, display_name: string, avatar_id?: string, };
+
+export type AvatarUpdate = { "action": "remove" } | { "action": "replace", png: string, };
+
+export type UpdateProfileRequest = { display_name?: string, status?: string, bio?: string, avatar?: AvatarUpdate, };
+
+export const AVATAR_SIZE = 1000;
+
+export const MAX_DISPLAY_NAME_LENGTH = 32;
+
+export const MAX_STATUS_LENGTH = 80;
+
+export const MAX_BIO_LENGTH = 500;
 
 export type ChannelKind = "text" | "voice";
 
 export type Channel = { id: string, slug: string, name: string, kind: ChannelKind, position: number, };
 
-export type Bootstrap = { user: User, channels: Array<Channel>, };
+export type Bootstrap = { user: AccountProfile, channels: Array<Channel>, };
 
 export const MAX_MESSAGE_BODY_BYTES = 4000;
 
@@ -42,7 +60,7 @@ export const PROTOCOL_CLOSED = 1002;
 
 export type ClientFrame = { "type": "auth", token: string, } | { "type": "pong", id: string, };
 
-export type ServerFrame = { "type": "ready" } | { "type": "message.created", message: Message, } | { "type": "voice.snapshot", snapshot: VoiceSnapshot, } | { "type": "ping", id: string, };
+export type ServerFrame = { "type": "ready" } | { "type": "message.created", message: Message, } | { "type": "member.updated", member: MemberSummary, profile?: AccountProfile, } | { "type": "voice.snapshot", snapshot: VoiceSnapshot, } | { "type": "presence.snapshot", online_user_ids: Array<string>, } | { "type": "ping", id: string, };
 
 export type ServerProfile = { origin: string, server_id: string, };
 

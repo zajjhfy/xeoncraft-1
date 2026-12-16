@@ -1,6 +1,6 @@
 import { create } from "zustand";
-import { bootstrap, HttpError, logout, redeem } from "../api/client";
-import type { Bootstrap, DesktopBootstrap, RedeemRequest } from "../generated/protocol";
+import { bootstrap, HttpError, logout, redeem, updateProfile } from "../api/client";
+import type { Bootstrap, DesktopBootstrap, RedeemRequest, UpdateProfileRequest } from "../generated/protocol";
 import { desktopBootstrap, forgetSession, nativeMessage, rememberSession } from "../native/desktop";
 
 type SessionState = {
@@ -14,6 +14,7 @@ type SessionState = {
   openServer: () => Promise<void>;
   expireSession: (token: string) => Promise<void>;
   signIn: (request: RedeemRequest) => Promise<void>;
+  saveProfile: (request: UpdateProfileRequest) => Promise<void>;
   signOut: () => Promise<void>;
 };
 
@@ -21,7 +22,9 @@ function signInMessage(error: unknown): string {
   if (error instanceof HttpError) {
     switch (error.code) {
       case "CODE_INVALID": return "Код недействителен, уже использован или просрочен.";
-      case "INVALID_REQUEST": return "Проверьте код и отображаемое имя.";
+      case "INVALID_REQUEST": return "Проверьте код и поля профиля.";
+      case "NICKNAME_TAKEN": return "Этот ник уже занят. Выберите другой.";
+      case "INVALID_AVATAR": return "Загрузите изображение размером 1000 × 1000 пикселей.";
       case "ORIGIN_FORBIDDEN": return "Сервер отклонил запрос из этой сборки клиента.";
       case "RATE_LIMITED": return error.retryAfter
         ? `Слишком много попыток. Повторите через ${error.retryAfter} сек.`
@@ -100,6 +103,17 @@ export const useSession = create<SessionState>((set, get) => ({
       set({ error: signInMessage(failure) });
     } finally {
       set({ busy: false });
+    }
+  },
+  saveProfile: async (request) => {
+    const { desktop, token, data } = get();
+    if (!desktop || !token || !data) return;
+    try {
+      const user = await updateProfile(desktop.profile, token, request);
+      if (get().token === token) set({ data: { ...data, user } });
+    } catch (failure) {
+      if (failure instanceof HttpError && failure.status === 401) await get().expireSession(token);
+      throw failure;
     }
   },
   signOut: async () => {

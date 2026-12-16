@@ -1,7 +1,7 @@
-use crate::{now_ms, utc_iso};
+use crate::{now_ms, profiles, utc_iso};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use protocol::auth::{RedeemRequest, SessionGrant, User};
+use protocol::auth::{AccountProfile, RedeemRequest, Role, SessionGrant, User};
 use sha2::{Digest, Sha256};
 use sqlx::{Executor, QueryBuilder, Sqlite, SqlitePool};
 use std::collections::HashMap;
@@ -85,6 +85,10 @@ pub enum RedeemError {
     InvalidRequest,
     #[error("invalid access code")]
     InvalidCode,
+    #[error("nickname already taken")]
+    NicknameTaken,
+    #[error("invalid avatar")]
+    InvalidAvatar,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -99,17 +103,38 @@ pub async fn redeem(
     pool: &SqlitePool,
     request: RedeemRequest,
 ) -> Result<SessionGrant, RedeemError> {
-    let (purpose, code, name) = match &request {
-        RedeemRequest::Registration { code, display_name } => {
-            let name = display_name.trim();
-            if !(1..=32).contains(&name.chars().count()) || name.chars().any(char::is_control) {
-                return Err(RedeemError::InvalidRequest);
-            }
-            ("registration", code, Some(name))
-        }
-        RedeemRequest::DeviceLogin { code } => ("device_login", code, None),
+    let code = match &request {
+        RedeemRequest::Registration { code, .. } | RedeemRequest::DeviceLogin { code } => code,
     };
     let code_hash = Secret::hash_input(code).ok_or(RedeemError::InvalidCode)?;
+    let (purpose, profile) = match request {
+        RedeemRequest::Registration {
+            nickname,
+            display_name,
+            status,
+            bio,
+            avatar_png,
+            ..
+        } => {
+            let nickname =
+                profiles::normalize_nickname(&nickname).map_err(|_| RedeemError::InvalidRequest)?;
+            let text = profiles::ProfileText::parse(display_name, status, bio)
+                .map_err(|_| RedeemError::InvalidRequest)?;
+            let avatar = match avatar_png {
+                Some(png) => Some(profiles::Avatar::decode(png).await.map_err(
+                    |error| match error {
+                        profiles::InputError::Internal(error) => {
+                            RedeemError::Internal(error.into())
+                        }
+                        _ => RedeemError::InvalidAvatar,
+                    },
+                )?),
+                None => None,
+            };
+            ("registration", Some((nickname, text, avatar)))
+        }
+        RedeemRequest::DeviceLogin { .. } => ("device_login", None),
+    };
     let token = Secret::generate()?;
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = now_ms();
@@ -130,14 +155,25 @@ pub async fn redeem(
     .fetch_optional(&mut *transaction)
     .await?
     .ok_or(RedeemError::InvalidCode)?;
-    let user_id = if let Some(display_name) = name {
+    let user_id = if let Some((nickname, text, avatar)) = profile {
         let id = Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO users (id, display_name, created_at) VALUES (?, ?, ?)")
+        let inserted = sqlx::query(
+            "INSERT INTO users (id, nickname, display_name, status, bio, avatar_id, avatar_png, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(nickname) DO NOTHING",
+        )
             .bind(&id)
-            .bind(display_name)
+            .bind(&nickname)
+            .bind(text.display_name.as_deref().unwrap_or(&nickname))
+            .bind(text.status)
+            .bind(text.bio)
+            .bind(avatar.as_ref().map(|avatar| avatar.id.as_str()))
+            .bind(avatar.as_ref().map(|avatar| avatar.png.as_slice()))
             .bind(now)
             .execute(&mut *transaction)
             .await?;
+        if inserted.rows_affected() == 0 {
+            return Err(RedeemError::NicknameTaken);
+        }
         id
     } else {
         target.ok_or(RedeemError::InvalidCode)?
@@ -170,8 +206,8 @@ pub(crate) async fn active_session<'e>(
     let Some(token_hash) = Secret::hash_input(token) else {
         return Ok(None);
     };
-    let row: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT sessions.id, users.id, users.display_name FROM sessions
+    let row: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT sessions.id, users.id, users.display_name, users.avatar_id FROM sessions
          INNER JOIN users ON sessions.user_id = users.id
          WHERE token_hash = ? AND expires_at > ? AND revoked_at IS NULL",
     )
@@ -179,7 +215,7 @@ pub(crate) async fn active_session<'e>(
     .bind(now_ms())
     .fetch_optional(executor)
     .await?;
-    row.map(|(session, user, name)| Ok((Uuid::parse_str(&session)?, to_user((user, name))?)))
+    row.map(|(session, user, name, avatar)| Ok((session.parse()?, to_user(user, name, avatar)?)))
         .transpose()
 }
 
@@ -187,7 +223,7 @@ pub(crate) async fn session_users(pool: &SqlitePool, ids: &[Uuid]) -> Result<Has
     let mut users = HashMap::new();
     for batch in ids.chunks(250) {
         let mut query = QueryBuilder::new(
-            "SELECT sessions.id, users.id, users.display_name FROM sessions
+            "SELECT sessions.id, users.id, users.display_name, users.avatar_id FROM sessions
              INNER JOIN users ON sessions.user_id = users.id WHERE sessions.id IN (",
         );
         {
@@ -197,12 +233,12 @@ pub(crate) async fn session_users(pool: &SqlitePool, ids: &[Uuid]) -> Result<Has
             }
         }
         query.push(")");
-        for (session, user, name) in query
-            .build_query_as::<(String, String, String)>()
+        for (session, user, name, avatar) in query
+            .build_query_as::<(String, String, String, Option<String>)>()
             .fetch_all(pool)
             .await?
         {
-            users.insert(Uuid::parse_str(&session)?, to_user((user, name))?);
+            users.insert(session.parse()?, to_user(user, name, avatar)?);
         }
     }
     Ok(users)
@@ -231,22 +267,26 @@ pub async fn revoke_session(pool: &SqlitePool, id: Uuid) -> Result<bool> {
     )
 }
 
-fn to_user((id, display_name): (String, String)) -> Result<User> {
+pub(crate) fn to_user(id: String, display_name: String, avatar_id: Option<String>) -> Result<User> {
     Ok(User {
         id: Uuid::parse_str(&id)?,
         display_name,
+        avatar_id: avatar_id.map(|id| id.parse()).transpose()?,
     })
 }
 
-pub async fn users(pool: &SqlitePool) -> Result<Vec<User>> {
-    sqlx::query_as::<_, (String, String)>(
-        "SELECT id, display_name FROM users ORDER BY created_at, id",
-    )
-    .fetch_all(pool)
-    .await?
-    .into_iter()
-    .map(to_user)
-    .collect()
+pub async fn users(pool: &SqlitePool) -> Result<Vec<AccountProfile>> {
+    profiles::list(pool).await
+}
+
+pub async fn set_role(pool: &SqlitePool, user_id: Uuid, role: Role) -> Result<bool> {
+    Ok(sqlx::query("UPDATE users SET role = ? WHERE id = ?")
+        .bind(role.as_str())
+        .bind(user_id.to_string())
+        .execute(pool)
+        .await?
+        .rows_affected()
+        != 0)
 }
 
 #[derive(sqlx::FromRow)]

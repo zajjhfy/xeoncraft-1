@@ -1,12 +1,12 @@
 import type {
-  ApiError, Bootstrap, Message, MessagePage, MessagePageQuery, RedeemRequest, SendMessageRequest,
-  ServerProfile, SessionGrant,
-  VoiceToken,
+  AccountProfile, ApiError, Bootstrap, MemberSummary, Message, MessagePage, MessagePageQuery, RedeemRequest,
+  SendMessageRequest, ServerProfile, SessionGrant, UpdateProfileRequest, User, VoiceToken,
 } from "../generated/protocol";
 
 type MessageRoute = `/api/v1/channels/${string}/messages`;
 type VoiceRoute = `/api/v1/channels/${string}/voice-token`;
-type Route = "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap" | MessageRoute | VoiceRoute;
+type Route = "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap" | "/api/v1/profile"
+  | "/api/v1/users" | `/api/v1/users/${string}` | `/api/v1/avatars/${string}` | MessageRoute | VoiceRoute;
 
 export class HttpError extends Error {
   constructor(
@@ -23,7 +23,7 @@ async function request(
   route: Route,
   options: {
     token?: string;
-    body?: RedeemRequest | SendMessageRequest;
+    body?: RedeemRequest | SendMessageRequest | UpdateProfileRequest;
     method?: "GET" | "POST";
     query?: URLSearchParams;
     signal?: AbortSignal;
@@ -66,8 +66,7 @@ export async function bootstrap(profile: ServerProfile, token: string): Promise<
   const response = await request(profile, "/api/v1/bootstrap", { token });
   const value = (await response.json()) as Bootstrap | null;
   if (
-    !value || !value.user || typeof value.user.id !== "string"
-    || typeof value.user.display_name !== "string" || !Array.isArray(value.channels)
+    !value || !isAccountProfile(value.user) || !Array.isArray(value.channels)
     || value.channels.some((channel) =>
       !channel || typeof channel.id !== "string" || typeof channel.name !== "string"
       || (channel.kind !== "text" && channel.kind !== "voice"))
@@ -75,6 +74,60 @@ export async function bootstrap(profile: ServerProfile, token: string): Promise<
     throw new Error("Сервер вернул некорректный список каналов.");
   }
   return value;
+}
+
+export function isUser(value: unknown): value is User {
+  if (!value || typeof value !== "object") return false;
+  const user = value as Partial<User>;
+  return typeof user.id === "string" && typeof user.display_name === "string"
+    && (user.avatar_id === undefined || typeof user.avatar_id === "string");
+}
+
+export function isAccountProfile(value: unknown): value is AccountProfile {
+  if (!isUser(value)) return false;
+  const profile = value as Partial<AccountProfile>;
+  return typeof profile.nickname === "string" && (profile.role === "admin" || profile.role === "member")
+    && (profile.status === null || typeof profile.status === "string")
+    && (profile.bio === null || typeof profile.bio === "string");
+}
+
+export function isMemberSummary(value: unknown): value is MemberSummary {
+  return isUser(value) && (!("status" in value) || typeof value.status === "string");
+}
+
+export async function listMembers(profile: ServerProfile, token: string, signal: AbortSignal): Promise<MemberSummary[]> {
+  const response = await request(profile, "/api/v1/users", { token, signal });
+  const value: unknown = await response.json();
+  if (!Array.isArray(value) || !value.every(isMemberSummary)) {
+    throw new Error("Сервер вернул некорректный список участников.");
+  }
+  return value;
+}
+
+async function profileResponse(response: Response): Promise<AccountProfile> {
+  const value: unknown = await response.json();
+  if (!isAccountProfile(value)) throw new Error("Сервер вернул некорректный профиль.");
+  return value;
+}
+
+export async function readProfile(
+  profile: ServerProfile, token: string, id: string, signal: AbortSignal,
+): Promise<AccountProfile> {
+  return profileResponse(await request(profile, `/api/v1/users/${encodeURIComponent(id)}`, { token, signal }));
+}
+
+export async function updateProfile(
+  profile: ServerProfile, token: string, body: UpdateProfileRequest,
+): Promise<AccountProfile> {
+  return profileResponse(await request(profile, "/api/v1/profile", { token, body, method: "POST" }));
+}
+
+export async function readAvatar(
+  profile: ServerProfile, token: string, id: string, signal: AbortSignal,
+): Promise<Blob> {
+  const response = await request(profile, `/api/v1/avatars/${encodeURIComponent(id)}`, { token, signal });
+  if (response.headers.get("Content-Type") !== "image/png") throw new Error("Некорректный формат аватара.");
+  return response.blob();
 }
 
 export async function logout(profile: ServerProfile, token: string): Promise<void> {
@@ -111,7 +164,7 @@ export function isMessage(value: unknown, channelId?: string): value is Message 
     && typeof message.client_message_id === "string" && isCursor(message.seq)
     && message.seq !== "0" && typeof message.body === "string"
     && typeof message.created_at === "string" && Number.isFinite(Date.parse(message.created_at))
-    && typeof message.author?.id === "string" && typeof message.author.display_name === "string";
+    && isUser(message.author);
 }
 
 export async function readMessages(

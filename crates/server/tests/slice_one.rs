@@ -2,12 +2,13 @@ use axum::{
     Router,
     body::{Body, to_bytes},
     extract::ConnectInfo,
-    http::{Request, StatusCode},
+    http::{Method, Request, StatusCode},
     response::Response,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use protocol::{
     ApiError, ErrorCode, ServerInfo,
-    auth::{RedeemRequest, SessionGrant},
+    auth::{AVATAR_SIZE, AccountProfile, RedeemRequest, Role, SessionGrant},
     channels::Bootstrap,
 };
 use serde::de::DeserializeOwned;
@@ -45,7 +46,11 @@ async fn fixture() -> (TempDir, Config, Database) {
 fn registration(code: &str) -> RedeemRequest {
     RedeemRequest::Registration {
         code: code.to_owned(),
-        display_name: "Лена".into(),
+        nickname: "lena".into(),
+        display_name: Some("Лена".into()),
+        status: None,
+        bio: None,
+        avatar_png: None,
     }
 }
 
@@ -69,6 +74,347 @@ fn redeem_request(origin: &str, ip: Option<&str>, body: Value) -> Request<Body> 
         request = request.header("X-Real-IP", ip);
     }
     request.body(Body::from(body.to_string())).unwrap()
+}
+
+fn account_request(method: Method, path: &str, token: Option<&str>, body: Value) -> Request<Body> {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("Origin", ORIGIN);
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    if body.is_null() {
+        request.body(Body::empty()).unwrap()
+    } else {
+        request
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+}
+
+fn png_avatar(size: u32) -> String {
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, size, size);
+    encoder.set_compression(png::Compression::NoCompression);
+    let mut writer = encoder.write_header().unwrap();
+    writer
+        .write_image_data(&vec![128; (size * size) as usize])
+        .unwrap();
+    writer.finish().unwrap();
+    STANDARD.encode(png)
+}
+
+#[tokio::test]
+async fn registration_conflict_rolls_back_the_invite_and_never_grants_admin_by_nickname() {
+    let (_dir, _config, db) = fixture().await;
+    let code = auth::issue_code(&db.pool, InviteFor::Registration { uses: 2 }, 5)
+        .await
+        .unwrap();
+    let register = |nickname: &str| RedeemRequest::Registration {
+        code: code.clone(),
+        nickname: nickname.into(),
+        display_name: None,
+        status: None,
+        bio: None,
+        avatar_png: None,
+    };
+    let (first, second) = tokio::join!(
+        auth::redeem(&db.pool, register("Zajjhfy")),
+        auth::redeem(&db.pool, register("zajjhfy")),
+    );
+    assert!(matches!(
+        (first, second),
+        (Ok(_), Err(RedeemError::NicknameTaken)) | (Err(RedeemError::NicknameTaken), Ok(_))
+    ));
+    auth::redeem(&db.pool, register("another")).await.unwrap();
+    let profiles = auth::users(&db.pool).await.unwrap();
+    let owner = profiles
+        .iter()
+        .find(|profile| profile.nickname == "zajjhfy")
+        .unwrap();
+    assert_eq!(owner.user.display_name, "zajjhfy");
+    assert_eq!(owner.role, Role::Member);
+    assert!(
+        auth::set_role(&db.pool, owner.user.id, Role::Admin)
+            .await
+            .unwrap()
+    );
+    assert!(
+        auth::users(&db.pool)
+            .await
+            .unwrap()
+            .iter()
+            .any(|profile| { profile.user.id == owner.user.id && profile.role == Role::Admin })
+    );
+}
+
+#[tokio::test]
+async fn profiles_own_their_fields_and_share_checked_avatars_only_with_sessions() {
+    let (_dir, mut config, db) = fixture().await;
+    config.redeem_attempts = 10;
+    let code = auth::issue_code(&db.pool, InviteFor::Registration { uses: 1 }, 5)
+        .await
+        .unwrap();
+    let reader_code = auth::issue_code(&db.pool, InviteFor::Registration { uses: 1 }, 5)
+        .await
+        .unwrap();
+    let reader = auth::redeem(&db.pool, registration(&reader_code))
+        .await
+        .unwrap();
+    let app = http::router(db, &config).await.unwrap();
+    let invalid = send(&app, redeem_request(ORIGIN, Some("100.64.0.1"), json!({
+        "purpose": "registration", "code": code, "nickname": "profile_owner", "avatar_png": png_avatar(16),
+    })), PROXY).await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_body::<ApiError>(invalid).await.code,
+        ErrorCode::InvalidAvatar
+    );
+
+    let registered = send(
+        &app,
+        redeem_request(
+            ORIGIN,
+            Some("100.64.0.1"),
+            json!({
+                "purpose": "registration", "code": code, "nickname": "profile_owner",
+                "display_name": " Псевдоним ", "status": "Дома", "bio": "Обо мне\nВторая строка",
+                "avatar_png": png_avatar(AVATAR_SIZE),
+            }),
+        ),
+        PROXY,
+    )
+    .await;
+    assert_eq!(registered.status(), StatusCode::OK);
+    let grant: SessionGrant = json_body(registered).await;
+    let bootstrap = send(
+        &app,
+        account_request(
+            Method::GET,
+            "/api/v1/bootstrap",
+            Some(&grant.token),
+            Value::Null,
+        ),
+        PROXY,
+    )
+    .await;
+    let initial = json_body::<Bootstrap>(bootstrap).await.user;
+    assert_eq!(initial.user.display_name, "Псевдоним");
+    assert_eq!(initial.status.as_deref(), Some("Дома"));
+    assert_eq!(initial.bio.as_deref(), Some("Обо мне\nВторая строка"));
+    let avatar_path = format!("/api/v1/avatars/{}", initial.user.avatar_id.unwrap());
+    let profile_path = format!("/api/v1/users/{}", initial.user.id);
+
+    for path in [avatar_path.as_str(), profile_path.as_str(), "/api/v1/users"] {
+        let denied = send(
+            &app,
+            account_request(Method::GET, path, None, Value::Null),
+            PROXY,
+        )
+        .await;
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    }
+    let roster = send(
+        &app,
+        account_request(
+            Method::GET,
+            "/api/v1/users",
+            Some(&reader.token),
+            Value::Null,
+        ),
+        PROXY,
+    )
+    .await;
+    assert_eq!(roster.status(), StatusCode::OK);
+    let members = json_body::<Vec<Value>>(roster).await;
+    assert!(members.contains(&json!({
+        "id": initial.user.id, "display_name": initial.user.display_name,
+        "avatar_id": initial.user.avatar_id, "status": "Дома",
+    })));
+    let profile = send(
+        &app,
+        account_request(Method::GET, &profile_path, Some(&reader.token), Value::Null),
+        PROXY,
+    )
+    .await;
+    assert_eq!(
+        json_body::<AccountProfile>(profile).await.user.id,
+        initial.user.id
+    );
+    let avatar = send(
+        &app,
+        account_request(Method::GET, &avatar_path, Some(&reader.token), Value::Null),
+        PROXY,
+    )
+    .await;
+    assert_eq!(avatar.status(), StatusCode::OK);
+    assert_eq!(avatar.headers()["Content-Type"], "image/png");
+    assert_eq!(avatar.headers()["Cache-Control"], "no-store");
+    let image = to_bytes(avatar.into_body(), 4 * 1024 * 1024).await.unwrap();
+    let header = png::Decoder::new(std::io::Cursor::new(image))
+        .read_info()
+        .unwrap();
+    assert_eq!(
+        (header.info().width, header.info().height),
+        (AVATAR_SIZE, AVATAR_SIZE)
+    );
+
+    for field in [
+        json!({"role": "admin"}),
+        json!({"nickname": "new_nick"}),
+        json!({"id": initial.user.id}),
+    ] {
+        let reply = send(
+            &app,
+            account_request(Method::POST, "/api/v1/profile", Some(&grant.token), field),
+            PROXY,
+        )
+        .await;
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+    }
+    let saved = send(
+        &app,
+        account_request(
+            Method::POST,
+            "/api/v1/profile",
+            Some(&grant.token),
+            json!({
+                "display_name": "Обновлённый", "status": " ", "bio": "Описание",
+            }),
+        ),
+        PROXY,
+    )
+    .await;
+    let saved = json_body::<AccountProfile>(saved).await;
+    assert_eq!(saved.user.display_name, "Обновлённый");
+    assert_eq!(saved.status, None);
+    assert_eq!(saved.user.avatar_id, initial.user.avatar_id);
+    let reset = send(
+        &app,
+        account_request(
+            Method::POST,
+            "/api/v1/profile",
+            Some(&grant.token),
+            json!({
+                "avatar": {"action": "remove"},
+            }),
+        ),
+        PROXY,
+    )
+    .await;
+    let reset = json_body::<AccountProfile>(reset).await;
+    assert_eq!(reset.user.display_name, reset.nickname);
+    assert_eq!(reset.role, Role::Member);
+    assert_eq!(reset.bio, None);
+    assert_eq!(reset.user.avatar_id, None);
+    let removed = send(
+        &app,
+        account_request(Method::GET, &avatar_path, Some(&reader.token), Value::Null),
+        PROXY,
+    )
+    .await;
+    assert_eq!(removed.status(), StatusCode::NOT_FOUND);
+
+    let signed_out = send(
+        &app,
+        account_request(
+            Method::POST,
+            "/api/v1/auth/logout",
+            Some(&reader.token),
+            Value::Null,
+        ),
+        PROXY,
+    )
+    .await;
+    assert_eq!(signed_out.status(), StatusCode::NO_CONTENT);
+    let roster = send(
+        &app,
+        account_request(
+            Method::GET,
+            "/api/v1/users",
+            Some(&grant.token),
+            Value::Null,
+        ),
+        PROXY,
+    )
+    .await;
+    assert_eq!(roster.status(), StatusCode::OK);
+    assert_eq!(roster.headers()["Cache-Control"], "no-store");
+    let members = json_body::<Vec<Value>>(roster).await;
+    assert_eq!(members.len(), 2);
+    assert!(
+        members
+            .iter()
+            .any(|member| member["display_name"] == "Лена")
+    );
+    assert!(members.contains(&json!({"id": reset.user.id, "display_name": reset.nickname})));
+}
+
+#[tokio::test]
+async fn profile_migration_preserves_existing_ids_sessions_and_display_names() {
+    use sqlx::migrate::Migrate;
+    let (_dir, config, _) = fixture().await;
+    let config = Config {
+        db_path: config.db_path.with_file_name("previous.sqlite3"),
+        ..config
+    };
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&config.db_path)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    connection.ensure_migrations_table().await.unwrap();
+    for migration in sqlx::migrate!("./migrations")
+        .iter()
+        .filter(|migration| migration.version < 3)
+    {
+        connection.apply(migration).await.unwrap();
+    }
+    let existing = Uuid::new_v4();
+    let duplicate = Uuid::new_v4();
+    for (id, name) in [
+        (existing, "Zajjhfy"),
+        (duplicate, "Lena"),
+        (Uuid::new_v4(), "lena"),
+        (Uuid::new_v4(), "Лена"),
+    ] {
+        sqlx::query("INSERT INTO users (id, display_name, created_at) VALUES (?, ?, 0)")
+            .bind(id.to_string())
+            .bind(name)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+    }
+    drop(connection);
+    let code = auth::issue_code(&pool, InviteFor::DeviceLogin { user_id: existing }, 5)
+        .await
+        .unwrap();
+    let session = auth::redeem(&pool, RedeemRequest::DeviceLogin { code })
+        .await
+        .unwrap();
+    pool.close().await;
+    let upgraded = Database::open(&config).await.unwrap();
+    let user = auth::session_user(&upgraded.pool, &session.token)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(user.id, existing);
+    assert_eq!(user.display_name, "Zajjhfy");
+    let profiles = auth::users(&upgraded.pool).await.unwrap();
+    assert!(
+        profiles
+            .iter()
+            .any(|profile| profile.user.id == existing && profile.nickname == "zajjhfy")
+    );
+    assert!(profiles.iter().any(|profile| profile.user.id == duplicate
+        && profile.nickname == duplicate.simple().to_string()));
+    assert!(profiles.iter().all(|profile| profile.role == Role::Member));
 }
 
 #[tokio::test]
@@ -217,7 +563,7 @@ async fn https_edge_contract_checks_origin_peer_and_client_rate_bucket() {
         .await
         .unwrap();
     let expected_id = db.server_id;
-    let app = http::router(db, &config);
+    let app = http::router(db, &config).await.unwrap();
     let probe = send(
         &app,
         Request::get("/api/v1/server").body(Body::empty()).unwrap(),
@@ -240,7 +586,7 @@ async fn https_edge_contract_checks_origin_peer_and_client_rate_bucket() {
     )
     .await;
     assert_eq!(preflight.headers()["access-control-allow-origin"], ORIGIN);
-    let body = json!({"code": code, "purpose": "registration", "display_name": "Лена"});
+    let body = json!({"code": code, "purpose": "registration", "nickname": "lena", "display_name": "Лена"});
     let denied = send(
         &app,
         redeem_request("null", Some("100.64.0.1"), body.clone()),

@@ -1,4 +1,6 @@
-use crate::{Database, auth, channels, config::Config, messages, realtime::Realtime, voice::Voice};
+use crate::{
+    Database, auth, channels, config::Config, messages, profiles, realtime::Realtime, voice::Voice,
+};
 use axum::{
     Json, Router,
     extract::{
@@ -13,7 +15,9 @@ use axum::{
 };
 use protocol::{
     ApiError, ErrorCode, PROTOCOL_VERSION, ServerInfo,
-    auth::{RedeemRequest, SessionGrant},
+    auth::{
+        AccountProfile, MemberSummary, RedeemRequest, SessionGrant, UpdateProfileRequest, User,
+    },
     channels::{Bootstrap, ChannelKind},
     messages::{
         MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, SendMessageRequest,
@@ -48,20 +52,34 @@ struct AppState {
     voice: Option<Voice>,
 }
 
-pub fn router(db: Database, config: &Config) -> Router {
-    router_with_realtime(db, config, Realtime::default())
+pub async fn router(db: Database, config: &Config) -> anyhow::Result<Router> {
+    router_with_realtime(db, config, Realtime::default()).await
 }
 
-pub fn router_with_voice(db: Database, config: &Config, voice: Voice) -> Router {
+pub async fn router_with_voice(
+    db: Database,
+    config: &Config,
+    voice: Voice,
+) -> anyhow::Result<Router> {
     let realtime = Realtime::with_voice(voice.observe(db.pool.clone()));
-    build_router(db, config, realtime, Some(voice))
+    build_router(db, config, realtime, Some(voice)).await
 }
 
-fn router_with_realtime(db: Database, config: &Config, realtime: Realtime) -> Router {
-    build_router(db, config, realtime, None)
+async fn router_with_realtime(
+    db: Database,
+    config: &Config,
+    realtime: Realtime,
+) -> anyhow::Result<Router> {
+    build_router(db, config, realtime, None).await
 }
 
-fn build_router(db: Database, config: &Config, realtime: Realtime, voice: Option<Voice>) -> Router {
+async fn build_router(
+    db: Database,
+    config: &Config,
+    realtime: Realtime,
+    voice: Option<Voice>,
+) -> anyhow::Result<Router> {
+    realtime.observe_profiles(db.pool.clone()).await?;
     let state = AppState {
         db: Arc::new(db),
         allowed_origins: config.allowed_origins.clone().into(),
@@ -74,9 +92,19 @@ fn build_router(db: Database, config: &Config, realtime: Realtime, voice: Option
         voice,
     };
     let application = Router::new()
-        .route("/api/v1/auth/redeem", post(redeem))
+        .route(
+            "/api/v1/auth/redeem",
+            post(redeem).layer(DefaultBodyLimit::max(profiles::MAX_PROFILE_BODY_BYTES)),
+        )
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/bootstrap", get(bootstrap))
+        .route(
+            "/api/v1/profile",
+            post(update_profile).layer(DefaultBodyLimit::max(profiles::MAX_PROFILE_BODY_BYTES)),
+        )
+        .route("/api/v1/users", get(list_members))
+        .route("/api/v1/users/{id}", get(read_profile))
+        .route("/api/v1/avatars/{id}", get(read_avatar))
         .route("/api/v1/ws", get(upgrade_websocket))
         .route(
             "/api/v1/channels/{channel_id}/voice-token",
@@ -91,7 +119,7 @@ fn build_router(db: Database, config: &Config, realtime: Realtime, voice: Option
             ),
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), verify_origin));
-    Router::new()
+    Ok(Router::new()
         .merge(application)
         .route("/api/v1/server", get(server_info))
         .route("/health/ready", get(ready))
@@ -107,7 +135,7 @@ fn build_router(db: Database, config: &Config, realtime: Realtime, voice: Option
                 .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
                 .expose_headers([header::RETRY_AFTER]),
         )
-        .with_state(state)
+        .with_state(state))
 }
 
 async fn verify_origin(State(state): State<AppState>, request: Request, next: Next) -> Response {
@@ -159,6 +187,7 @@ async fn redeem(
         .ok_or_else(ApiFailure::unavailable)?;
     state.limiter.check(ip)?;
     let Json(request) = payload.map_err(|_| ApiFailure::invalid_request())?;
+    let registration = matches!(request, RedeemRequest::Registration { .. });
     let grant = auth::redeem(&state.db.pool, request)
         .await
         .map_err(|error| match error {
@@ -166,8 +195,15 @@ async fn redeem(
             auth::RedeemError::InvalidCode => {
                 ApiFailure::new(StatusCode::BAD_REQUEST, ErrorCode::CodeInvalid)
             }
+            auth::RedeemError::NicknameTaken => {
+                ApiFailure::new(StatusCode::CONFLICT, ErrorCode::NicknameTaken)
+            }
+            auth::RedeemError::InvalidAvatar => ApiFailure::invalid_avatar(),
             auth::RedeemError::Internal(error) => ApiFailure::internal(error),
         })?;
+    if registration {
+        state.realtime.profiles_changed();
+    }
     Ok(Json(grant))
 }
 
@@ -175,7 +211,8 @@ async fn bootstrap(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Bootstrap>, ApiFailure> {
-    let user = auth::session_user(&state.db.pool, bearer(&headers)?)
+    let identity = require_user(&state, &headers).await?;
+    let user = profiles::get(&state.db.pool, identity.id)
         .await
         .map_err(ApiFailure::internal)?
         .ok_or_else(ApiFailure::session_invalid)?;
@@ -183,6 +220,83 @@ async fn bootstrap(
         .await
         .map_err(ApiFailure::internal)?;
     Ok(Json(Bootstrap { user, channels }))
+}
+
+async fn require_user(state: &AppState, headers: &HeaderMap) -> Result<User, ApiFailure> {
+    auth::session_user(&state.db.pool, bearer(headers)?)
+        .await
+        .map_err(ApiFailure::internal)?
+        .ok_or_else(ApiFailure::session_invalid)
+}
+
+async fn list_members(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<MemberSummary>>, ApiFailure> {
+    require_user(&state, &headers).await?;
+    Ok(Json(
+        profiles::members(&state.db.pool)
+            .await
+            .map_err(ApiFailure::internal)?,
+    ))
+}
+
+async fn read_profile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    path: Result<Path<Uuid>, PathRejection>,
+) -> Result<Json<AccountProfile>, ApiFailure> {
+    require_user(&state, &headers).await?;
+    let Path(id) = path.map_err(|_| ApiFailure::invalid_request())?;
+    let profile = profiles::get(&state.db.pool, id)
+        .await
+        .map_err(ApiFailure::internal)?
+        .ok_or_else(|| ApiFailure::new(StatusCode::NOT_FOUND, ErrorCode::ProfileNotFound))?;
+    Ok(Json(profile))
+}
+
+async fn update_profile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    payload: Result<Json<UpdateProfileRequest>, JsonRejection>,
+) -> Result<Json<AccountProfile>, ApiFailure> {
+    require_user(&state, &headers).await?;
+    let Json(request) = payload.map_err(|_| ApiFailure::invalid_request())?;
+    let update = profiles::ProfileUpdate::parse(request)
+        .await
+        .map_err(|error| match error {
+            profiles::InputError::InvalidText => ApiFailure::invalid_request(),
+            profiles::InputError::InvalidAvatar => ApiFailure::invalid_avatar(),
+            profiles::InputError::Internal(error) => ApiFailure::internal(error),
+        })?;
+    let profile = update
+        .save(&state.db.pool, bearer(&headers)?)
+        .await
+        .map_err(ApiFailure::internal)?
+        .ok_or_else(ApiFailure::session_invalid)?;
+    state.realtime.profiles_changed();
+    Ok(Json(profile))
+}
+
+async fn read_avatar(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    path: Result<Path<Uuid>, PathRejection>,
+) -> Result<Response, ApiFailure> {
+    require_user(&state, &headers).await?;
+    let Path(id) = path.map_err(|_| ApiFailure::invalid_request())?;
+    let png = profiles::avatar(&state.db.pool, id)
+        .await
+        .map_err(ApiFailure::internal)?
+        .ok_or_else(|| ApiFailure::new(StatusCode::NOT_FOUND, ErrorCode::AvatarNotFound))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        png,
+    )
+        .into_response())
 }
 
 async fn logout(
@@ -343,6 +457,10 @@ impl ApiFailure {
 
     fn invalid_request() -> Self {
         Self::new(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest)
+    }
+
+    fn invalid_avatar() -> Self {
+        Self::new(StatusCode::BAD_REQUEST, ErrorCode::InvalidAvatar)
     }
 
     fn session_invalid() -> Self {

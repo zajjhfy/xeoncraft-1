@@ -1,28 +1,43 @@
-import { ArrowRight, Hash, KeyRound, LogOut, Minimize2, Server } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { ArrowRight, Bell, ChevronDown, Hash, KeyRound, LogOut, Minimize2, Pin, Plus, Search, Server, Settings, Users } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
+import serverMark from "../assets/xeoncraft-mark.svg?no-inline";
 import { Button } from "../components/ui/button";
 import { ChatConnection } from "../api/realtime";
-import type { BackgroundInfo, Bootstrap, Channel, RedeemRequest, ServerProfile } from "../generated/protocol";
+import type { BackgroundInfo, Bootstrap, Channel, RedeemRequest, ServerProfile, UpdateProfileRequest } from "../generated/protocol";
 import { backgroundInfo, hideToTray, nativeMessage, switchServer } from "../native/desktop";
 import { ChatNotifications } from "./chat-notifications";
+import { useMemberDirectory } from "./member-directory";
+import { MembersPanel } from "./members-panel";
+import { ProfileDialog } from "./profile-dialog";
+import { ProfileFields } from "./profile-fields";
+import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
 import { TextChannel } from "./text-channel";
-import { VoiceChannels } from "./voice/channels";
+import { useVoiceRooms, VoiceCallStatus, VoiceChannels, VoiceQuickControls } from "./voice/channels";
+
+const informationSlugs = new Set(["rules", "announcements"]);
 
 function SignIn() {
   const { desktop, busy, error, notice, signIn } = useSession();
   const [purpose, setPurpose] = useState<RedeemRequest["purpose"]>("registration");
   const [code, setCode] = useState("");
-  const [name, setName] = useState("");
+  const [nickname, setNickname] = useState("");
+  const [details, setDetails] = useState<UpdateProfileRequest>({});
+  const [preparingAvatar, setPreparingAvatar] = useState(false);
   const [switchError, setSwitchError] = useState("");
   const [switching, setSwitching] = useState(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy || switching || preparingAvatar) return;
     setSwitchError("");
     const request: RedeemRequest = purpose === "registration"
-      ? { purpose, code: code.trim(), display_name: name.trim() }
+      ? {
+        purpose, code: code.trim(), nickname: nickname.trim(),
+        display_name: details.display_name, status: details.status, bio: details.bio,
+        avatar_png: details.avatar?.action === "replace" ? details.avatar.png : undefined,
+      }
       : { purpose, code: code.trim() };
     await signIn(request);
   }
@@ -39,7 +54,7 @@ function SignIn() {
     }
   }
 
-  const disabled = busy || switching;
+  const disabled = busy || switching || preparingAvatar;
   return (
     <main className="dialog-page">
       <section className="dialog-card" aria-labelledby="access-title">
@@ -59,12 +74,6 @@ function SignIn() {
           >Есть аккаунт</Button>
         </div>
         <form onSubmit={submit} className="mt-5 space-y-4">
-          {purpose === "registration" && (
-            <label className="field">
-              Отображаемое имя
-              <input autoComplete="nickname" value={name} onChange={(event) => setName(event.target.value)} disabled={disabled} required />
-            </label>
-          )}
           <label className="field">
             {purpose === "registration" ? "Регистрационный инвайт" : "Одноразовый код входа"}
             <input
@@ -72,13 +81,30 @@ function SignIn() {
               value={code} onChange={(event) => setCode(event.target.value)} disabled={disabled}
             />
           </label>
+          {purpose === "registration" && (
+            <>
+              <label className="field">
+                Постоянный ник
+                <input
+                  autoComplete="username" spellCheck={false} autoCapitalize="none" value={nickname}
+                  onChange={(event) => setNickname(event.target.value)} aria-describedby="nickname-hint"
+                  disabled={disabled} pattern="[A-Za-z0-9_]{3,32}" maxLength={32} required
+                />
+                <span id="nickname-hint" className="field-hint">3–32 латинские буквы, цифры или знак подчёркивания. Сменить ник после регистрации нельзя.</span>
+              </label>
+              <ProfileFields
+                nickname={nickname.trim().toLowerCase()} value={details} onChange={setDetails}
+                onPending={setPreparingAvatar} disabled={disabled}
+              />
+            </>
+          )}
           {(error || switchError) && <p className="error" role="alert">{switchError || error}</p>}
           {notice && <p className="notice" role="status">{notice}</p>}
           <Button
             type="submit" className="w-full"
-            disabled={disabled || !code.trim() || (purpose === "registration" && !name.trim())}
+            disabled={disabled || !code.trim() || (purpose === "registration" && !nickname.trim())}
           >
-            {busy ? "Входим…" : "Войти"}<ArrowRight size={17} aria-hidden="true" />
+            {busy ? "Входим…" : purpose === "registration" ? "Создать аккаунт" : "Войти"}<ArrowRight size={17} aria-hidden="true" />
           </Button>
         </form>
         {desktop?.can_change_server && (
@@ -91,20 +117,21 @@ function SignIn() {
   );
 }
 
-function TextChannels({ channels, activeId, select }: {
+function TextChannels({ title, channels, activeId, select }: {
+  title: string;
   channels: Channel[];
   activeId?: string;
   select: (id: string) => void;
 }) {
   return (
-    <section className="channel-section" aria-labelledby="channels-text">
-      <h2 id="channels-text">Текстовые</h2>
+    <section className="channel-section" aria-label={title}>
+      <h2><ChevronDown size={12} aria-hidden="true" />{title}<Plus className="channel-add" size={12} aria-hidden="true" /></h2>
       {channels.length ? (
         <ul className="channel-list">
           {channels.map(({ id, name }) => (
             <li key={id}>
               <button type="button" aria-pressed={id === activeId} onClick={() => select(id)}>
-                <Hash size={18} aria-hidden="true" /><span>{name}</span>
+                <Hash size={16} aria-hidden="true" /><span className="channel-name">{name}</span>
               </button>
             </li>
           ))}
@@ -114,12 +141,15 @@ function TextChannels({ channels, activeId, select }: {
   );
 }
 
-function ChannelWorkspace({ data, profile, token, disabled, shortcut }: {
+function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvailable, hide, signOut }: {
   data: Bootstrap;
   profile: ServerProfile;
   token: string;
   disabled: boolean;
   shortcut: string | null;
+  trayAvailable?: boolean;
+  hide: () => void;
+  signOut: () => void;
 }) {
   const firstText = data.channels.find((channel) => channel.kind === "text");
   const expireSession = useSession((state) => state.expireSession);
@@ -128,6 +158,15 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut }: {
   const status = useSyncExternalStore(connection.subscribeStatus, connection.getStatus);
   const [activeId, setActiveId] = useState(firstText?.id);
   const [openedIds, setOpenedIds] = useState(firstText ? [firstText.id] : []);
+  const [membersOpen, setMembersOpen] = useState(() => window.matchMedia("(min-width: 1150px)").matches);
+  const [profileId, setProfileId] = useState<string>();
+  const membersToggle = useRef<HTMLButtonElement>(null);
+  const textChannels = data.channels.filter((channel) => channel.kind === "text");
+  const informationChannels = textChannels.filter((channel) => informationSlugs.has(channel.slug));
+  const voiceChannels = data.channels.filter((channel) => channel.kind === "voice");
+  const voice = useVoiceRooms(connection, profile, token);
+  const { members, loadFailed } = useMemberDirectory(profile, token, connection);
+  const self = members?.get(data.user.id) ?? { ...data.user, status: data.user.status ?? undefined };
   useEffect(() => connection.start(), [connection]);
   useEffect(() => connection.subscribe((update) => {
     if (update.type === "message.created" && update.message.channel_id !== activeId) {
@@ -139,29 +178,127 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut }: {
     setOpenedIds((opened) => opened.includes(id) ? opened : [...opened, id]);
   }
 
+  function closeMembers() {
+    setMembersOpen(false);
+    membersToggle.current?.focus();
+  }
+  const toolbar = (
+    <>
+      <Button variant="ghost" className="server-icon" aria-label="Уведомления" title="Уведомления" disabled>
+        <Bell size={16} aria-hidden="true" />
+      </Button>
+      <Button variant="ghost" className="server-icon" aria-label="Закреплённые сообщения" title="Закреплённые сообщения" disabled>
+        <Pin size={16} aria-hidden="true" />
+      </Button>
+      <Button
+        ref={membersToggle} variant="ghost" className="server-icon" aria-label="Участники" title="Участники"
+        aria-expanded={membersOpen} aria-controls={membersOpen ? "server-members" : undefined}
+        onClick={() => setMembersOpen((open) => !open)}
+      >
+        <Users size={17} aria-hidden="true" />
+      </Button>
+      <Button variant="ghost" className="server-search" aria-label="Поиск по серверу" title="Поиск по серверу" disabled>
+        <Search size={16} aria-hidden="true" /><span>Поиск по серверу</span>
+      </Button>
+    </>
+  );
+
   return (
-    <div className="chat-workspace">
-      <nav className="channel-sidebar" aria-label="Каналы">
-        <p className="chat-connection" role="status">
-          {{
+    <div
+      className={membersOpen ? "chat-workspace members-open" : "chat-workspace"}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && membersOpen && !event.nativeEvent.isComposing) closeMembers();
+      }}
+    >
+      <header className="server-brand">
+        <details className="server-menu">
+          <summary aria-label="Меню сервера">
+            <img src={serverMark} alt="" width={38} height={38} />
+            <strong>xeoncraft</strong>
+            <ChevronDown size={15} aria-hidden="true" />
+          </summary>
+          <div className="server-menu-actions">
+            <p title={profile.origin}>{new URL(profile.origin).host}</p>
+            {trayAvailable && (
+              <Button variant="ghost" onClick={hide}><Minimize2 size={16} aria-hidden="true" />Скрыть в трей</Button>
+            )}
+            <Button variant="ghost" disabled={disabled} onClick={signOut}>
+              <LogOut size={16} aria-hidden="true" />Выйти
+            </Button>
+          </div>
+        </details>
+      </header>
+      <aside className="channel-sidebar">
+        <nav className="channel-navigation" aria-label="Каналы">
+          <p className={status === "ready" ? "sr-only" : "chat-connection"} role="status">{{
             connecting: "Подключаем чат…",
             ready: "Чат подключён",
             reconnecting: "Переподключаем чат…",
             "protocol-error": "Ошибка протокола чата",
-          }[status]}
-        </p>
-        <TextChannels channels={data.channels.filter((channel) => channel.kind === "text")} activeId={activeId} select={select} />
-        <VoiceChannels
-          channels={data.channels.filter((channel) => channel.kind === "voice")}
-          connection={connection} profile={profile} token={token} disabled={disabled} shortcut={shortcut}
-        />
-      </nav>
-      {data.channels.filter((channel) => openedIds.includes(channel.id)).map((channel) => (
+          }[status]}</p>
+          {informationChannels.length > 0 && (
+            <TextChannels title="Информация" channels={informationChannels} activeId={activeId} select={select} />
+          )}
+          <TextChannels
+            title="Текстовые каналы" channels={textChannels.filter((channel) => !informationSlugs.has(channel.slug))}
+            activeId={activeId} select={select}
+          />
+          <VoiceChannels channels={voiceChannels} voice={voice} members={members} disabled={disabled} />
+        </nav>
+        <footer className="sidebar-footer">
+          <VoiceCallStatus voice={voice} channels={voiceChannels} disabled={disabled} shortcut={shortcut} />
+          <div className="server-profile">
+            <ServerAvatar user={self} present={status === "ready"} />
+            <div className="profile-identity">
+              <strong title={self.display_name}>{self.display_name}</strong>
+              <p title={self.status}>
+                {self.status || (voice.callView.phase === "connected" ? "В голосовом" : status === "ready" ? "В сети" : "Подключение")}
+              </p>
+            </div>
+            <div className="profile-actions">
+              <VoiceQuickControls voice={voice} />
+              <Button
+                variant="ghost" className="profile-action" aria-label="Настройки профиля" title="Настройки профиля"
+                disabled={disabled} onClick={() => setProfileId(data.user.id)}
+              >
+                <Settings size={15} aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+        </footer>
+      </aside>
+      {!firstText && (
+        <section className="chat-panel">
+          <header className="chat-header">
+            <h1>Текстовые каналы</h1>
+            <div className="chat-header-actions">{toolbar}</div>
+          </header>
+        </section>
+      )}
+      {textChannels.filter((channel) => openedIds.includes(channel.id)).map((channel) => (
         <TextChannel
           key={channel.id} channel={channel} profile={profile} token={token}
+          members={members}
           active={channel.id === activeId} disabled={disabled} connection={connection} notifications={notifications}
+          toolbar={channel.id === activeId ? toolbar : null}
+          openProfile={setProfileId}
         />
       ))}
+      {membersOpen && (
+        <>
+          <button type="button" className="members-scrim" tabIndex={-1} aria-label="Закрыть панель участников" onClick={closeMembers} />
+          <MembersPanel
+            self={self} roster={members} loadFailed={loadFailed} connection={connection} snapshot={voice.snapshot}
+            stale={voice.stale} close={closeMembers} openProfile={setProfileId}
+          />
+        </>
+      )}
+      {profileId && (
+        <ProfileDialog
+          key={profileId} id={profileId} selfId={data.user.id} profile={profile} token={token} connection={connection}
+          close={() => setProfileId(undefined)}
+        />
+      )}
     </div>
   );
 }
@@ -205,31 +342,11 @@ export function ServerScreen() {
 
   return (
     <main className="server-page">
-      <header className="server-header">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="dialog-icon shrink-0"><Server size={21} aria-hidden="true" /></div>
-          <div className="min-w-0">
-            <div className="font-semibold text-[#f4f4f2]">Xeoncraft</div>
-            <p className="truncate text-sm text-[#aeb4be]">{new URL(desktop.profile.origin).host}</p>
-          </div>
-        </div>
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="truncate text-sm text-[#e2e4e9]" title={data.user.display_name}>{data.user.display_name}</span>
-          {background?.tray_available && (
-            <Button variant="ghost" aria-label="Скрыть в трей" title="Скрыть в трей" onClick={hide}>
-              <Minimize2 size={16} aria-hidden="true" />
-            </Button>
-          )}
-          <Button variant="ghost" disabled={busy} onClick={signOut}>
-            <LogOut size={16} aria-hidden="true" /> Выйти
-          </Button>
-        </div>
-      </header>
       {notice && <p className="notice server-notice" role="status">{notice}</p>}
       {trayError && <p className="error server-notice" role="alert">{trayError}</p>}
       <ChannelWorkspace
         data={data} profile={desktop.profile} token={token} disabled={busy}
-        shortcut={background?.mute_shortcut ?? null}
+        shortcut={background?.mute_shortcut ?? null} trayAvailable={background?.tray_available} hide={hide} signOut={signOut}
       />
     </main>
   );

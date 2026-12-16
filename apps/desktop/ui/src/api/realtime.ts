@@ -1,9 +1,10 @@
 import { HEARTBEAT_SECONDS, PROTOCOL_CLOSED, SESSION_CLOSED } from "../generated/protocol";
 import type { ClientFrame, ServerFrame, ServerProfile, VoiceSnapshot } from "../generated/protocol";
-import { isMessage } from "./client";
+import { isAccountProfile, isMemberSummary, isMessage, isUser } from "./client";
 
 type Status = "connecting" | "ready" | "reconnecting" | "protocol-error";
-type Update = Extract<ServerFrame, { type: "ready" | "message.created" | "voice.snapshot" }> | { type: "wake" };
+type Update = Extract<ServerFrame, { type: "ready" | "message.created" | "member.updated" | "voice.snapshot" }>
+  | { type: "wake" };
 const READY_TIMEOUT = 12_000;
 const HEARTBEAT_TIMEOUT = (HEARTBEAT_SECONDS * 2 + 5) * 1000;
 
@@ -16,8 +17,7 @@ function isVoiceSnapshot(value: unknown): value is VoiceSnapshot {
       : typeof snapshot.observed_at === "string" && Number.isFinite(Date.parse(snapshot.observed_at)))
     && Array.isArray(snapshot.rooms) && snapshot.rooms.every((room) => room
       && typeof room.channel_id === "string" && Array.isArray(room.participants)
-      && room.participants.every((user) => user && typeof user.id === "string"
-        && typeof user.display_name === "string"));
+      && room.participants.every(isUser));
 }
 
 export function parseServerFrame(data: unknown): ServerFrame | undefined {
@@ -33,9 +33,23 @@ export function parseServerFrame(data: unknown): ServerFrame | undefined {
     case "message.created":
       if ("message" in frame && isMessage(frame.message)) return { type: frame.type, message: frame.message };
       break;
+    case "member.updated":
+      if ("member" in frame && isMemberSummary(frame.member)) {
+        if (!("profile" in frame)) return { type: frame.type, member: frame.member };
+        if (isAccountProfile(frame.profile) && frame.profile.id === frame.member.id) {
+          return { type: frame.type, member: frame.member, profile: frame.profile };
+        }
+      }
+      break;
     case "voice.snapshot":
       if ("snapshot" in frame && isVoiceSnapshot(frame.snapshot)) {
         return { type: frame.type, snapshot: frame.snapshot };
+      }
+      break;
+    case "presence.snapshot":
+      if ("online_user_ids" in frame && Array.isArray(frame.online_user_ids)
+        && frame.online_user_ids.every((id) => typeof id === "string" && id.length > 0)) {
+        return { type: frame.type, online_user_ids: frame.online_user_ids };
       }
       break;
     case "ping":
@@ -56,8 +70,10 @@ export class ChatConnection {
   private retries = 0;
   private stopped = true;
   private status: Status = "connecting";
+  private presence: ReadonlySet<string> | undefined;
   private readonly updates = new Set<(update: Update) => void>();
   private readonly statusListeners = new Set<() => void>();
+  private readonly presenceListeners = new Set<() => void>();
 
   constructor(
     private readonly profile: ServerProfile,
@@ -70,6 +86,13 @@ export class ChatConnection {
   subscribeStatus = (listener: () => void) => {
     this.statusListeners.add(listener);
     return () => { this.statusListeners.delete(listener); };
+  };
+
+  getPresence = () => this.presence;
+
+  subscribePresence = (listener: () => void) => {
+    this.presenceListeners.add(listener);
+    return () => { this.presenceListeners.delete(listener); };
   };
 
   subscribe(listener: (update: Update) => void) {
@@ -129,6 +152,8 @@ export class ChatConnection {
         this.retries = 0;
         this.watch(HEARTBEAT_TIMEOUT);
         this.send(socket, { type: "pong", id: frame.id });
+      } else if (frame.type === "presence.snapshot") {
+        this.setPresence(new Set(frame.online_user_ids));
       } else {
         this.emit(frame);
       }
@@ -179,6 +204,7 @@ export class ChatConnection {
     this.deadline = 0;
     const socket = this.socket;
     this.socket = undefined;
+    this.setPresence(undefined);
     if (socket) {
       socket.onopen = socket.onmessage = socket.onclose = null;
       socket.close();
@@ -203,5 +229,11 @@ export class ChatConnection {
     if (this.status === status) return;
     this.status = status;
     for (const listener of this.statusListeners) listener();
+  }
+
+  private setPresence(presence: ReadonlySet<string> | undefined) {
+    if (this.presence === presence) return;
+    this.presence = presence;
+    for (const listener of this.presenceListeners) listener();
   }
 }

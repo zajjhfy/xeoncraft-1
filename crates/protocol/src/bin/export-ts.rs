@@ -1,4 +1,8 @@
-use protocol::auth::{RedeemRequest, SessionGrant, User};
+use protocol::auth::{
+    AVATAR_SIZE, AccountProfile, AvatarUpdate, MAX_BIO_LENGTH, MAX_DISPLAY_NAME_LENGTH,
+    MAX_STATUS_LENGTH, MemberSummary, RedeemRequest, Role, SessionGrant, UpdateProfileRequest,
+    User,
+};
 use protocol::channels::{Bootstrap, Channel, ChannelKind};
 use protocol::messages::{
     MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, SendMessageRequest,
@@ -36,6 +40,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         declaration::<RedeemRequest>(),
         declaration::<SessionGrant>(),
         declaration::<User>(),
+        declaration::<MemberSummary>(),
+        declaration::<Role>(),
+        declaration::<AccountProfile>(),
+        declaration::<AvatarUpdate>(),
+        declaration::<UpdateProfileRequest>(),
+        format!("export const AVATAR_SIZE = {AVATAR_SIZE};"),
+        format!("export const MAX_DISPLAY_NAME_LENGTH = {MAX_DISPLAY_NAME_LENGTH};"),
+        format!("export const MAX_STATUS_LENGTH = {MAX_STATUS_LENGTH};"),
+        format!("export const MAX_BIO_LENGTH = {MAX_BIO_LENGTH};"),
         declaration::<ChannelKind>(),
         declaration::<Channel>(),
         declaration::<Bootstrap>(),
