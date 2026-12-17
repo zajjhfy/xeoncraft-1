@@ -1,5 +1,5 @@
 import { Copy, CornerDownRight, Hash, LoaderCircle, Paperclip, Pencil, Pin, PinOff, Reply, Send, Smile, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { deleteMessage, HttpError, listPins, pinMessage, readMessages, sendMessage, unpinMessage, updateMessage } from "../api/client";
 import type { ChatConnection } from "../api/realtime";
@@ -11,6 +11,8 @@ import { applyMessageChange, applyPinChange, canDeleteMessage, canEditMessage, c
 import type { MessageChange } from "./chat-model";
 import type { ChatNotifications } from "./chat-notifications";
 import { DeleteMessageDialog } from "./delete-message-dialog";
+import { MentionText } from "./mention-text";
+import { MentionTextarea } from "./mention-textarea";
 import { PinnedMessagesPopover } from "./pinned-messages-popover";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
@@ -22,10 +24,6 @@ const time = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" 
 const date = new Intl.DateTimeFormat("ru", { dateStyle: "long" });
 const dayAndMonth = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long" });
 const RECONCILE_INTERVAL = 20_000;
-
-function focusEditor(element: HTMLTextAreaElement | null) {
-  element?.focus();
-}
 
 function chatError(error: unknown, fallback: string): string {
   if (error instanceof HttpError) {
@@ -56,6 +54,14 @@ export function TextChannel({ channel, profile, token, members, active, disabled
 }) {
   const expireSession = useSession((state) => state.expireSession);
   const self = useSession((state) => state.data?.user);
+  const mentionMembers = useMemo(() => Array.from(members?.values() ?? []), [members]);
+  const mentionsByNickname = useMemo(() => {
+    const directory = new Map<string, MemberSummary>();
+    for (const member of mentionMembers) {
+      if (member.nickname) directory.set(member.nickname, member);
+    }
+    return directory;
+  }, [mentionMembers]);
   const [history, setHistory] = useState<History | null>(null);
   const [checking, setChecking] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -454,7 +460,8 @@ export function TextChannel({ channel, profile, token, members, active, disabled
               <PinnedMessagesPopover
                 id={`channel-pins-${channel.id}`} pins={pins} loading={pinsLoading} error={pinActionError || pinsError}
                 disabled={disabled} unpinningIds={busyIds} canJump={!!history && !loadingEarlier}
-                members={members} self={self} onJump={jumpToMessage} onUnpin={(message) => togglePin(message, setPinActionError)}
+                members={members} mentionsByNickname={mentionsByNickname} self={self}
+                onJump={jumpToMessage} onUnpin={(message) => togglePin(message, setPinActionError)}
                 openProfile={openProfile} close={closePins}
               />
             )}
@@ -548,10 +555,10 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                             if (saved) setEditing((current) => current?.id === message.id ? undefined : current);
                           });
                         }}>
-                          <textarea
-                            ref={focusEditor}
-                            aria-label="Редактировать сообщение" value={edit.body} rows={2} readOnly={busy}
-                            onChange={(event) => setEditing({ id: message.id, body: event.target.value })}
+                          <MentionTextarea
+                            focusOnMount members={mentionMembers}
+                            aria-label="Редактировать сообщение" value={edit.body} rows={2} readOnly={busy || disabled}
+                            onValueChange={(body) => setEditing({ id: message.id, body })}
                             onKeyDown={(event) => {
                               if (event.nativeEvent.isComposing) return;
                               if (event.key === "Escape" && !busy) {
@@ -565,7 +572,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                               }
                             }}
                           />
-                          <div>
+                          <div className="chat-edit-actions">
                             <Button type="button" variant="ghost" disabled={busy} onClick={() => {
                               setEditing(undefined);
                               focusMessage(message.id);
@@ -575,7 +582,11 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                             </Button>
                           </div>
                         </form>
-                      ) : <p className="chat-message-text">{message.body}</p>}
+                      ) : (
+                        <p className="chat-message-text">
+                          <MentionText body={message.body} directory={mentionsByNickname} openProfile={openProfile} />
+                        </p>
+                      )}
                     </div>
                     <div className="chat-message-actions" role="group" aria-label="Действия с сообщением">
                       <Button type="button" variant="ghost" aria-label="Ответить" title="Ответить" disabled={disabled || sending} onClick={() => {
@@ -647,8 +658,8 @@ export function TextChannel({ channel, profile, token, members, active, disabled
             <Button variant="ghost" className="composer-attachment" aria-label="Прикрепить файл" title="Прикрепить файл" disabled>
               <Paperclip size={18} aria-hidden="true" />
             </Button>
-            <textarea
-              ref={composer} rows={1} value={draft} disabled={disabled} readOnly={sending}
+            <MentionTextarea
+              inputRef={composer} members={mentionMembers} rows={1} value={draft} disabled={disabled} readOnly={sending}
               aria-label="Сообщение" placeholder={`Написать в #${channel.name}`}
               aria-invalid={tooLarge} aria-describedby={tooLarge ? `chat-size-error-${channel.id}` : undefined}
               onKeyDown={(event) => {
@@ -657,8 +668,8 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                   event.currentTarget.form?.requestSubmit();
                 }
               }}
-              onChange={(event) => {
-                setDraft(event.target.value);
+              onValueChange={(body) => {
+                setDraft(body);
                 setSendError("");
               }}
             />

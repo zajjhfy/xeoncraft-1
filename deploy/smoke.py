@@ -149,6 +149,7 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
     members, _ = request("GET", "/api/v1/users", 200, headers=bearer)
     member_by_name = {member["display_name"]: member for member in members}
     assert member_by_name["CI Test"]["status"] == "Ready"
+    assert member_by_name["CI Test"]["nickname"] == registration["nickname"]
     assert "status" not in member_by_name["CI Reader"]
     reader_screen, _ = request("GET", "/api/v1/bootstrap", 200, headers=reader_bearer)
     reader_id = reader_screen["user"]["id"]
@@ -165,6 +166,7 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
                 "display_name": "CI Test", "status": status, "bio": "Smoke profile",
             })
             event = receive(observer, "member.updated", lambda frame: frame["member"]["id"] == user_id)
+            assert event["member"]["nickname"] == registration["nickname"]
             assert event["member"].get("status") == (status or None)
             assert ("status" in event["member"]) == bool(status)
             assert event["profile"]["status"] == (status or None)

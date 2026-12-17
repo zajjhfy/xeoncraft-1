@@ -12,7 +12,7 @@ export type SessionGrant = { token: string, expires_at: string, };
 
 export type User = { id: string, display_name: string, avatar_id?: string, };
 
-export type MemberSummary = { status?: string, id: string, display_name: string, avatar_id?: string, };
+export type MemberSummary = { nickname?: string, status?: string, id: string, display_name: string, avatar_id?: string, };
 
 export type Role = "admin" | "member";
 

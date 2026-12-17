@@ -231,6 +231,7 @@ async fn profiles_own_their_fields_and_share_checked_avatars_only_with_sessions(
     let members = json_body::<Vec<Value>>(roster).await;
     assert!(members.contains(&json!({
         "id": initial.user.id, "display_name": initial.user.display_name,
+        "nickname": initial.nickname,
         "avatar_id": initial.user.avatar_id, "status": "Дома",
     })));
     let profile = send(
@@ -349,7 +350,9 @@ async fn profiles_own_their_fields_and_share_checked_avatars_only_with_sessions(
             .iter()
             .any(|member| member["display_name"] == "Лена")
     );
-    assert!(members.contains(&json!({"id": reset.user.id, "display_name": reset.nickname})));
+    assert!(members.contains(&json!({
+        "id": reset.user.id, "display_name": reset.nickname, "nickname": reset.nickname,
+    })));
 }
 
 #[tokio::test]

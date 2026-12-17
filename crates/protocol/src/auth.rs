@@ -48,6 +48,9 @@ pub struct MemberSummary {
     pub user: User,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub nickname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub status: Option<String>,
 }
 
@@ -93,6 +96,7 @@ impl From<&AccountProfile> for MemberSummary {
     fn from(profile: &AccountProfile) -> Self {
         Self {
             user: profile.user.clone(),
+            nickname: Some(profile.nickname.clone()),
             status: profile.status.clone(),
         }
     }

@@ -140,7 +140,9 @@ export function isAccountProfile(value: unknown): value is AccountProfile {
 }
 
 export function isMemberSummary(value: unknown): value is MemberSummary {
-  return isUser(value) && (!("status" in value) || typeof value.status === "string");
+  return isUser(value)
+    && (!("nickname" in value) || typeof value.nickname === "string")
+    && (!("status" in value) || typeof value.status === "string");
 }
 
 export async function listMembers(profile: ServerProfile, token: string, signal: AbortSignal): Promise<MemberSummary[]> {

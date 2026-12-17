@@ -530,6 +530,8 @@ h1 { color: #f7f5f0; font-size: 30px; font-weight: 650; letter-spacing: -0.035em
 .chat-message-meta strong { overflow-wrap: anywhere; font-size: 14px; font-weight: 650; }
 .chat-message-meta time { color: var(--server-dim); font: 11px ui-monospace, monospace; }
 .chat-message-text { margin-top: 3px; color: var(--server-body); font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-mention { display: inline; border-radius: 4px; background: var(--server-surface); color: var(--server-accent); text-align: inherit; }
+.chat-mention:hover { text-decoration: underline; }
 .chat-message-edited, .chat-pin-label { color: var(--server-dim); font-size: 11px; }
 .chat-pin-label { display: inline-flex; align-items: center; gap: 4px; color: var(--server-accent); }
 .chat-pin-notice { display: flex; align-items: baseline; gap: 8px; color: var(--server-muted); font-size: 13px; }
@@ -589,7 +591,7 @@ button.chat-reply:hover { color: var(--server-text); }
   background: var(--server-surface);
   color: var(--server-text);
 }
-.chat-edit > div { display: flex; justify-content: flex-end; gap: 6px; }
+.chat-edit-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .channel-pins { position: relative; }
 .pins-scrim { position: fixed; z-index: 5; inset: 0; cursor: default; }
 .pins-popover {
@@ -653,6 +655,26 @@ button.chat-reply:hover { color: var(--server-text); }
   background: var(--server-surface);
 }
 .chat-composer-field:focus-within { border-color: #546849; }
+.mention-field { position: relative; flex: 1; min-width: 0; }
+.mention-field > textarea { display: block; width: 100%; }
+.mention-popup {
+  position: absolute;
+  z-index: 4;
+  inset: auto 0 calc(100% + 8px);
+  max-width: 440px;
+  padding: 5px;
+  border: 1px solid var(--server-border);
+  border-radius: 10px;
+  background: var(--server-bar);
+  color: var(--server-text);
+  box-shadow: 0 8px 26px #0006;
+}
+.chat-edit .mention-popup { position: static; margin-bottom: 5px; }
+.mention-heading { padding: 5px 8px; color: var(--server-muted); font-size: 12px; font-weight: 650; }
+.mention-popup ul { max-height: min(230px, 42vh); padding: 0; overflow-y: auto; overscroll-behavior: contain; }
+.mention-popup li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.mention-popup .server-avatar { --avatar-size: 24px; flex: none; font-size: 12px; }
+.mention-popup li[aria-selected="true"], .mention-popup li:hover { background: var(--server-selected); }
 .chat-composer textarea {
   flex: 1;
   width: 100%;

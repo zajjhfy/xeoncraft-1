@@ -174,15 +174,16 @@ pub(crate) async fn list(pool: &SqlitePool) -> anyhow::Result<Vec<AccountProfile
 }
 
 pub(crate) async fn members(pool: &SqlitePool) -> anyhow::Result<Vec<MemberSummary>> {
-    sqlx::query_as::<_, (String, String, Option<String>, Option<String>)>(
-        "SELECT id, display_name, avatar_id, status FROM users ORDER BY created_at, id",
+    sqlx::query_as::<_, (String, String, Option<String>, String, Option<String>)>(
+        "SELECT id, display_name, avatar_id, nickname, status FROM users ORDER BY created_at, id",
     )
     .fetch_all(pool)
     .await?
     .into_iter()
-    .map(|(id, name, avatar, status)| {
+    .map(|(id, name, avatar, nickname, status)| {
         Ok(MemberSummary {
             user: auth::to_user(id, name, avatar)?,
+            nickname: Some(nickname),
             status,
         })
     })

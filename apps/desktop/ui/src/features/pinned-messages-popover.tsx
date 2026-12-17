@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { Button } from "../components/ui/button";
 import type { AccountProfile, MemberSummary, Message } from "../generated/protocol";
 import { canUnpinMessage } from "./chat-model";
+import { MentionText } from "./mention-text";
 import { ServerAvatar } from "./server-avatar";
 
 const time = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
@@ -25,6 +26,7 @@ export function PinnedMessagesPopover({
   unpinningIds,
   canJump,
   members,
+  mentionsByNickname,
   self,
   onJump,
   onUnpin,
@@ -39,6 +41,7 @@ export function PinnedMessagesPopover({
   unpinningIds: ReadonlySet<string>;
   canJump: boolean;
   members?: ReadonlyMap<string, MemberSummary>;
+  mentionsByNickname: ReadonlyMap<string, MemberSummary>;
   self?: AccountProfile;
   onJump: (messageId: string) => void;
   onUnpin: (message: Message) => void;
@@ -134,7 +137,9 @@ export function PinnedMessagesPopover({
                         {message.edited_at && <span className="chat-message-edited">(изменено)</span>}
                       </div>
                     </div>
-                    <p className="pin-card-text">{message.body}</p>
+                    <p className="pin-card-text">
+                      <MentionText body={message.body} directory={mentionsByNickname} openProfile={openProfile} />
+                    </p>
                     <footer className="pin-card-footer">
                       {pinnedBy && (
                         <span className="pin-card-by" title={pinnedBy.display_name}>

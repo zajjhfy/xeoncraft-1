@@ -256,6 +256,7 @@ async fn profile_edits_and_external_role_changes_reach_another_user_over_websock
                 && profile == saved
             {
                 assert_eq!(member.user, saved.user);
+                assert_eq!(member.nickname.as_deref(), Some(saved.nickname.as_str()));
                 assert_eq!(member.status, saved.status);
                 break;
             }
