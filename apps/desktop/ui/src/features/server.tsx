@@ -188,7 +188,7 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
   const [connection] = useState(() => new ChatConnection(profile, token, expireSession));
   const { channels, upsertChannel, removeChannelById } = useChannelDirectory(data.channels, profile, token, connection);
   const firstText = channels.find((channel) => channel.kind === "text");
-  const [notifications] = useState(() => new ChatNotifications(data.user.id, data.channels));
+  const [notifications] = useState(() => new ChatNotifications(data.user, data.channels));
   const status = useSyncExternalStore(connection.subscribeStatus, connection.getStatus);
   const [activeId, setActiveId] = useState(() => data.channels.find((channel) => channel.kind === "text")?.id);
   const [openedIds, setOpenedIds] = useState(() => {
@@ -221,10 +221,10 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
   }, [voice.call, voice.callView.channelId, voice.callView.phase, voiceChannels]);
   useEffect(() => connection.start(), [connection]);
   useEffect(() => connection.subscribe((update) => {
-    if (update.type === "message.created" && update.message.channel_id !== effectiveActiveId) {
+    if (update.type === "message.created") {
       notifications.observe(update.message, "live");
     }
-  }), [connection, effectiveActiveId, notifications]);
+  }), [connection, notifications]);
   useEffect(() => {
     let activeRead: AbortController | undefined;
     const unsubscribe = connection.subscribe((update) => {

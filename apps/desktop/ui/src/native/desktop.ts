@@ -15,7 +15,7 @@ export const switchServer = () => invoke<void>("switch_server");
 export const backgroundInfo = () => invoke<BackgroundInfo>("background_info");
 export const hideToTray = () => invoke<void>("hide_to_tray");
 export const setTrayMicrophone = (state: TrayMicrophone) => invoke<void>("set_tray_microphone", { state });
-export const notifyChatMessage = (channel: string) => invoke<void>("notify_chat_message", { channel });
+export const notifyChatMessage = (channel: string, mention: boolean) => invoke<void>("notify_chat_message", { channel, mention });
 export const onToggleMicrophone = (toggle: () => void) =>
   getCurrentWebviewWindow().listen<null>(TOGGLE_MICROPHONE_EVENT, toggle);
 

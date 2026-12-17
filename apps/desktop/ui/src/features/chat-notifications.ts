@@ -1,12 +1,21 @@
-import type { Channel, Message } from "../generated/protocol";
+import type { AccountProfile, Channel, Message } from "../generated/protocol";
 import { notifyChatMessage } from "../native/desktop";
+import { mentionsUser } from "./mentions";
+
+const LIVE_SEQUENCE_WINDOW = 256n;
+
+type ChannelActivity = {
+  historyHead: bigint;
+  liveHead: bigint;
+  liveEvents: Set<bigint>;
+};
 
 export class ChatNotifications {
-  private readonly head = new Map<string, bigint>();
+  private readonly activity = new Map<string, ChannelActivity>();
   private readonly names: Map<string, string>;
 
   constructor(
-    private readonly userId: string,
+    private readonly self: Pick<AccountProfile, "id" | "nickname">,
     channels: readonly Channel[],
     private readonly notify = notifyChatMessage,
   ) {
@@ -25,10 +34,27 @@ export class ChatNotifications {
     const channel = this.names.get(message.channel_id);
     if (channel === undefined) return;
     const seq = BigInt(message.seq);
-    if (seq <= (this.head.get(message.channel_id) ?? 0n)) return;
-    this.head.set(message.channel_id, seq);
-    if (source === "live" && message.kind !== "pin_notice" && message.author.id !== this.userId) {
-      void this.notify(channel).catch(() => undefined);
+    let activity = this.activity.get(message.channel_id);
+    if (!activity) {
+      activity = { historyHead: 0n, liveHead: 0n, liveEvents: new Set() };
+      this.activity.set(message.channel_id, activity);
+    }
+    if (source === "history") {
+      if (seq > activity.historyHead) activity.historyHead = seq;
+      return;
+    }
+    if (seq <= activity.historyHead || seq <= activity.liveHead - LIVE_SEQUENCE_WINDOW
+      || activity.liveEvents.has(seq)) return;
+    if (seq > activity.liveHead) {
+      activity.liveHead = seq;
+      const floor = seq - LIVE_SEQUENCE_WINDOW;
+      for (const seen of activity.liveEvents) {
+        if (seen <= floor) activity.liveEvents.delete(seen);
+      }
+    }
+    activity.liveEvents.add(seq);
+    if (message.kind !== "pin_notice" && message.author.id !== this.self.id) {
+      void this.notify(channel, mentionsUser(message, this.self)).catch(() => undefined);
     }
   }
 }

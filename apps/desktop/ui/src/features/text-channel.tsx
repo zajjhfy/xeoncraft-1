@@ -13,6 +13,7 @@ import type { ChatNotifications } from "./chat-notifications";
 import { DeleteMessageDialog } from "./delete-message-dialog";
 import { MentionText } from "./mention-text";
 import { MentionTextarea } from "./mention-textarea";
+import { mentionsUser } from "./mentions";
 import { PinnedMessagesPopover } from "./pinned-messages-popover";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
@@ -237,20 +238,16 @@ export function TextChannel({ channel, profile, token, members, active, disabled
       if (rerun) void sync(refreshAgain, false);
     }
 
-    const offer = (message: Message, live = false) => {
+    const offer = (message: Message) => {
       const overflow = timeline.offer(message);
       if (!running) {
-        const applied = timeline.drain();
-        for (const saved of applied) {
-          notifications.observe(saved, live && saved.seq === message.seq ? "live" : "history");
-        }
-        append(applied);
+        append(timeline.drain());
       }
       if (overflow || (!running && timeline.hasGap)) void sync();
     };
     const unsubscribe = connection.subscribe((update) => {
       if (update.type === "message.created") {
-        if (update.message.channel_id === channel.id) offer(update.message, true);
+        if (update.message.channel_id === channel.id) offer(update.message);
       } else if (update.type === "ready" || update.type === "wake") {
         void sync(true);
       }
@@ -519,10 +516,12 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                   </li>
                 );
               }
+              const mentioned = self !== undefined && mentionsUser(message, self);
               return (
                 <li key={message.id}>
                   {dateLabel}
-                  <article id={`message-${message.id}`} className="chat-message" tabIndex={-1}>
+                  <article id={`message-${message.id}`}
+                    className={mentioned ? "chat-message chat-message-mentioned" : "chat-message"} tabIndex={-1}>
                     <ServerAvatar user={author} />
                     <div>
                       {reply?.status === "deleted" && (
@@ -537,6 +536,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                         </button>
                       )}
                       <div className="chat-message-meta">
+                        {mentioned && <span className="sr-only">Вас упомянули</span>}
                         <strong>
                           <button type="button" className="profile-name-button" onClick={() => openProfile(author.id)}>
                             {author.display_name}

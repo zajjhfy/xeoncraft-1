@@ -525,6 +525,11 @@ h1 { color: #f7f5f0; font-size: 30px; font-weight: 650; letter-spacing: -0.035em
 }
 .chat-day::before, .chat-day::after { content: ""; flex: 1; height: 1px; background: var(--server-border); }
 .chat-message { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 12px; }
+.chat-message-mentioned {
+  border-radius: 4px;
+  background: color-mix(in srgb, #eac574 15%, transparent);
+  box-shadow: -3px 0 #eac574;
+}
 .chat-message:focus { outline: 1px solid var(--server-accent); outline-offset: 4px; border-radius: 4px; }
 .chat-message-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; }
 .chat-message-meta strong { overflow-wrap: anywhere; font-size: 14px; font-weight: 650; }

@@ -69,7 +69,7 @@ export function MentionTextarea({ value, members, onValueChange, inputRef, focus
           setSelected((current + direction + options.length) % options.length);
           return;
         }
-        case "Enter":
+        case "Tab":
           if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) break;
           event.preventDefault();
           choose(options[current]);

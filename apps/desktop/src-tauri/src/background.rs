@@ -169,24 +169,32 @@ pub(crate) fn set_tray_microphone(
 pub(crate) fn notify_chat_message(
     window: WebviewWindow,
     channel: String,
+    mention: bool,
 ) -> Result<(), NativeError> {
-    let visible = window.is_visible().map_err(|_| NativeError::Window)?;
-    let minimized = window.is_minimized().map_err(|_| NativeError::Window)?;
-    let focused = window.is_focused().map_err(|_| NativeError::Window)?;
-    if visible && !minimized && focused {
-        return Ok(());
+    if !mention {
+        let visible = window.is_visible().map_err(|_| NativeError::Window)?;
+        let minimized = window.is_minimized().map_err(|_| NativeError::Window)?;
+        let focused = window.is_focused().map_err(|_| NativeError::Window)?;
+        if visible && !minimized && focused {
+            return Ok(());
+        }
     }
     let channel: String = channel
         .chars()
         .filter(|ch| !ch.is_control())
         .take(80)
         .collect();
+    let body = if mention {
+        format!("Вас упомянули в канале «{channel}»")
+    } else {
+        format!("Новое сообщение в канале «{channel}»")
+    };
     window
         .app_handle()
         .notification()
         .builder()
         .title("Xeoncraft")
-        .body(format!("Новое сообщение в канале «{channel}»"))
+        .body(body)
         .show()
         .map_err(|_| NativeError::Notification)
 }

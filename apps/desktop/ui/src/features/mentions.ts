@@ -1,4 +1,4 @@
-import type { MemberSummary } from "../generated/protocol";
+import type { AccountProfile, MemberSummary, Message } from "../generated/protocol";
 
 const mentionQuery = /(?<![\p{L}\p{M}\p{N}_@])@([^@\r\n]*)$/u;
 const mentionToken = /(?<![\p{L}\p{M}\p{N}_@])@([a-z0-9_]{3,32})(?![\p{L}\p{M}\p{N}_])/giu;
@@ -27,6 +27,14 @@ export function insertMention(value: string, range: { start: number; end: number
   const separator = !tail || tail.startsWith("@") ? " " : "";
   const before = `${value.slice(0, range.start)}@${nickname}${separator}`;
   return { value: before + tail, cursor: before.length };
+}
+
+export function mentionsUser(message: Message, user: Pick<AccountProfile, "id" | "nickname">): boolean {
+  if (message.kind === "pin_notice" || message.author.id === user.id) return false;
+  for (const match of message.body.matchAll(mentionToken)) {
+    if (match[1].toLowerCase() === user.nickname) return true;
+  }
+  return false;
 }
 
 export function messageParts(body: string, directory: ReadonlyMap<string, MemberSummary>) {
