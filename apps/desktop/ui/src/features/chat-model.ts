@@ -1,5 +1,7 @@
 import { MAX_MESSAGE_BODY_BYTES } from "../generated/protocol";
-import type { Message, MessagePage, Role, SendMessageRequest } from "../generated/protocol";
+import type { Message, Role, SendMessageRequest } from "../generated/protocol";
+
+export type MessageChange = { message: Message } | { deletedId: string };
 
 export function messageBytes(body: string): number {
   return new TextEncoder().encode(body).length;
@@ -64,57 +66,20 @@ export function mergeMessages(current: readonly Message[], incoming: readonly Me
   return [...messages.values()].sort(compareSeqAsc);
 }
 
-export function applyMessageUpdate(current: readonly Message[], updated: Message): Message[] {
-  let changed = false;
-  const next = current.map((message) => {
-    if (message.id === updated.id) {
-      changed = true;
-      return updated;
-    }
-    const refreshed = refreshReplyTarget(message, updated);
-    if (refreshed !== message) changed = true;
-    return refreshed;
-  });
-  return changed ? next : [...current];
-}
-
-export function applyMessageDeletion(current: readonly Message[], messageId: string): Message[] {
-  const next: Message[] = [];
-  for (const message of current) {
-    if (message.id === messageId) continue;
-    next.push(markReplyDeleted(message, messageId));
+export function applyMessageChange(current: Message[], change: MessageChange): Message[] {
+  if ("deletedId" in change) {
+    return current
+      .filter((message) => message.id !== change.deletedId)
+      .map((message) => markReplyDeleted(message, change.deletedId));
   }
-  return next;
+  return current.map((message) => message.id === change.message.id
+    ? change.message
+    : refreshReplyTarget(message, change.message));
 }
 
-export function reconcileLatestPage(current: readonly Message[], page: MessagePage): Message[] {
-  const snapshot = BigInt(page.snapshot_seq);
-  const incomingById = new Map(page.messages.map((message) => [message.id, message]));
-  const lowerBound = page.next_before !== null ? BigInt(page.next_before) : 0n;
-  const deletedIds = new Set<string>();
-  const kept: Message[] = [];
-
-  for (const message of current) {
-    const seq = BigInt(message.seq);
-    if (seq >= lowerBound && seq <= snapshot) {
-      if (!incomingById.has(message.id)) {
-        deletedIds.add(message.id);
-      }
-      continue;
-    }
-    kept.push(message);
-  }
-
-  const merged = mergeMessages(kept, page.messages);
-  return merged.map((message) => {
-    if (!message.reply_to) return message;
-    if (deletedIds.has(message.reply_to.id)) return markReplyDeleted(message, message.reply_to.id);
-    const target = incomingById.get(message.reply_to.id);
-    return target ? refreshReplyTarget(message, target) : message;
-  });
-}
-
-export function applyPinUpdate(current: readonly Message[], updated: Message): Message[] {
+export function applyPinChange(current: Message[], change: MessageChange): Message[] {
+  if ("deletedId" in change) return applyMessageChange(current, change);
+  const updated = change.message;
   const filtered = current
     .filter((message) => message.id !== updated.id)
     .map((message) => refreshReplyTarget(message, updated));
@@ -122,10 +87,4 @@ export function applyPinUpdate(current: readonly Message[], updated: Message): M
     filtered.push(updated);
   }
   return filtered.sort(comparePinsDesc);
-}
-
-export function applyPinDeletion(current: readonly Message[], messageId: string): Message[] {
-  return current
-    .filter((message) => message.id !== messageId)
-    .map((message) => markReplyDeleted(message, messageId));
 }

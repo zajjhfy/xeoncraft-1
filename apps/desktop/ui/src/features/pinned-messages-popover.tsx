@@ -16,12 +16,13 @@ function resolveUser(
 }
 
 export function PinnedMessagesPopover({
+  id,
   pins,
   loading,
   error,
   disabled,
   unpinningIds,
-  loadedIds,
+  canJump,
   members,
   self,
   onJump,
@@ -29,12 +30,13 @@ export function PinnedMessagesPopover({
   openProfile,
   close,
 }: {
+  id: string;
   pins: readonly Message[];
   loading: boolean;
   error: string;
   disabled: boolean;
   unpinningIds: ReadonlySet<string>;
-  loadedIds: ReadonlySet<string>;
+  canJump: boolean;
   members?: ReadonlyMap<string, MemberSummary>;
   self?: AccountProfile;
   onJump: (messageId: string) => void;
@@ -59,7 +61,7 @@ export function PinnedMessagesPopover({
       />
       <section
         ref={panelRef}
-        id="channel-pins-popover"
+        id={id}
         className="pins-popover"
         role="dialog"
         aria-label="Закреплённые сообщения"
@@ -102,7 +104,6 @@ export function PinnedMessagesPopover({
                 const pinnedBy = message.pinned_by ? resolveUser(message.pinned_by, members, self) : undefined;
                 const created = new Date(message.created_at);
                 const isUnpinning = unpinningIds.has(message.id);
-                const canJump = loadedIds.has(message.id);
                 return (
                   <li key={message.id} className="pin-card">
                     {message.reply_to && (
@@ -140,18 +141,17 @@ export function PinnedMessagesPopover({
                         </span>
                       )}
                       <div className="pin-card-actions">
-                        {canJump && (
-                          <button
-                            type="button"
-                            className="pin-action-button"
-                            onClick={() => {
-                              close();
-                              onJump(message.id);
-                            }}
-                          >
-                            <ArrowUpRight size={13} aria-hidden="true" />Перейти
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className="pin-action-button"
+                          disabled={!canJump}
+                          onClick={() => {
+                            close();
+                            onJump(message.id);
+                          }}
+                        >
+                          <ArrowUpRight size={13} aria-hidden="true" />Перейти
+                        </button>
                         <button
                           type="button"
                           className="pin-action-button is-danger"

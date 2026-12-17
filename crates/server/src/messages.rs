@@ -7,12 +7,13 @@ use protocol::{
         SendMessageRequest, UpdateMessageRequest,
     },
 };
+use sha2::{Digest, Sha256};
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
 const SELECT_MESSAGES: &str =
     "SELECT m.id, m.author_id, u.display_name, u.avatar_id, m.client_message_id, m.seq, m.body,
-            m.created_at, m.edited_at, m.pinned_at, m.pinned_by,
+            m.created_at, m.edited_at, m.original_body_hash, m.pinned_at, m.pinned_by,
             pu.display_name AS pinned_by_display_name, pu.avatar_id AS pinned_by_avatar_id,
             m.reply_to_id, r.author_id AS reply_author_id,
             ru.display_name AS reply_author_display_name, ru.avatar_id AS reply_author_avatar_id,
@@ -38,7 +39,7 @@ pub enum MessageError {
     MessageNotFound,
     #[error("message action forbidden")]
     Forbidden,
-    #[error("client message ID already exists with different body")]
+    #[error("client message ID conflicts with a previous send")]
     Conflict,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
@@ -61,6 +62,7 @@ struct MessageRow {
     body: String,
     created_at: i64,
     edited_at: Option<i64>,
+    original_body_hash: Option<Vec<u8>>,
     pinned_at: Option<i64>,
     pinned_by: Option<String>,
     pinned_by_display_name: Option<String>,
@@ -329,11 +331,28 @@ pub async fn send(
             .map(Uuid::parse_str)
             .transpose()
             .map_err(anyhow::Error::from)?;
-        if row.body != request.body || existing_reply != request.reply_to_id {
+        let body_matches = match &row.original_body_hash {
+            Some(hash) => hash[..] == Sha256::digest(request.body.as_bytes())[..],
+            None => row.body == request.body,
+        };
+        if !body_matches || existing_reply != request.reply_to_id {
             return Err(MessageError::Conflict);
         }
         transaction.commit().await?;
         return Ok(SendOutcome::Existing(row.into_message(channel_id)?));
+    }
+
+    let deleted: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM deleted_message_attempts
+         WHERE channel_id = ? AND author_id = ? AND client_message_id = ?)",
+    )
+    .bind(channel_id.to_string())
+    .bind(author.id.to_string())
+    .bind(request.client_message_id.to_string())
+    .fetch_one(&mut *transaction)
+    .await?;
+    if deleted {
+        return Err(MessageError::Conflict);
     }
 
     let reply_to = match request.reply_to_id {
@@ -423,9 +442,13 @@ pub async fn update(
         return Ok(UpdateOutcome::Unchanged(row.into_message(channel_id)?));
     }
     let edited_at = now_ms();
-    sqlx::query("UPDATE messages SET body = ?, edited_at = ? WHERE id = ? AND channel_id = ?")
+    sqlx::query(
+        "UPDATE messages SET body = ?, edited_at = ?, original_body_hash = COALESCE(original_body_hash, ?)
+         WHERE id = ? AND channel_id = ?",
+    )
         .bind(&request.body)
         .bind(edited_at)
+        .bind(&Sha256::digest(row.body.as_bytes())[..])
         .bind(message_id.to_string())
         .bind(channel_id.to_string())
         .execute(&mut *transaction)
@@ -459,6 +482,14 @@ pub async fn delete(
     if author_id != user.id.to_string() && role != Role::Admin {
         return Err(MessageError::Forbidden);
     }
+    sqlx::query(
+        "INSERT INTO deleted_message_attempts (channel_id, author_id, client_message_id)
+         SELECT channel_id, author_id, client_message_id FROM messages WHERE id = ? AND channel_id = ?",
+    )
+    .bind(message_id.to_string())
+    .bind(channel_id.to_string())
+    .execute(&mut *transaction)
+    .await?;
     sqlx::query("DELETE FROM messages WHERE id = ? AND channel_id = ?")
         .bind(message_id.to_string())
         .bind(channel_id.to_string())
@@ -487,15 +518,13 @@ pub async fn pin(
         return Ok(UpdateOutcome::Unchanged(row.into_message(channel_id)?));
     }
     let pinned_at = now_ms();
-    sqlx::query(
-        "UPDATE messages SET pinned_at = ?, pinned_by = ? WHERE id = ? AND channel_id = ?",
-    )
-    .bind(pinned_at)
-    .bind(user.id.to_string())
-    .bind(message_id.to_string())
-    .bind(channel_id.to_string())
-    .execute(&mut *transaction)
-    .await?;
+    sqlx::query("UPDATE messages SET pinned_at = ?, pinned_by = ? WHERE id = ? AND channel_id = ?")
+        .bind(pinned_at)
+        .bind(user.id.to_string())
+        .bind(message_id.to_string())
+        .bind(channel_id.to_string())
+        .execute(&mut *transaction)
+        .await?;
     let updated = fetch_message(&mut transaction, channel_id, message_id)
         .await?
         .ok_or(MessageError::MessageNotFound)?

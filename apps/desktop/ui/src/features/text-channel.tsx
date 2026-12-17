@@ -1,23 +1,30 @@
-import { Check, Hash, LoaderCircle, Paperclip, Send, Smile } from "lucide-react";
+import { Check, Copy, CornerDownRight, Hash, LoaderCircle, Paperclip, Pencil, Pin, PinOff, Reply, Send, Smile, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { HttpError, readMessages, sendMessage } from "../api/client";
+import { HttpError, listPins, pinMessage, readMessages, sendMessage, unpinMessage, updateMessage } from "../api/client";
 import type { ChatConnection } from "../api/realtime";
 import { Button } from "../components/ui/button";
 import { MAX_MESSAGE_BODY_BYTES } from "../generated/protocol";
 import type { Channel, MemberSummary, Message, MessagePage, SendMessageRequest, ServerProfile } from "../generated/protocol";
 import { ChannelTimeline } from "./channel-timeline";
-import { canSendMessage, mergeMessages, messageAttempt, messageBytes } from "./chat-model";
+import { applyMessageChange, applyPinChange, canDeleteMessage, canEditMessage, canSendMessage, mergeMessages, messageAttempt, messageBytes } from "./chat-model";
+import type { MessageChange } from "./chat-model";
 import type { ChatNotifications } from "./chat-notifications";
+import { DeleteMessageDialog } from "./delete-message-dialog";
+import { PinnedMessagesPopover } from "./pinned-messages-popover";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
 
 type History = { messages: Message[]; nextBefore: string | null };
-type ScrollTarget = "bottom" | { height: number; top: number };
+type ScrollTarget = "bottom" | { height: number; top: number } | { messageId: string };
 const time = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
 const date = new Intl.DateTimeFormat("ru", { dateStyle: "long" });
 const dayAndMonth = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long" });
 const RECONCILE_INTERVAL = 20_000;
+
+function focusEditor(element: HTMLTextAreaElement | null) {
+  element?.focus();
+}
 
 function chatError(error: unknown, fallback: string): string {
   if (error instanceof HttpError) {
@@ -26,7 +33,9 @@ function chatError(error: unknown, fallback: string): string {
       case "CHANNEL_NOT_FOUND": return "Канал больше недоступен.";
       case "CHANNEL_NOT_TEXT": return "В этот канал нельзя отправлять текстовые сообщения.";
       case "ORIGIN_FORBIDDEN": return "Сервер отклонил запрос из этой сборки клиента.";
-      case "MESSAGE_CONFLICT": return "Эта попытка уже связана с другим сообщением. Попробуйте отправить ещё раз.";
+      case "MESSAGE_CONFLICT": return "Эта попытка отправки больше недоступна. Попробуйте отправить ещё раз.";
+      case "MESSAGE_NOT_FOUND": return "Сообщение больше недоступно.";
+      case "MESSAGE_FORBIDDEN": return "У вас нет прав для этого действия.";
     }
   }
   return fallback;
@@ -55,14 +64,30 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
   const [previousAttempt, setPreviousAttempt] = useState<SendMessageRequest | null>(null);
+  const [replyId, setReplyId] = useState<string>();
+  const [editing, setEditing] = useState<{ id: string; body: string }>();
+  const [deleting, setDeleting] = useState<Message>();
+  const [actionError, setActionError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(new Set());
+  const [pinsOpen, setPinsOpen] = useState(false);
+  const [pins, setPins] = useState<Message[]>([]);
+  const [pinsLoading, setPinsLoading] = useState(false);
+  const [pinsError, setPinsError] = useState("");
   const [timeline] = useState(() => new ChannelTimeline());
   const historyInFlight = useRef(false);
   const sendInFlight = useRef(false);
   const lifetime = useRef<AbortController | null>(null);
   const acceptMessage = useRef<((message: Message) => void) | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const pinsToggle = useRef<HTMLButtonElement>(null);
+  const oldestCursor = useRef<string | null>(null);
   const scrollTarget = useRef<ScrollTarget | null>(null);
   const bytes = messageBytes(draft);
+  const replyTarget = history?.messages.find((message) => message.id === replyId);
+  const editingId = history?.messages.find((message) => message.id === editing?.id)?.id;
+  const resolveAuthor = (author: Message["author"]) => members?.get(author.id) ?? (self?.id === author.id ? self : author);
 
   useEffect(() => {
     const scope = new AbortController();
@@ -70,34 +95,57 @@ export function TextChannel({ channel, profile, token, members, active, disabled
     return () => scope.abort();
   }, []);
 
-  const append = useCallback((messages: Message[], initial?: MessagePage) => {
-    if (!initial && messages.length === 0) return;
+  const append = useCallback((
+    messages: Message[], initial?: MessagePage, rewind?: string, changes: readonly MessageChange[] = [],
+  ) => {
+    if (!initial && rewind === undefined && messages.length === 0) return;
+    if (initial) oldestCursor.current = initial.next_before;
     const element = viewport.current;
     if (initial || (element && element.scrollHeight - element.scrollTop - element.clientHeight < 72)) {
       scrollTarget.current = "bottom";
     }
-    setHistory((previous) => ({
-      messages: mergeMessages(previous?.messages ?? [], messages),
-      nextBefore: initial ? initial.next_before : previous?.nextBefore ?? null,
-    }));
+    setHistory((previous) => {
+      const current = previous?.messages ?? [];
+      const kept = rewind === undefined ? current : current.filter((message) => BigInt(message.seq) <= BigInt(rewind));
+      return {
+        messages: changes.reduce(applyMessageChange, mergeMessages(kept, messages)),
+        nextBefore: initial ? initial.next_before : previous?.nextBefore ?? null,
+      };
+    });
   }, []);
 
-  const loadEarlier = async (before: string) => {
+  const loadEarlier = async (before: string, targetId?: string) => {
     if (historyInFlight.current) return;
     const signal = lifetime.current?.signal;
     historyInFlight.current = true;
     setLoadingEarlier(true);
     setHistoryError("");
     try {
-      const page = await readMessages(profile, token, channel.id, { before }, signal);
-      signal?.throwIfAborted();
-      scrollTarget.current = viewport.current
-        ? { height: viewport.current.scrollHeight, top: viewport.current.scrollTop }
-        : "bottom";
-      setHistory((previous) => ({
-        messages: mergeMessages(previous?.messages ?? [], page.messages),
-        nextBefore: page.next_before,
-      }));
+      await timeline.trackChanges(async (changes) => {
+        let nextBefore: string | null = before;
+        const messages: Message[] = [];
+        let found = false;
+        do {
+          const page = await readMessages(profile, token, channel.id, { before: nextBefore }, signal);
+          signal?.throwIfAborted();
+          messages.push(...page.messages);
+          nextBefore = page.next_before;
+          found = targetId !== undefined && page.messages.some((message) => message.id === targetId);
+        } while (targetId && !found && nextBefore !== null);
+        const loaded = changes.reduce(applyMessageChange, messages);
+        if (targetId && loaded.some((message) => message.id === targetId)) {
+          scrollTarget.current = { messageId: targetId };
+        } else {
+          if (targetId) setHistoryError("Сообщение больше недоступно.");
+          scrollTarget.current = viewport.current
+            ? { height: viewport.current.scrollHeight, top: viewport.current.scrollTop } : "bottom";
+        }
+        oldestCursor.current = nextBefore;
+        setHistory((previous) => ({
+          messages: changes.reduce(applyMessageChange, mergeMessages(previous?.messages ?? [], loaded)),
+          nextBefore,
+        }));
+      });
     } catch (error) {
       if (signal?.aborted) return;
       if (error instanceof HttpError && error.status === 401) {
@@ -111,31 +159,53 @@ export function TextChannel({ channel, profile, token, members, active, disabled
     }
   };
 
+  const applyChange = useCallback((change: MessageChange) => {
+    timeline.change(change);
+    setHistory((previous) => previous && { ...previous, messages: applyMessageChange(previous.messages, change) });
+    setPins((previous) => applyPinChange(previous, change));
+    if ("deletedId" in change) {
+      setEditing((previous) => previous?.id === change.deletedId ? undefined : previous);
+    }
+  }, [timeline]);
+
+  useEffect(() => connection.subscribe((update) => {
+    if (update.type === "message.updated" && update.message.channel_id === channel.id) {
+      applyChange({ message: update.message });
+    } else if (update.type === "message.deleted" && update.channel_id === channel.id) {
+      applyChange({ deletedId: update.message_id });
+    }
+  }), [applyChange, channel.id, connection]);
+
   useEffect(() => {
     if (!active) return;
     const scope = new AbortController();
     let running = false;
     let queued = false;
-    const recovered = (messages: Message[], initial?: MessagePage) => {
+    let queuedRefresh = false;
+    const recovered = (messages: Message[], initial?: MessagePage, rewind?: string, changes?: readonly MessageChange[]) => {
       const last = messages.at(-1);
       if (last) notifications.observe(last, "history");
-      append(messages, initial);
+      append(messages, initial, rewind, changes);
     };
 
-    async function sync(recheckGap = true) {
+    async function sync(refresh = false, recheckGap = true) {
       if (running) {
         queued = true;
+        queuedRefresh ||= refresh;
         return;
       }
       running = true;
       setChecking(true);
       let success = false;
       try {
-        await timeline.reconcile(
-          (page) => readMessages(profile, token, channel.id, page, scope.signal),
-          recovered,
-          scope.signal,
-        );
+        const rewind = refresh && timeline.initialized
+          ? oldestCursor.current === null ? "0" : (BigInt(oldestCursor.current) - 1n).toString()
+          : undefined;
+        await timeline.trackChanges((changes) => timeline.reconcile(
+          (page) => readMessages(profile, token, channel.id, rewind === undefined ? page : { ...page, limit: 100 }, scope.signal),
+          (messages, initial) => recovered(messages, initial, rewind, changes),
+          scope.signal, rewind,
+        ));
         setHistoryError("");
         success = true;
       } catch (error) {
@@ -152,8 +222,10 @@ export function TextChannel({ channel, profile, token, members, active, disabled
       if (scope.signal.aborted) return;
       recovered(timeline.drain());
       const rerun = queued || (success && recheckGap && timeline.hasGap);
+      const refreshAgain = queuedRefresh;
       queued = false;
-      if (rerun) void sync(false);
+      queuedRefresh = false;
+      if (rerun) void sync(refreshAgain, false);
     }
 
     const offer = (message: Message, live = false) => {
@@ -171,13 +243,13 @@ export function TextChannel({ channel, profile, token, members, active, disabled
       if (update.type === "message.created") {
         if (update.message.channel_id === channel.id) offer(update.message, true);
       } else if (update.type === "ready" || update.type === "wake") {
-        void sync();
+        void sync(true);
       }
     });
     acceptMessage.current = offer;
     // Load over REST even when WebSocket is unavailable.
-    const first = window.setTimeout(() => { if (!running) void sync(); }, 0);
-    const periodic = window.setInterval(() => { if (!running) void sync(); }, RECONCILE_INTERVAL);
+    const first = window.setTimeout(() => { if (!running) void sync(true); }, 0);
+    const periodic = window.setInterval(() => { if (!running) void sync(true); }, RECONCILE_INTERVAL);
     return () => {
       scope.abort();
       unsubscribe();
@@ -188,20 +260,126 @@ export function TextChannel({ channel, profile, token, members, active, disabled
     };
   }, [active, append, channel.id, connection, expireSession, notifications, profile, timeline, token]);
 
+  useEffect(() => {
+    if (!active || !pinsOpen) return;
+    const scope = new AbortController();
+    let running = false;
+    async function refreshPins() {
+      if (running) return;
+      running = true;
+      setPinsLoading(true);
+      setPinsError("");
+      try {
+        await timeline.trackChanges(async (changes) => {
+          const snapshot = await listPins(profile, token, channel.id, scope.signal);
+          scope.signal.throwIfAborted();
+          setPins(changes.reduce(applyPinChange, snapshot));
+        });
+      } catch (error) {
+        if (scope.signal.aborted) return;
+        if (error instanceof HttpError && error.status === 401) void expireSession(token);
+        else setPinsError(chatError(error, "Не удалось загрузить закреплённые сообщения."));
+      } finally {
+        running = false;
+        if (!scope.signal.aborted) setPinsLoading(false);
+      }
+    }
+    const unsubscribe = connection.subscribe((update) => {
+      if (update.type === "ready" || update.type === "wake") void refreshPins();
+    });
+    const first = window.setTimeout(() => void refreshPins(), 0);
+    const periodic = window.setInterval(() => void refreshPins(), RECONCILE_INTERVAL);
+    return () => {
+      scope.abort();
+      unsubscribe();
+      window.clearTimeout(first);
+      window.clearInterval(periodic);
+    };
+  }, [active, channel.id, connection, expireSession, pinsOpen, profile, timeline, token]);
+
   useLayoutEffect(() => {
     const element = viewport.current;
     const target = scrollTarget.current;
     if (!active || !element || !target) return;
-    element.scrollTop = target === "bottom"
-      ? element.scrollHeight
-      : target.top + element.scrollHeight - target.height;
     scrollTarget.current = null;
+    if (target === "bottom") element.scrollTop = element.scrollHeight;
+    else if ("messageId" in target) focusMessage(target.messageId);
+    else element.scrollTop = target.top + element.scrollHeight - target.height;
   }, [active, history]);
+
+  function focusMessage(id: string) {
+    const element = document.getElementById(`message-${id}`);
+    element?.focus({ preventScroll: true });
+    element?.scrollIntoView({ block: "center" });
+  }
+
+  function jumpToMessage(id: string) {
+    if (history?.messages.some((message) => message.id === id)) focusMessage(id);
+    else if (history?.nextBefore) void loadEarlier(history.nextBefore, id);
+    else setHistoryError("Сообщение больше недоступно.");
+  }
+
+  function closePins() {
+    setPinsOpen(false);
+    pinsToggle.current?.focus();
+  }
+
+  async function mutateMessage(
+    message: Message, mutate: (signal?: AbortSignal) => Promise<Message>, fallback: string,
+  ) {
+    const signal = lifetime.current?.signal;
+    setActionError("");
+    setPinsError("");
+    setBusyIds((ids) => new Set(ids).add(message.id));
+    try {
+      await timeline.trackChanges(async (changes) => {
+        const saved = await mutate(signal);
+        signal?.throwIfAborted();
+        if (!changes.some((change) => ("deletedId" in change ? change.deletedId : change.message.id) === saved.id)) {
+          const [current] = changes.reduce(applyMessageChange, [saved]);
+          applyChange({ message: current });
+        }
+      });
+      return true;
+    } catch (error) {
+      if (signal?.aborted) return false;
+      if (error instanceof HttpError && error.status === 401) {
+        await expireSession(token);
+      } else {
+        if (error instanceof HttpError && error.code === "MESSAGE_NOT_FOUND") applyChange({ deletedId: message.id });
+        const description = chatError(error, fallback);
+        setActionError(description);
+        setPinsError(description);
+      }
+      return false;
+    } finally {
+      if (!signal?.aborted) {
+        setBusyIds((ids) => new Set([...ids].filter((id) => id !== message.id)));
+      }
+    }
+  }
+
+  function togglePin(message: Message) {
+    const operation = message.pinned_at ? unpinMessage : pinMessage;
+    void mutateMessage(message, (signal) => operation(profile, token, channel.id, message.id, signal),
+      message.pinned_at ? "Не удалось открепить сообщение." : "Не удалось закрепить сообщение.");
+  }
+
+  async function copyMessage(message: Message) {
+    setActionError("");
+    setCopied(false);
+    try {
+      await navigator.clipboard.writeText(message.body);
+      setCopied(true);
+    } catch {
+      setActionError("Не удалось скопировать сообщение.");
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled || sendInFlight.current || !canSendMessage(draft, bytes)) return;
-    const request = messageAttempt(draft, previousAttempt);
+    if (disabled || sendInFlight.current || (replyId && !replyTarget) || !canSendMessage(draft, bytes)) return;
+    const request = messageAttempt(draft, previousAttempt, replyId);
     setPreviousAttempt(request);
     sendInFlight.current = true;
     setSending(true);
@@ -209,19 +387,24 @@ export function TextChannel({ channel, profile, token, members, active, disabled
     setSendError("");
     const signal = lifetime.current?.signal;
     try {
-      const message = await sendMessage(profile, token, channel.id, request, signal);
-      signal?.throwIfAborted();
+      await timeline.trackChanges(async (changes) => {
+        const message = await sendMessage(profile, token, channel.id, request, signal);
+        signal?.throwIfAborted();
+        const [current] = changes.reduce(applyMessageChange, [message]);
+        scrollTarget.current = "bottom";
+        if (current) acceptMessage.current?.(current);
+      });
       setPreviousAttempt(null);
       setDraft("");
+      setReplyId(undefined);
       setSent(true);
-      scrollTarget.current = "bottom";
-      acceptMessage.current?.(message);
     } catch (error) {
       if (signal?.aborted) return;
       if (error instanceof HttpError && error.status === 401) {
         await expireSession(token);
       } else {
         if (error instanceof HttpError && error.status === 409) setPreviousAttempt(null);
+        if (error instanceof HttpError && error.code === "MESSAGE_NOT_FOUND" && replyId) applyChange({ deletedId: replyId });
         setSendError(chatError(error, "Отправка не подтверждена. Повторите её с тем же текстом."));
       }
     } finally {
@@ -231,7 +414,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   }
 
   const today = date.format(new Date());
-  const canSend = canSendMessage(draft, bytes);
+  const canSend = (!replyId || !!replyTarget) && canSendMessage(draft, bytes);
   const sendLabel = sending ? "Отправляем…" : sendError && previousAttempt ? "Повторить отправку" : "Отправить";
   return (
     <section className="chat-panel" hidden={!active} aria-labelledby={`chat-${channel.id}`}>
@@ -240,7 +423,27 @@ export function TextChannel({ channel, profile, token, members, active, disabled
           <span className="channel-type"><Hash size={20} aria-hidden="true" /></span>
           <span className="truncate" title={channel.name}>{channel.name}</span>
         </h1>
-        <div className="chat-header-actions">{toolbar}</div>
+        <div className="chat-header-actions">
+          <div className="channel-pins">
+            <Button
+              ref={pinsToggle} variant="ghost" className="server-icon" disabled={disabled}
+              aria-label="Закреплённые сообщения" title="Закреплённые сообщения" aria-expanded={pinsOpen}
+              aria-haspopup="dialog" aria-controls={pinsOpen ? `channel-pins-${channel.id}` : undefined}
+              onClick={() => pinsOpen ? closePins() : setPinsOpen(true)}
+            >
+              <Pin size={16} aria-hidden="true" />
+            </Button>
+            {active && pinsOpen && (
+              <PinnedMessagesPopover
+                id={`channel-pins-${channel.id}`} pins={pins} loading={pinsLoading} error={pinsError}
+                disabled={disabled} unpinningIds={busyIds} canJump={!!history && !loadingEarlier}
+                members={members} self={self} onJump={jumpToMessage} onUnpin={togglePin}
+                openProfile={openProfile} close={closePins}
+              />
+            )}
+          </div>
+          {toolbar}
+        </div>
       </header>
 
       <div className="chat-panel-body">
@@ -260,16 +463,32 @@ export function TextChannel({ channel, profile, token, members, active, disabled
           )}
           <ol className="chat-messages" aria-label="Сообщения">
             {history?.messages.map((message, index, messages) => {
-              const author = members?.get(message.author.id) ?? (self?.id === message.author.id ? self : message.author);
+              const author = resolveAuthor(message.author);
+              const reply = message.reply_to;
+              const pinned = !!message.pinned_at;
+              const busy = busyIds.has(message.id);
+              const edit = editing?.id === message.id ? editing : undefined;
+              const pinLabel = pinned ? "Открепить" : "Закрепить";
               const created = new Date(message.created_at);
               const day = date.format(created);
               const sameDay = index > 0 && date.format(new Date(messages[index - 1].created_at)) === day;
               return (
                 <li key={message.id}>
                   {!sameDay && <p className="chat-day">{day === today ? `Сегодня, ${dayAndMonth.format(created)}` : day}</p>}
-                  <article className="chat-message">
+                  <article id={`message-${message.id}`} className="chat-message" tabIndex={-1}>
                     <ServerAvatar user={author} />
                     <div>
+                      {reply?.status === "deleted" && (
+                        <div className="chat-reply is-deleted">
+                          <CornerDownRight size={13} aria-hidden="true" />Оригинальное сообщение удалено
+                        </div>
+                      )}
+                      {reply?.status === "available" && (
+                        <button type="button" className="chat-reply" disabled={loadingEarlier} onClick={() => jumpToMessage(reply.id)}>
+                          <CornerDownRight size={13} aria-hidden="true" />
+                          <span><strong>{resolveAuthor(reply.author).display_name}</strong> {reply.body}</span>
+                        </button>
+                      )}
                       <div className="chat-message-meta">
                         <strong>
                           <button type="button" className="profile-name-button" onClick={() => openProfile(author.id)}>
@@ -277,8 +496,75 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                           </button>
                         </strong>
                         <time dateTime={message.created_at} title={day}>{time.format(created)}</time>
+                        {message.edited_at && <span className="chat-message-edited">(изменено)</span>}
+                        {pinned && <span className="chat-pin-label"><Pin size={12} aria-hidden="true" />Закреплено</span>}
                       </div>
-                      <p className="chat-message-text">{message.body}</p>
+                      {edit ? (
+                        <form className="chat-edit" onSubmit={(event) => {
+                          event.preventDefault();
+                          if (disabled || busy || !canSendMessage(edit.body, messageBytes(edit.body))) return;
+                          void mutateMessage(message, (signal) => updateMessage(profile, token, channel.id, message.id,
+                            { body: edit.body }, signal), "Не удалось сохранить сообщение.").then((saved) => {
+                            if (saved) setEditing((current) => current?.id === message.id ? undefined : current);
+                          });
+                        }}>
+                          <textarea
+                            ref={focusEditor}
+                            aria-label="Редактировать сообщение" value={edit.body} rows={2} readOnly={busy}
+                            onChange={(event) => setEditing({ id: message.id, body: event.target.value })}
+                            onKeyDown={(event) => {
+                              if (event.nativeEvent.isComposing) return;
+                              if (event.key === "Escape" && !busy) {
+                                event.stopPropagation();
+                                setEditing(undefined);
+                                focusMessage(message.id);
+                              }
+                              if (event.key === "Enter" && !event.shiftKey) {
+                                event.preventDefault();
+                                event.currentTarget.form?.requestSubmit();
+                              }
+                            }}
+                          />
+                          <div>
+                            <Button type="button" variant="ghost" disabled={busy} onClick={() => {
+                              setEditing(undefined);
+                              focusMessage(message.id);
+                            }}>Отмена</Button>
+                            <Button type="submit" disabled={disabled || busy || !canSendMessage(edit.body, messageBytes(edit.body))}>
+                              {busy ? "Сохраняем…" : "Сохранить"}
+                            </Button>
+                          </div>
+                        </form>
+                      ) : <p className="chat-message-text">{message.body}</p>}
+                    </div>
+                    <div className="chat-message-actions" role="group" aria-label="Действия с сообщением">
+                      <Button type="button" variant="ghost" aria-label="Ответить" title="Ответить" disabled={disabled || sending} onClick={() => {
+                        setReplyId(message.id);
+                        setSendError("");
+                        setSent(false);
+                        composer.current?.focus();
+                      }}><Reply size={15} aria-hidden="true" /></Button>
+                      <Button type="button" variant="ghost" aria-label="Копировать текст" title="Копировать текст" onClick={() => void copyMessage(message)}>
+                        <Copy size={15} aria-hidden="true" />
+                      </Button>
+                      <Button type="button" variant="ghost" aria-label={pinLabel} title={pinLabel} disabled={disabled || busy} onClick={() => togglePin(message)}>
+                        {pinned ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />}
+                      </Button>
+                      {canEditMessage(message, self?.id) && (
+                        <Button type="button" variant="ghost" aria-label="Редактировать" title="Редактировать"
+                          disabled={disabled || busy || editingId !== undefined} onClick={() => {
+                            setActionError("");
+                            setEditing({ id: message.id, body: message.body });
+                          }}>
+                          <Pencil size={15} aria-hidden="true" />
+                        </Button>
+                      )}
+                      {canDeleteMessage(message, self?.id, self?.role) && (
+                        <Button type="button" variant="ghost" className="is-danger" aria-label="Удалить" title="Удалить"
+                          disabled={disabled || busy} onClick={() => setDeleting(message)}>
+                          <Trash2 size={15} aria-hidden="true" />
+                        </Button>
+                      )}
                     </div>
                   </article>
                 </li>
@@ -288,22 +574,37 @@ export function TextChannel({ channel, profile, token, members, active, disabled
         </div>
 
         <form className="chat-composer" onSubmit={submit}>
+          {actionError && <p className="error" role="alert">{actionError}</p>}
           {sendError && <p className="error" role="alert">{sendError}</p>}
           <div className="chat-composer-status">
             <p role="status">
               {sending && <><LoaderCircle className="server-spinner" size={13} aria-hidden="true" />Отправляем…</>}
               {sent && <><Check size={14} aria-hidden="true" />Сообщение отправлено</>}
+              {copied && <span>Текст скопирован</span>}
             </p>
             {draft && <span className={bytes > MAX_MESSAGE_BODY_BYTES ? "chat-limit-exceeded" : "chat-limit"}>
               {bytes} / {MAX_MESSAGE_BODY_BYTES} байт
             </span>}
           </div>
+          {replyId && (
+            <div className="chat-composer-reply">
+              <Reply size={15} aria-hidden="true" />
+              <span className="truncate">{replyTarget
+                ? <><strong>Ответ для {resolveAuthor(replyTarget.author).display_name}</strong> · {replyTarget.body}</>
+                : "Оригинальное сообщение удалено"}</span>
+              <Button type="button" variant="ghost" aria-label="Отменить ответ" title="Отменить ответ" disabled={sending} onClick={() => {
+                setReplyId(undefined);
+                setSendError("");
+                composer.current?.focus();
+              }}><X size={15} aria-hidden="true" /></Button>
+            </div>
+          )}
           <div className="chat-composer-field">
             <Button variant="ghost" className="composer-attachment" aria-label="Прикрепить файл" title="Прикрепить файл" disabled>
               <Paperclip size={18} aria-hidden="true" />
             </Button>
             <textarea
-              rows={1} value={draft} disabled={disabled} readOnly={sending}
+              ref={composer} rows={1} value={draft} disabled={disabled} readOnly={sending}
               aria-label="Сообщение" placeholder={`Написать в #${channel.name}`}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -329,6 +630,13 @@ export function TextChannel({ channel, profile, token, members, active, disabled
           </div>
         </form>
       </div>
+      {deleting && (
+        <DeleteMessageDialog
+          message={deleting} author={resolveAuthor(deleting.author)} isOwn={canEditMessage(deleting, self?.id)}
+          profile={profile} token={token}
+          onDeleted={(deletedId) => applyChange({ deletedId })} close={() => setDeleting(undefined)}
+        />
+      )}
     </section>
   );
 }

@@ -1,10 +1,13 @@
 import type { Message, MessagePage, MessagePageQuery } from "../generated/protocol";
+import { applyMessageChange } from "./chat-model";
+import type { MessageChange } from "./chat-model";
 
 const BUFFER_LIMIT = 256;
 
 export class ChannelTimeline {
   private cursor: bigint | null = null;
   private readonly pending = new Map<string, Message>();
+  private readonly reads = new Set<MessageChange[]>();
 
   constructor(private readonly capacity = BUFFER_LIMIT) {}
 
@@ -41,34 +44,58 @@ export class ChannelTimeline {
     this.pending.clear();
   }
 
+  change(change: MessageChange) {
+    for (const changes of this.reads) changes.push(change);
+    if (this.pending.size === 0) return;
+    const updated = applyMessageChange([...this.pending.values()], change);
+    this.pending.clear();
+    for (const message of updated) this.pending.set(message.seq, message);
+  }
+
+  async trackChanges<T>(operation: (changes: readonly MessageChange[]) => Promise<T>): Promise<T> {
+    const changes: MessageChange[] = [];
+    this.reads.add(changes);
+    try {
+      return await operation(changes);
+    } finally {
+      this.reads.delete(changes);
+    }
+  }
+
   async reconcile(
     read: (query: MessagePageQuery) => Promise<MessagePage>,
     apply: (messages: Message[], initial?: MessagePage) => void,
     signal: AbortSignal,
+    rewind?: string,
   ) {
+    let cursor = rewind === undefined ? this.cursor : BigInt(rewind);
+    let initial: MessagePage | undefined;
+    const messages: Message[] = [];
     let until: string | undefined;
     do {
-      const after = this.cursor?.toString();
+      const after = cursor?.toString();
       const page = await read(after === undefined ? {} : { after, until });
       signal.throwIfAborted();
-      const last = this.validatePage(page, until);
-      this.cursor = last;
-      for (const message of page.messages) this.pending.delete(message.seq);
-      for (const seq of this.pending.keys()) {
-        if (BigInt(seq) <= last) this.pending.delete(seq);
-      }
-      apply(page.messages, after === undefined ? page : undefined);
+      if (after === undefined) initial = page;
+      cursor = this.validatePage(page, cursor, until);
+      for (const message of page.messages) messages.push(message);
       until = page.next_after === null ? undefined : page.snapshot_seq;
     } while (until !== undefined);
+    if (this.cursor !== null && cursor < this.cursor) throw new Error("Invalid history snapshot");
+    this.cursor = cursor;
+    for (const seq of this.pending.keys()) {
+      if (BigInt(seq) <= cursor) this.pending.delete(seq);
+    }
+    apply(messages, initial);
   }
 
-  private validatePage(page: MessagePage, until: string | undefined): bigint {
+  private validatePage(page: MessagePage, cursor: bigint | null, until: string | undefined): bigint {
     const head = BigInt(page.snapshot_seq);
-    if ((this.cursor !== null && head < this.cursor)
+    if ((cursor !== null && head < cursor)
       || (until !== undefined && until !== page.snapshot_seq)) {
       throw new Error("Invalid history snapshot");
     }
-    let last = this.cursor ?? 0n;
+    let last = cursor ?? 0n;
     for (const message of page.messages) {
       const seq = BigInt(message.seq);
       if (seq <= last || seq > head) throw new Error("Unordered history page");
@@ -77,8 +104,8 @@ export class ChannelTimeline {
     if (page.next_after === null) {
       return head;
     }
-    if (this.cursor === null || page.messages.length === 0
-      || last <= this.cursor || last >= head || page.next_after !== last.toString()) {
+    if (cursor === null || page.messages.length === 0
+      || last <= cursor || last >= head || page.next_after !== last.toString()) {
       throw new Error("Invalid history cursor");
     }
     return last;

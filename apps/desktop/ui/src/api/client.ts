@@ -279,8 +279,8 @@ export async function sendMessage(
   const response = await request(profile, messageRoute(channelId), { token, method: "POST", body, signal });
   const message: unknown = await response.json();
   if (!isMessage(message, channelId) || message.client_message_id !== body.client_message_id
-    || message.body !== body.body
-    || (body.reply_to_id !== undefined && message.reply_to?.id !== body.reply_to_id)) {
+    || (message.body !== body.body && !(response.status === 200 && message.edited_at))
+    || message.reply_to?.id !== body.reply_to_id) {
     throw new Error("Сервер вернул некорректное подтверждение отправки.");
   }
   return message;

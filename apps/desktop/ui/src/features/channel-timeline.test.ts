@@ -81,18 +81,41 @@ describe("channel recovery", () => {
     expect(applied).toEqual(["1", "2", "3", "4"]);
   });
 
-  it("does not advance the cursor for an aborted activation or a discontinuous REST page", async () => {
+  it("does not advance the cursor for an aborted activation or an invalid REST page", async () => {
     const { timeline, signal, applied, apply } = fixture();
     await timeline.reconcile(async () => page(1, [1]), apply, signal);
     const aborted = AbortSignal.abort();
     await expect(timeline.reconcile(async () => page(2, [2]), apply, aborted)).rejects.toThrow();
-    await expect(timeline.reconcile(async () => page(3, [3]), apply, signal)).rejects.toThrow(
-      "Discontinuous history page",
+    await expect(timeline.reconcile(async () => page(3, [3, 2]), apply, signal)).rejects.toThrow(
+      "Unordered history page",
     );
     expect(applied).toEqual(["1"]);
     const read = vi.fn().mockResolvedValue(page(3, [2, 3]));
     await timeline.reconcile(read, apply, signal);
     expect(read).toHaveBeenCalledWith({ after: "1", until: undefined });
     expect(applied).toEqual(["1", "2", "3"]);
+  });
+
+  it("crosses gaps left by deletes and rereads the loaded window after reconnecting", async () => {
+    const { timeline, signal, applied, apply } = fixture();
+    await timeline.reconcile(async () => page(3, [1]), apply, signal);
+    timeline.offer(message(5));
+    expect(timeline.drain()).toEqual([]);
+    const read = vi.fn().mockResolvedValue(page(5, [1, 5]));
+    await timeline.reconcile(read, apply, signal, "0");
+    expect(read).toHaveBeenCalledWith({ after: "0", until: undefined });
+    expect(applied).toEqual(["1", "1", "5"]);
+    expect(timeline.hasGap).toBe(false);
+  });
+
+  it("keeps live deletes over REST results and removes deleted buffered messages", async () => {
+    const { timeline } = fixture();
+    timeline.offer(message(2));
+    await timeline.trackChanges(async (changes) => {
+      await Promise.resolve();
+      timeline.change({ deletedId: "2" });
+      expect(changes).toEqual([{ deletedId: "2" }]);
+    });
+    expect(timeline.hasGap).toBe(false);
   });
 });

@@ -8,7 +8,7 @@ use protocol::{
     ApiError, ErrorCode,
     auth::{RedeemRequest, Role},
     channels::{Bootstrap, Channel, ChannelKind, CreateChannelRequest, MAX_CHANNEL_NAME_LENGTH},
-    messages::{MAX_MESSAGE_BODY_BYTES, Message, MessagePage, SendMessageRequest},
+    messages::{MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessageReply, SendMessageRequest},
 };
 use serde::de::DeserializeOwned;
 use server::{Database, auth, config::Config, http};
@@ -177,6 +177,82 @@ fn sequence(page: &MessagePage) -> Vec<i64> {
         .iter()
         .map(|message| message.seq.parse().unwrap())
         .collect()
+}
+
+#[tokio::test]
+async fn editing_and_deleting_preserve_send_retries_and_independent_replies() {
+    let test = TestServer::new().await;
+    let nonce = Uuid::new_v4();
+    let original: Message =
+        read_json(send(&test.app, test.text, &test.token, nonce, "original").await).await;
+    let reply: Message = read_json(
+        test.app
+            .clone()
+            .oneshot(request(
+                "POST",
+                path(test.text, ""),
+                Some(&test.token),
+                Some(SendMessageRequest {
+                    client_message_id: Uuid::new_v4(),
+                    body: "reply".into(),
+                    reply_to_id: Some(original.id),
+                }),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let item = path(test.text, &format!("/{}", original.id));
+    let edited = test
+        .app
+        .clone()
+        .oneshot(
+            Request::patch(&item)
+                .header("Authorization", format!("Bearer {}", test.token))
+                .header("Origin", "https://tauri.localhost")
+                .header("Content-Type", "application/json")
+                .body(Body::from(r#"{"body":"edited"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(edited.status(), StatusCode::OK);
+    let retry = send(&test.app, test.text, &test.token, nonce, "original").await;
+    assert_eq!(retry.status(), StatusCode::OK);
+    assert_eq!(read_json::<Message>(retry).await.body, "edited");
+    assert_error(
+        send(&test.app, test.text, &test.token, nonce, "edited").await,
+        StatusCode::CONFLICT,
+        ErrorCode::MessageConflict,
+    )
+    .await;
+    let page_before_delete = page(&test.app, test.text, &test.token, "").await;
+    assert!(matches!(
+        &page_before_delete.messages[1].reply_to,
+        Some(MessageReply::Available { body, .. }) if body == "edited"
+    ));
+
+    let deleted = test
+        .app
+        .clone()
+        .oneshot(request("DELETE", item, Some(&test.token), None))
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    assert_error(
+        send(&test.app, test.text, &test.token, nonce, "original").await,
+        StatusCode::CONFLICT,
+        ErrorCode::MessageConflict,
+    )
+    .await;
+    let history = page(&test.app, test.text, &test.token, "?after=0").await;
+    assert_eq!(history.snapshot_seq, "2");
+    assert_eq!(history.messages.len(), 1);
+    assert_eq!(history.messages[0].id, reply.id);
+    assert_eq!(
+        history.messages[0].reply_to,
+        Some(MessageReply::Deleted { id: original.id })
+    );
 }
 
 #[tokio::test]

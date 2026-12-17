@@ -218,6 +218,50 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
         assert member_msg["seq"] == "1"
         assert receive(crud_stream, "message.created",
                        lambda frame: frame["message"]["id"] == member_msg["id"])["message"] == member_msg
+        message_route = f"/api/v1/channels/{admin_text['id']}/messages"
+        original_item = message_route + "/" + member_msg["id"]
+        pins_route = f"/api/v1/channels/{admin_text['id']}/pins"
+        admin_msg, _ = request("POST", message_route, 201, headers=bearer, body={
+            "client_message_id": str(uuid.uuid4()), "body": "ответ участнику", "reply_to_id": member_msg["id"],
+        })
+        admin_item = message_route + "/" + admin_msg["id"]
+        assert admin_msg["reply_to"]["status"] == "available"
+        for headers, method, url, body in (
+            (reader_bearer, "DELETE", admin_item, None),
+            (reader_bearer, "PATCH", admin_item, {"body": "чужая правка"}),
+            (bearer, "PATCH", original_item, {"body": "чужая правка"}),
+        ):
+            denied, _ = request(method, url, 403, headers=headers, body=body)
+            assert denied["code"] == "MESSAGE_FORBIDDEN"
+        edited, _ = request("PATCH", original_item, 200, headers=reader_bearer, body={"body": "исправлено"})
+        assert edited["body"] == "исправлено" and edited["edited_at"]
+        assert receive(crud_stream, "message.updated",
+                       lambda frame: frame["message"]["id"] == edited["id"])["message"] == edited
+        pinned, _ = request("POST", admin_item + "/pin", 200, headers=reader_bearer)
+        assert pinned["pinned_by"]["id"] == reader_id
+        assert pinned["reply_to"]["body"] == edited["body"]
+        assert receive(crud_stream, "message.updated",
+                       lambda frame: frame["message"]["id"] == admin_msg["id"])["message"] == pinned
+        pins, _ = request("GET", pins_route, 200, headers=bearer)
+        assert pins == [pinned]
+        unpinned, _ = request("DELETE", admin_item + "/pin", 200, headers=bearer)
+        assert "pinned_at" not in unpinned
+        assert receive(crud_stream, "message.updated",
+                       lambda frame: frame["message"]["id"] == admin_msg["id"])["message"] == unpinned
+        request("POST", original_item + "/pin", 200, headers=reader_bearer)
+        request("DELETE", original_item, 204, headers=bearer)
+        assert receive(crud_stream, "message.deleted",
+                       lambda frame: frame["message_id"] == edited["id"])["channel_id"] == admin_text["id"]
+        pins, _ = request("GET", pins_route, 200, headers=bearer)
+        assert pins == []
+        history_after_delete, _ = request("GET", message_route + "?after=0", 200, headers=reader_bearer)
+        saved_reply, = history_after_delete["messages"]
+        assert saved_reply["body"] == admin_msg["body"]
+        assert saved_reply["reply_to"] == {"status": "deleted", "id": edited["id"]}
+        reader_msg, _ = request("POST", message_route, 201, headers=reader_bearer, body={
+            "client_message_id": str(uuid.uuid4()), "body": "своё сообщение",
+        })
+        request("DELETE", message_route + "/" + reader_msg["id"], 204, headers=reader_bearer)
     new_voice_grant, _ = request("POST", f"/api/v1/channels/{admin_voice['id']}/voice-token",
                                  200, headers=reader_bearer)
     new_voice_query = "?" + urllib.parse.urlencode({"access_token": new_voice_grant["token"], "protocol": 15})
@@ -345,6 +389,7 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
     request("GET", "/api/v1/bootstrap", 401, headers=session)
     print("HTTPS smoke passed: access, profiles, roles, member roster, channels, message send/replay/conflict, pagination.")
     print("WSS smoke passed: exact Origin, delivery between users, and CLI session revocation.")
+    print("Message actions smoke passed: edit, reply, shared pins, own and admin deletion, and WSS updates.")
     print("Application presence smoke passed: connected and disconnected outside voice.")
     print("Profile status smoke passed: live update and clear delivered to another account.")
     if logs:
