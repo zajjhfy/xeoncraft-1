@@ -13,7 +13,8 @@ import type { ChatNotifications } from "./chat-notifications";
 import { DeleteMessageDialog } from "./delete-message-dialog";
 import { MentionText } from "./mention-text";
 import { MentionTextarea } from "./mention-textarea";
-import { mentionsUser } from "./mentions";
+import { draftBody, draftFromBody, mentionsUser } from "./mentions";
+import type { MentionDraft } from "./mentions";
 import { PinnedMessagesPopover } from "./pinned-messages-popover";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
@@ -67,12 +68,12 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   const [checking, setChecking] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [historyError, setHistoryError] = useState("");
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState<MentionDraft>({ text: "", mentions: [] });
   const [sendError, setSendError] = useTemporaryError();
   const [sending, setSending] = useState(false);
   const [previousAttempt, setPreviousAttempt] = useState<SendMessageRequest | null>(null);
   const [replyId, setReplyId] = useState<string>();
-  const [editing, setEditing] = useState<{ id: string; body: string }>();
+  const [editing, setEditing] = useState<{ id: string; body: MentionDraft }>();
   const [deleting, setDeleting] = useState<Message>();
   const [deleteError, setDeleteError] = useTemporaryError();
   const [actionError, setActionError] = useTemporaryError();
@@ -93,7 +94,8 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   const pinsToggle = useRef<HTMLButtonElement>(null);
   const oldestCursor = useRef<string | null>(null);
   const scrollTarget = useRef<ScrollTarget | null>(null);
-  const bytes = messageBytes(draft);
+  const body = draftBody(draft);
+  const bytes = messageBytes(body);
   const tooLarge = bytes > MAX_MESSAGE_BODY_BYTES;
   const replyTarget = history?.messages.find((message) => message.id === replyId);
   const editingId = history?.messages.find((message) => message.id === editing?.id)?.id;
@@ -399,8 +401,8 @@ export function TextChannel({ channel, profile, token, members, active, disabled
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled || sendInFlight.current || (replyId && !replyTarget) || !canSendMessage(draft, bytes)) return;
-    const request = messageAttempt(draft, previousAttempt, replyId);
+    if (disabled || sendInFlight.current || (replyId && !replyTarget) || !canSendMessage(body, bytes)) return;
+    const request = messageAttempt(body, previousAttempt, replyId);
     setPreviousAttempt(request);
     sendInFlight.current = true;
     setSending(true);
@@ -415,7 +417,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
         if (current) acceptMessage.current?.(current);
       });
       setPreviousAttempt(null);
-      setDraft("");
+      setDraft({ text: "", mentions: [] });
       setReplyId(undefined);
     } catch (error) {
       if (signal?.aborted) return;
@@ -433,8 +435,8 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   }
 
   const today = date.format(new Date());
-  const canSend = (!replyId || !!replyTarget) && canSendMessage(draft, bytes);
-  const canRetry = previousAttempt?.body === draft && previousAttempt.reply_to_id === replyId;
+  const canSend = (!replyId || !!replyTarget) && canSendMessage(body, bytes);
+  const canRetry = previousAttempt?.body === body && previousAttempt.reply_to_id === replyId;
   const sendLabel = sending ? "Отправляем…" : canRetry ? "Повторить отправку" : "Отправить";
   return (
     <section className="chat-panel" hidden={!active} aria-labelledby={`chat-${channel.id}`}>
@@ -489,6 +491,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
               const pinned = !!message.pinned_at;
               const busy = busyIds.has(message.id);
               const edit = editing?.id === message.id ? editing : undefined;
+              const editBody = edit ? draftBody(edit.body) : "";
               const pinLabel = pinned ? "Открепить" : "Закрепить";
               const created = new Date(message.created_at);
               const day = date.format(created);
@@ -549,9 +552,9 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                       {edit ? (
                         <form className="chat-edit" onSubmit={(event) => {
                           event.preventDefault();
-                          if (disabled || busy || !canSendMessage(edit.body, messageBytes(edit.body))) return;
+                          if (disabled || busy || !canSendMessage(editBody, messageBytes(editBody))) return;
                           void mutateMessage(message, (signal) => updateMessage(profile, token, channel.id, message.id,
-                            { body: edit.body }, signal), "Не удалось сохранить сообщение.").then((saved) => {
+                            { body: editBody }, signal), "Не удалось сохранить сообщение.").then((saved) => {
                             if (saved) setEditing((current) => current?.id === message.id ? undefined : current);
                           });
                         }}>
@@ -577,7 +580,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                               setEditing(undefined);
                               focusMessage(message.id);
                             }}>Отмена</Button>
-                            <Button type="submit" disabled={disabled || busy || !canSendMessage(edit.body, messageBytes(edit.body))}>
+                            <Button type="submit" disabled={disabled || busy || !canSendMessage(editBody, messageBytes(editBody))}>
                               {busy ? "Сохраняем…" : "Сохранить"}
                             </Button>
                           </div>
@@ -606,7 +609,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                         <Button type="button" variant="ghost" aria-label="Редактировать" title="Редактировать"
                           disabled={disabled || busy || editingId !== undefined} onClick={() => {
                             setActionError("");
-                            setEditing({ id: message.id, body: message.body });
+                            setEditing({ id: message.id, body: draftFromBody(message.body, mentionsByNickname) });
                           }}>
                           <Pencil size={15} aria-hidden="true" />
                         </Button>

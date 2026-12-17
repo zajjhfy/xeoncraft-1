@@ -1,13 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef, KeyboardEvent, RefObject } from "react";
 import type { MemberSummary } from "../generated/protocol";
-import { activeMention, insertMention, mentionCandidates } from "./mentions";
+import { activeMention, insertMention, mentionCandidates, updateDraft } from "./mentions";
+import type { MentionDraft } from "./mentions";
 import { ServerAvatar } from "./server-avatar";
 
 type Props = Omit<ComponentPropsWithoutRef<"textarea">, "value" | "onChange" | "onSelect" | "onBlur"> & {
-  value: string;
+  value: MentionDraft;
   members: readonly MemberSummary[];
-  onValueChange: (value: string) => void;
+  onValueChange: (value: MentionDraft) => void;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
   focusOnMount?: boolean;
 };
@@ -22,8 +23,10 @@ export function MentionTextarea({ value, members, onValueChange, inputRef, focus
   const [selected, setSelected] = useState(0);
   const [dismissed, setDismissed] = useState(false);
 
-  const range = props.disabled || props.readOnly || dismissed || cursor === undefined
-    ? undefined : activeMention(value, cursor);
+  const query = props.disabled || props.readOnly || dismissed || cursor === undefined
+    ? undefined : activeMention(value.text, cursor);
+  const range = query && !value.mentions.some((mention) => mention.start <= query.start && query.start < mention.end)
+    ? query : undefined;
   const options = range ? mentionCandidates(members, range.query) : [];
   const current = options[selected] ? selected : 0;
   const activeId = options[current]?.id;
@@ -50,13 +53,13 @@ export function MentionTextarea({ value, members, onValueChange, inputRef, focus
 
   function choose(member: MemberSummary) {
     if (!range || !member.nickname) return;
-    const next = insertMention(value, range, member.nickname);
+    const next = insertMention(value, range, { ...member, nickname: member.nickname });
     input.current?.focus();
-    if (next.value === value) input.current?.setSelectionRange(next.cursor, next.cursor);
+    if (next.draft.text === value.text) input.current?.setSelectionRange(next.cursor, next.cursor);
     else nextCursor.current = next.cursor;
     setCursor(next.cursor);
     setDismissed(true);
-    onValueChange(next.value);
+    onValueChange(next.draft);
   }
 
   function handleKey(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -107,7 +110,7 @@ export function MentionTextarea({ value, members, onValueChange, inputRef, focus
       <textarea
         {...props}
         ref={input}
-        value={value}
+        value={value.text}
         aria-autocomplete="list"
         aria-controls={options.length > 0 ? listId : undefined}
         aria-activedescendant={options.length > 0 ? `${listId}-${current}` : undefined}
@@ -115,7 +118,7 @@ export function MentionTextarea({ value, members, onValueChange, inputRef, focus
           setSelected(0);
           setDismissed(false);
           setCursor(event.currentTarget.selectionStart);
-          onValueChange(event.currentTarget.value);
+          onValueChange(updateDraft(value, event.currentTarget.value, event.currentTarget.selectionStart));
         }}
         onSelect={(event) => {
           const { selectionStart, selectionEnd } = event.currentTarget;

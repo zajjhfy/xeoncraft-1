@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeMention, insertMention, mentionCandidates, messageParts } from "./mentions";
+import { activeMention, draftBody, draftFromBody, insertMention, mentionCandidates, messageParts, updateDraft } from "./mentions";
 
 const lena = { id: "1", nickname: "lena_01", display_name: "Лена Смирнова" };
 const misha = { id: "2", nickname: "mihail", display_name: "Миша" };
@@ -21,13 +21,23 @@ describe("mentions", () => {
     expect(activeMention("@old\nбез упоминания", 17)).toBeUndefined();
   });
 
-  it("inserts the permanent nickname without dropping the surrounding text", () => {
+  it("shows the pseudonym in the draft and sends the permanent nickname", () => {
     const body = "Привет @Лена, доброе утро";
     const range = activeMention(body, 10)!;
-    expect(insertMention(body, range, lena.nickname)).toEqual({
-      value: "Привет @lena_01, доброе утро", cursor: 15,
-    });
-    expect(insertMention("@", { start: 0, end: 1 }, misha.nickname)).toEqual({ value: "@mihail ", cursor: 8 });
+    const { draft, cursor } = insertMention({ text: body, mentions: [] }, range, lena);
+    expect(draft.text).toBe("Привет @Лена Смирнова, доброе утро");
+    expect(cursor).toBe("Привет @Лена Смирнова".length);
+    expect(draftBody(draft)).toBe("Привет @lena_01, доброе утро");
+  });
+
+  it("keeps identical pseudonyms bound to their own nicknames during edits", () => {
+    const directory = new Map([[lena.nickname, lena], [misha.nickname, { ...misha, display_name: lena.display_name }]]);
+    const draft = draftFromBody("@lena_01 @mihail", directory);
+    expect(draft.text).toBe("@Лена Смирнова @Лена Смирнова");
+    expect(draftBody(updateDraft(draft, "@Лена Смирнова", 0))).toBe("@mihail");
+    expect(draftBody(updateDraft(draft, "@Лена Смирнова", "@Лена Смирнова".length))).toBe("@lena_01");
+    expect(draftBody(updateDraft(draft, "Да, " + draft.text, 4))).toBe("Да, @lena_01 @mihail");
+    expect(draftBody(updateDraft(draft, "@Лена @Лена Смирнова", 5))).toBe("@Лена @mihail");
   });
 
   it("renders a saved mention with the current pseudonym and leaves unknown nicks and email intact", () => {
