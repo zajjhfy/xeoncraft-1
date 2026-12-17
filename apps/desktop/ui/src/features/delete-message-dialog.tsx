@@ -1,43 +1,29 @@
 import { Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { deleteMessage, HttpError } from "../api/client";
+import { useEffect, useRef } from "react";
 import { Button } from "../components/ui/button";
-import type { MemberSummary, Message, ServerProfile } from "../generated/protocol";
+import type { MemberSummary, Message } from "../generated/protocol";
 import { ServerAvatar } from "./server-avatar";
-import { useSession } from "./session";
-import { useTemporaryError } from "./use-temporary-error";
 
 const time = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
-
-function deleteError(error: unknown): string {
-  if (error instanceof HttpError) {
-    if (error.code === "MESSAGE_FORBIDDEN") return "У вас нет прав для удаления этого сообщения.";
-    if (error.code === "CHANNEL_NOT_FOUND") return "Канал больше недоступен.";
-  }
-  return "Не удалось удалить сообщение. Проверьте соединение и повторите.";
-}
 
 export function DeleteMessageDialog({
   message,
   author,
   isOwn,
-  profile,
-  token,
-  onDeleted,
+  busy,
+  error,
+  onConfirm,
   close,
 }: {
   message: Message;
   author: MemberSummary | Message["author"];
   isOwn: boolean;
-  profile: ServerProfile;
-  token: string;
-  onDeleted: (messageId: string) => void;
+  busy: boolean;
+  error: string;
+  onConfirm: () => Promise<boolean>;
   close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const expireSession = useSession((state) => state.expireSession);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useTemporaryError();
 
   useEffect(() => {
     const element = dialog.current;
@@ -45,27 +31,7 @@ export function DeleteMessageDialog({
   }, []);
 
   async function confirm() {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await deleteMessage(profile, token, message.channel_id, message.id);
-      onDeleted(message.id);
-      dialog.current?.close();
-    } catch (failure) {
-      if (failure instanceof HttpError && failure.status === 401) {
-        void expireSession(token);
-        return;
-      }
-      if (failure instanceof HttpError && failure.code === "MESSAGE_NOT_FOUND") {
-        onDeleted(message.id);
-        dialog.current?.close();
-        return;
-      }
-      setError(deleteError(failure));
-    } finally {
-      setBusy(false);
-    }
+    if (!busy && await onConfirm()) dialog.current?.close();
   }
 
   return (

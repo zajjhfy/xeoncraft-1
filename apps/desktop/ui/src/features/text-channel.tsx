@@ -1,7 +1,7 @@
 import { Check, Copy, CornerDownRight, Hash, LoaderCircle, Paperclip, Pencil, Pin, PinOff, Reply, Send, Smile, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { HttpError, listPins, pinMessage, readMessages, sendMessage, unpinMessage, updateMessage } from "../api/client";
+import { deleteMessage, HttpError, listPins, pinMessage, readMessages, sendMessage, unpinMessage, updateMessage } from "../api/client";
 import type { ChatConnection } from "../api/realtime";
 import { Button } from "../components/ui/button";
 import { MAX_MESSAGE_BODY_BYTES } from "../generated/protocol";
@@ -68,6 +68,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   const [replyId, setReplyId] = useState<string>();
   const [editing, setEditing] = useState<{ id: string; body: string }>();
   const [deleting, setDeleting] = useState<Message>();
+  const [deleteError, setDeleteError] = useTemporaryError();
   const [actionError, setActionError] = useTemporaryError();
   const [copied, setCopied] = useState(false);
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(new Set());
@@ -327,9 +328,10 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   }
 
   async function mutateMessage(
-    message: Message, mutate: (signal?: AbortSignal) => Promise<Message>, fallback: string,
+    message: Message, mutate: (signal?: AbortSignal) => Promise<Message | void>, fallback: string,
     reportError = setActionError,
   ) {
+    if (disabled || busyIds.has(message.id)) return false;
     const signal = lifetime.current?.signal;
     reportError("");
     setBusyIds((ids) => new Set(ids).add(message.id));
@@ -337,6 +339,10 @@ export function TextChannel({ channel, profile, token, members, active, disabled
       await timeline.trackChanges(async (changes) => {
         const saved = await mutate(signal);
         signal?.throwIfAborted();
+        if (!saved) {
+          applyChange({ deletedId: message.id });
+          return;
+        }
         if (!changes.some((change) => ("deletedId" in change ? change.deletedId : change.message.id) === saved.id)) {
           const [current] = changes.reduce(applyMessageChange, [saved]);
           applyChange({ message: current });
@@ -357,6 +363,16 @@ export function TextChannel({ channel, profile, token, members, active, disabled
         setBusyIds((ids) => new Set([...ids].filter((id) => id !== message.id)));
       }
     }
+  }
+
+  function removeMessage(message: Message, reportError = setActionError) {
+    return mutateMessage(message, async (signal) => {
+      try {
+        await deleteMessage(profile, token, channel.id, message.id, signal);
+      } catch (error) {
+        if (!(error instanceof HttpError && error.code === "MESSAGE_NOT_FOUND")) throw error;
+      }
+    }, "Не удалось удалить сообщение. Проверьте соединение и повторите.", reportError);
   }
 
   function togglePin(message: Message, reportError = setActionError) {
@@ -562,8 +578,16 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                         </Button>
                       )}
                       {canDeleteMessage(message, self?.id, self?.role) && (
-                        <Button type="button" variant="ghost" className="is-danger" aria-label="Удалить" title="Удалить"
-                          disabled={disabled || busy} onClick={() => setDeleting(message)}>
+                        <Button type="button" variant="ghost" className="is-danger" aria-label="Удалить"
+                          title="Удалить (Shift+клик без подтверждения)" disabled={disabled || busy}
+                          onClick={(event) => {
+                            if (event.shiftKey) {
+                              void removeMessage(message);
+                            } else {
+                              setDeleteError("");
+                              setDeleting(message);
+                            }
+                          }}>
                           <Trash2 size={15} aria-hidden="true" />
                         </Button>
                       )}
@@ -635,8 +659,8 @@ export function TextChannel({ channel, profile, token, members, active, disabled
       {deleting && (
         <DeleteMessageDialog
           message={deleting} author={resolveAuthor(deleting.author)} isOwn={canEditMessage(deleting, self?.id)}
-          profile={profile} token={token}
-          onDeleted={(deletedId) => applyChange({ deletedId })} close={() => setDeleting(undefined)}
+          busy={busyIds.has(deleting.id)} error={deleteError}
+          onConfirm={() => removeMessage(deleting, setDeleteError)} close={() => setDeleting(undefined)}
         />
       )}
     </section>
