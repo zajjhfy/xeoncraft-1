@@ -135,35 +135,40 @@ export function VoiceCallStatus({ voice, channels, disabled, shortcut }: {
   shortcut: string | null;
 }) {
   const { call, callView } = voice;
-  if (callView.phase === "idle") return null;
-  const { phase, ice, audio, playbackBlocked } = callView;
+  const { phase, ice, audio, playbackBlocked, noiseSuppression, noiseSuppressionStorageError } = callView;
   const name = channels.find(({ id }) => id === callView.channelId)?.name;
   return (
-    <section className="voice-call" aria-label="Голосовое подключение">
-      <div className="voice-call-heading">
-        <span className="presence-dot" data-active={phase === "connected"} aria-hidden="true" />
-        <strong className="truncate" title={name}>{name}</strong>
-        <Button
-          variant="ghost" className="voice-leave" aria-label="Выйти из голосового"
-          disabled={disabled || phase === "leaving"} onClick={call.leave}
-        >Выйти</Button>
-      </div>
-      <p className="voice-status" role="status">{{
-        joining: "Подключаем голос…", connected: "В голосовом канале",
-        reconnecting: "Переподключаем голос…", leaving: "Выходим…",
-      }[phase]}</p>
+    <section className="voice-call" aria-label="Голос">
+      {phase !== "idle" && (
+        <>
+          <div className="voice-call-heading">
+            <span className="presence-dot" data-active={phase === "connected"} aria-hidden="true" />
+            <strong className="truncate" title={name}>{name}</strong>
+            <Button
+              variant="ghost" className="voice-leave" aria-label="Выйти из голосового"
+              disabled={disabled || phase === "leaving"} onClick={call.leave}
+            >Выйти</Button>
+          </div>
+          <p className="voice-status" role="status">{{
+            joining: "Подключаем голос…", connected: "В голосовом канале",
+            reconnecting: "Переподключаем голос…", leaving: "Выходим…",
+          }[phase]}</p>
+        </>
+      )}
       {phase === "connected" && ice && (
         <p className="voice-status" title="Выбранная пара ICE">ICE · {ice}</p>
       )}
       {phase === "connected" && playbackBlocked && (
         <Button variant="ghost" className="voice-play" onClick={call.play}>Разрешить звук</Button>
       )}
-      {audio && (
-        <details className="voice-devices">
-          <summary>Аудиоустройства</summary>
-          <AudioControls audio={audio} call={call} shortcut={shortcut} />
-        </details>
-      )}
+      <details className="voice-devices">
+        <summary>Настройки голоса</summary>
+        <AudioControls
+          audio={audio} call={call} shortcut={shortcut} noiseSuppression={noiseSuppression}
+          storageError={noiseSuppressionStorageError}
+          disabled={disabled || (phase !== "idle" && phase !== "connected")}
+        />
+      </details>
     </section>
   );
 }

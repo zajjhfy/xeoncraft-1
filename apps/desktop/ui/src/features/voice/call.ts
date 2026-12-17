@@ -4,6 +4,8 @@ import { HttpError, voiceToken } from "../../api/client";
 import type { ServerProfile } from "../../generated/protocol";
 import { VoiceAudio } from "./audio";
 import type { AudioView } from "./audio";
+import { readNoiseSuppression, saveNoiseSuppression } from "./noise-suppression";
+import type { NoiseSuppressionMode } from "./noise-suppression";
 
 type Phase = "idle" | "joining" | "connected" | "reconnecting" | "leaving";
 type CallView = {
@@ -52,7 +54,9 @@ function callError(error: unknown): string {
 
 export class VoiceCall {
   private readonly listeners = new Set<() => void>();
-  private view = IDLE;
+  private noiseSuppression = readNoiseSuppression();
+  private noiseSuppressionStorageError = false;
+  private view = { ...IDLE, noiseSuppression: this.noiseSuppression, noiseSuppressionStorageError: false };
   private current?: Call;
 
   constructor(
@@ -80,7 +84,10 @@ export class VoiceCall {
     }
     const scope = new AbortController();
     const { signal } = scope;
-    const audio = new VoiceAudio(room, signal, (view) => this.update({ ...this.view, audio: view }));
+    const noiseSuppression = this.noiseSuppression;
+    const audio = new VoiceAudio(
+      room, signal, (view) => this.update({ ...this.view, audio: view }), noiseSuppression,
+    );
     const call: Call = { channelId, room, scope, audio };
     this.current = call;
     this.update({ phase: "joining", channelId });
@@ -114,7 +121,7 @@ export class VoiceCall {
     void room.startAudio().catch(() => undefined);
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error("Microphone API unavailable");
-      const microphone = await createLocalAudioTrack();
+      const microphone = await createLocalAudioTrack({ noiseSuppression: noiseSuppression === "standard" });
       if (signal.aborted) {
         microphone.stop();
         return;
@@ -126,10 +133,14 @@ export class VoiceCall {
       signaling.protocol = "wss:";
       await room.connect(signaling.toString(), grant.token);
       signal.throwIfAborted();
+      const mutedForSetup = noiseSuppression === "rnnoise";
+      if (mutedForSetup) await microphone.mute();
+      signal.throwIfAborted();
       await room.localParticipant.publishTrack(microphone, { source: Track.Source.Microphone });
       signal.throwIfAborted();
-      this.update({ phase: "connected", channelId, playbackBlocked: !room.canPlaybackAudio });
-      audio.start(microphone);
+      await audio.start(microphone, mutedForSetup);
+      signal.throwIfAborted();
+      this.update({ ...this.view, phase: "connected", channelId, playbackBlocked: !room.canPlaybackAudio });
       call.stats = setInterval(() => { void this.refreshIce(call); }, 3000);
       void this.refreshIce(call);
     } catch (error) {
@@ -154,6 +165,14 @@ export class VoiceCall {
   toggleMute = () => this.current?.audio.toggleMute();
   toggleDeafen = () => this.current?.audio.toggleDeafen();
   selectAudio = (kind: "audioinput" | "audiooutput", id: string) => this.current?.audio.select(kind, id);
+
+  selectNoiseSuppression = (mode: NoiseSuppressionMode) => {
+    if (this.view.phase !== "idle" && this.view.phase !== "connected") return;
+    this.noiseSuppression = mode;
+    this.noiseSuppressionStorageError = !saveNoiseSuppression(mode);
+    this.update(this.view);
+    return this.current?.audio.selectNoiseSuppression(mode);
+  };
 
   private async end(call: Call, error?: string) {
     if (this.current !== call || call.scope.signal.aborted) return;
@@ -180,7 +199,11 @@ export class VoiceCall {
   }
 
   private update(view: CallView) {
-    this.view = view;
+    this.view = {
+      ...view,
+      noiseSuppression: this.noiseSuppression,
+      noiseSuppressionStorageError: this.noiseSuppressionStorageError,
+    };
     for (const listener of this.listeners) listener();
   }
 }

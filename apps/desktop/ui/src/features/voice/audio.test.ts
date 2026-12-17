@@ -3,11 +3,12 @@ import type { LocalAudioTrack, RemoteTrack, Room as LiveRoom } from "livekit-cli
 import { VoiceAudio } from "./audio";
 import type { AudioView } from "./audio";
 
-const fake = vi.hoisted(() => ({ devices: vi.fn(), selectable: vi.fn() }));
+const fake = vi.hoisted(() => ({ devices: vi.fn(), selectable: vi.fn(), createRnnoise: vi.fn() }));
 vi.mock("livekit-client", () => ({
   Room: class { static getLocalDevices = fake.devices; },
   supportsAudioOutputSelection: fake.selectable,
 }));
+vi.mock("./rnnoise", () => ({ RnnoiseProcessor: { create: fake.createRnnoise } }));
 
 class Element {
   muted = false;
@@ -18,9 +19,17 @@ class Element {
 function createTrack() {
   const track = {
     isMuted: false,
+    constraints: { noiseSuppression: true, echoCancellation: true, deviceId: "mic" },
+    processor: undefined as object | undefined,
     stop: vi.fn(),
     mute: vi.fn(async () => { track.isMuted = true; }),
     unmute: vi.fn(async () => { track.isMuted = false; }),
+    applyConstraints: vi.fn(async (constraints: typeof track.constraints) => { track.constraints = constraints; }),
+    getSourceTrackSettings: vi.fn((): MediaTrackSettings => track.constraints),
+    restartTrack: vi.fn(async (constraints: typeof track.constraints) => { track.constraints = constraints; }),
+    getProcessor: () => track.processor,
+    setProcessor: vi.fn(async (processor: object) => { track.processor = processor; }),
+    stopProcessor: vi.fn(async () => { track.processor = undefined; }),
   };
   return track;
 }
@@ -45,6 +54,7 @@ beforeEach(() => {
     { deviceId: "sink", kind: "audiooutput", label: "Headset" },
   ]);
   fake.selectable.mockReturnValue(true);
+  fake.createRnnoise.mockResolvedValue({ name: "rnnoise" });
   vi.stubGlobal("document", { body: { append: vi.fn() }, createElement: () => new Element() });
   class SelectableMediaElement {
     setSinkId() {}
@@ -55,6 +65,54 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("voice audio controls", () => {
+  it("switches all modes on the published track and restores RNNoise after reconnect", async () => {
+    const { audio, microphone } = fixture();
+    const processedTrack = { enabled: false };
+    fake.createRnnoise.mockResolvedValue({ name: "rnnoise", processedTrack });
+    await audio.toggleMute();
+    await audio.selectNoiseSuppression("rnnoise");
+    expect(microphone.setProcessor).toHaveBeenCalledExactlyOnceWith({ name: "rnnoise", processedTrack });
+    expect(microphone.constraints).toEqual({ noiseSuppression: false, echoCancellation: true, deviceId: "mic" });
+    await audio.reconnect();
+    expect(microphone.setProcessor).toHaveBeenCalledTimes(1);
+    microphone.processor = undefined;
+    await audio.reconnect();
+    expect(microphone.setProcessor).toHaveBeenCalledTimes(2);
+    expect(microphone.unmute).not.toHaveBeenCalled();
+    expect(processedTrack.enabled).toBe(false);
+    await audio.toggleMute();
+    expect(processedTrack.enabled).toBe(true);
+    await audio.selectNoiseSuppression("off");
+    expect(microphone.getProcessor()).toBeUndefined();
+    expect(microphone.constraints.noiseSuppression).toBe(false);
+    await audio.selectNoiseSuppression("standard");
+    expect(microphone.constraints.noiseSuppression).toBe(true);
+  });
+
+  it("uses WebRTC if RNNoise fails to load or fails during processing", async () => {
+    const { audio, microphone, view } = fixture();
+    fake.createRnnoise.mockRejectedValueOnce(new Error("Worklet unavailable"));
+    await audio.selectNoiseSuppression("rnnoise");
+    expect(microphone.constraints.noiseSuppression).toBe(true);
+    expect(view()?.noiseSuppressionError).toContain("WebRTC");
+    await audio.reconnect();
+    expect(view()?.noiseSuppressionError).toBeUndefined();
+    const onProcessorError = fake.createRnnoise.mock.lastCall?.[1];
+    onProcessorError();
+    await vi.waitFor(() => expect(view()?.noiseSuppressionError).toContain("WebRTC"));
+    expect(microphone.constraints.noiseSuppression).toBe(true);
+    expect(microphone.getProcessor()).toBeUndefined();
+  });
+
+  it("reacquires the current microphone when live constraints leave its capture processing unchanged", async () => {
+    const { audio, microphone } = fixture();
+    microphone.getSourceTrackSettings.mockReturnValueOnce({ noiseSuppression: true });
+    await audio.selectNoiseSuppression("off");
+    expect(microphone.restartTrack).toHaveBeenCalledExactlyOnceWith({
+      noiseSuppression: false, echoCancellation: true, deviceId: "mic",
+    });
+  });
+
   it("confirms actual mute, changes microphone while muted and reapplies mute on reconnect", async () => {
     const { audio, view, microphone, room } = fixture();
     await audio.refreshDevices();

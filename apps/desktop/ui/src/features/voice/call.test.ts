@@ -3,7 +3,11 @@ import { HttpError, voiceToken } from "../../api/client";
 import { VoiceCall, selectedIcePair } from "./call";
 
 const fake = vi.hoisted(() => ({
-  microphone: { stop: vi.fn(), getRTCStatsReport: vi.fn(), isMuted: false, mute: vi.fn(), unmute: vi.fn() },
+  microphone: {
+    stop: vi.fn(), getRTCStatsReport: vi.fn(), isMuted: false, mute: vi.fn(), unmute: vi.fn(),
+    constraints: { noiseSuppression: true }, getProcessor: vi.fn(), applyConstraints: vi.fn(),
+    getSourceTrackSettings: () => ({}),
+  },
   capture: vi.fn(),
   connect: vi.fn(),
   disconnect: vi.fn(),
@@ -54,6 +58,26 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("voice call", () => {
+  it("defaults to WebRTC and saves the selected mode across calls and client restarts", async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key),
+      setItem: (key: string, value: string) => storage.set(key, value),
+    });
+    const first = new VoiceCall(profile, "session", vi.fn());
+    await first.join("room");
+    expect(fake.capture).toHaveBeenLastCalledWith({ noiseSuppression: true });
+    await first.selectNoiseSuppression("off");
+    expect(fake.microphone.applyConstraints).toHaveBeenLastCalledWith({ noiseSuppression: false });
+    await first.leave();
+
+    const reopened = new VoiceCall(profile, "session", vi.fn());
+    expect(reopened.getView().noiseSuppression).toBe("off");
+    await reopened.join("another-room");
+    expect(fake.capture).toHaveBeenLastCalledWith({ noiseSuppression: false });
+    await reopened.leave();
+  });
+
   it("opens one room, lets LiveKit reconnect, and requests a fresh grant after terminal failure", async () => {
     const call = new VoiceCall(profile, "session", vi.fn());
     await call.join("room-a");

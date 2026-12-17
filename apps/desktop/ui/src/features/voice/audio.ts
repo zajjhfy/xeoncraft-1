@@ -1,9 +1,12 @@
 import { Room, supportsAudioOutputSelection } from "livekit-client";
 import type { LocalAudioTrack, RemoteTrack } from "livekit-client";
+import type { NoiseSuppressionMode } from "./noise-suppression";
 
 type DeviceKind = "audioinput" | "audiooutput";
 type Device = { id: string; label: string };
 const DEFAULT = "default";
+const NOISE_SUPPRESSION_ERROR = "Не удалось применить выбранное шумоподавление.";
+const RNNOISE_FALLBACK = "RNNoise недоступно. Используется стандартное шумоподавление (WebRTC).";
 
 export type AudioView = {
   muted: boolean;
@@ -15,6 +18,7 @@ export type AudioView = {
   outputs: Device[];
   outputSelectable: boolean;
   error?: string;
+  noiseSuppressionError?: string;
 };
 
 function choices(devices: MediaDeviceInfo[], kind: DeviceKind): Device[] {
@@ -44,11 +48,17 @@ export class VoiceAudio {
     private readonly room: Room,
     private readonly signal: AbortSignal,
     private readonly report: (view: AudioView) => void,
+    private noiseSuppression: NoiseSuppressionMode = "standard",
   ) {}
 
-  start(microphone: LocalAudioTrack) {
+  async start(microphone: LocalAudioTrack, mutedForSetup = false) {
     this.microphone = microphone;
-    this.desiredMuted = microphone.isMuted;
+    this.desiredMuted = !mutedForSetup && microphone.isMuted;
+    if (mutedForSetup) {
+      await this.enqueue(() => this.applyNoiseSuppression(), NOISE_SUPPRESSION_ERROR);
+      this.signal.throwIfAborted();
+      await this.applyMute();
+    }
     this.update({
       muted: microphone.isMuted,
       outputSelectable: supportsAudioOutputSelection()
@@ -101,12 +111,19 @@ export class VoiceAudio {
     if (!this.microphone || this.signal.aborted) return;
     return this.enqueue(async () => {
       await this.applyMute();
+      await this.applyNoiseSuppression();
       if (this.view.outputSelectable && this.view.output !== DEFAULT) {
         await this.setOutput(this.view.output);
       }
       for (const element of this.elements.values()) element.muted = this.view.deafened;
       void this.refreshDevices();
     }, "Не удалось восстановить настройки звука.");
+  }
+
+  selectNoiseSuppression(mode: NoiseSuppressionMode) {
+    if (!this.microphone || this.signal.aborted) return;
+    this.noiseSuppression = mode;
+    return this.enqueue(() => this.applyNoiseSuppression(), NOISE_SUPPRESSION_ERROR);
   }
 
   select(kind: DeviceKind, id: string) {
@@ -175,7 +192,63 @@ export class VoiceAudio {
     if (!microphone || this.signal.aborted) return;
     if (this.desiredMuted) await microphone.mute();
     else await microphone.unmute();
+    const processedTrack = microphone.getProcessor()?.processedTrack;
+    if (processedTrack) processedTrack.enabled = !microphone.isMuted;
     this.update({ muted: microphone.isMuted });
+  }
+
+  private async applyNoiseSuppression() {
+    const microphone = this.microphone;
+    if (!microphone || this.signal.aborted) return;
+    if (this.noiseSuppression !== "rnnoise") {
+      await this.setWebRtcSuppression(microphone, this.noiseSuppression === "standard");
+      this.update({ noiseSuppressionError: undefined });
+      return;
+    }
+    try {
+      if (!microphone.getProcessor()) {
+        const { RnnoiseProcessor } = await import("./rnnoise");
+        const processor = await RnnoiseProcessor.create(this.signal, () => {
+          void this.enqueue(async () => {
+            if (this.noiseSuppression === "rnnoise" && microphone.getProcessor() === processor) {
+              await this.setWebRtcSuppression(microphone, true);
+              this.update({ noiseSuppressionError: RNNOISE_FALLBACK });
+            }
+          }, NOISE_SUPPRESSION_ERROR);
+        });
+        this.signal.throwIfAborted();
+        await microphone.setProcessor(processor);
+      }
+      this.signal.throwIfAborted();
+      await this.setCaptureSuppression(microphone, false);
+      this.update({ noiseSuppressionError: undefined });
+    } catch {
+      this.signal.throwIfAborted();
+      await this.setWebRtcSuppression(microphone, true);
+      this.update({ noiseSuppressionError: RNNOISE_FALLBACK });
+    }
+  }
+
+  private async setWebRtcSuppression(microphone: LocalAudioTrack, enabled: boolean) {
+    await this.setCaptureSuppression(microphone, enabled);
+    this.signal.throwIfAborted();
+    if (microphone.getProcessor()) await microphone.stopProcessor();
+  }
+
+  private async setCaptureSuppression(microphone: LocalAudioTrack, enabled: boolean) {
+    const previous = microphone.constraints;
+    const next = { ...previous, noiseSuppression: enabled };
+    if (previous.noiseSuppression !== enabled) await microphone.applyConstraints(next);
+    this.signal.throwIfAborted();
+    const active = microphone.getSourceTrackSettings().noiseSuppression;
+    // Chromium can accept applyConstraints while keeping the original audio processing.
+    if (active === undefined || active === enabled) return;
+    try {
+      await microphone.restartTrack(next);
+    } catch (error) {
+      if (!this.signal.aborted) await microphone.restartTrack({ ...previous }).catch(() => undefined);
+      throw error;
+    }
   }
 
   private async setOutput(id: string) {
