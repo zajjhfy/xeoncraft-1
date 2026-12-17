@@ -346,11 +346,29 @@ h1 { color: #f7f5f0; font-size: 30px; font-weight: 650; letter-spacing: -0.035em
 }
 .profile-identity p {
   overflow: hidden;
-  color: var(--server-green);
+  color: var(--server-muted);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.activity-select {
+  display: block;
+  max-width: 100%;
+  padding: 0 0 1px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--activity-color, var(--server-muted));
+  font-size: 11px;
+  text-overflow: ellipsis;
+}
+.activity-select:enabled { cursor: pointer; }
+.activity-select option { background: var(--server-surface); color: var(--server-text); }
+.activity-select:focus-visible { outline: 1px solid var(--server-accent); }
+[data-activity="online"] { --activity-color: var(--server-green); }
+[data-activity="away"] { --activity-color: #e8bd6b; }
+[data-activity="do_not_disturb"] { --activity-color: #ee8b88; }
+[data-activity="offline"], [data-activity="invisible"] { --activity-color: var(--server-muted); }
 .profile-actions { display: flex; flex: none; gap: 2px; }
 .profile-action {
   width: 24px;
@@ -426,7 +444,7 @@ h1 { color: #f7f5f0; font-size: 30px; font-weight: 650; letter-spacing: -0.035em
   height: 11px;
   border: 2px solid var(--presence-border);
   border-radius: 50%;
-  background: var(--server-green);
+  background: var(--activity-color, var(--server-green));
 }
 .presence-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--server-dim); }
 .presence-dot[data-active="true"] { background: var(--server-green); }

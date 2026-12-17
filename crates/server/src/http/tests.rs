@@ -2,7 +2,9 @@ use super::*;
 use crate::realtime::EVENT_CAPACITY;
 use axum::body::{Body, to_bytes};
 use futures_util::{SinkExt, StreamExt};
-use protocol::realtime::{ClientFrame, PROTOCOL_CLOSED, SESSION_CLOSED, ServerFrame};
+use protocol::realtime::{
+    ActivityMode, ClientFrame, PROTOCOL_CLOSED, PublicActivity, SESSION_CLOSED, ServerFrame,
+};
 use sqlx::SqlitePool;
 use tempfile::TempDir;
 use tokio::{net::TcpStream, task::JoinHandle, time::timeout};
@@ -193,13 +195,101 @@ async fn event(socket: &mut Socket) -> ServerFrame {
 }
 
 async fn presence(socket: &mut Socket) -> Vec<Uuid> {
+    let ServerFrame::PresenceSnapshot {
+        online_user_ids, ..
+    } = presence_frame(socket).await
+    else {
+        unreachable!()
+    };
+    online_user_ids
+}
+
+async fn presence_frame(socket: &mut Socket) -> ServerFrame {
     loop {
         match event(socket).await {
-            ServerFrame::PresenceSnapshot { online_user_ids } => return online_user_ids,
+            snapshot @ ServerFrame::PresenceSnapshot { .. } => return snapshot,
             ServerFrame::MemberUpdated { .. } => {}
             _ => panic!("expected presence snapshot"),
         }
     }
+}
+
+#[tokio::test]
+async fn activity_combines_devices_and_keeps_invisible_mode_private_on_reconnect() {
+    let server = TestServer::start().await;
+    let (observer, _) = server.user("Observer").await;
+    let (participant, _) = server.user("Participant").await;
+    let participant_id = auth::session_user(&server.pool, &participant)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let mut observer = server.ready_socket(&observer).await;
+    let mut first = server.ready_socket(&participant).await;
+    assert!(matches!(
+        presence_frame(&mut observer).await,
+        ServerFrame::PresenceSnapshot { activity: Some(activity), .. }
+            if activity[&participant_id] == PublicActivity::Online
+    ));
+    let mut second = server.ready_socket(&participant).await;
+    frame(&mut first, ClientFrame::SetIdle { idle: true }).await;
+    assert!(
+        timeout(Duration::from_millis(100), presence_frame(&mut observer))
+            .await
+            .is_err()
+    );
+    frame(&mut second, ClientFrame::SetIdle { idle: true }).await;
+    assert!(matches!(
+        presence_frame(&mut observer).await,
+        ServerFrame::PresenceSnapshot { activity: Some(activity), .. }
+            if activity[&participant_id] == PublicActivity::Away
+    ));
+    frame(&mut first, ClientFrame::SetIdle { idle: false }).await;
+    assert!(matches!(
+        presence_frame(&mut observer).await,
+        ServerFrame::PresenceSnapshot { activity: Some(activity), .. }
+            if activity[&participant_id] == PublicActivity::Online
+    ));
+    frame(
+        &mut first,
+        ClientFrame::SetActivityMode {
+            mode: ActivityMode::DoNotDisturb,
+        },
+    )
+    .await;
+    assert!(matches!(
+        presence_frame(&mut observer).await,
+        ServerFrame::PresenceSnapshot { own_mode: Some(ActivityMode::Online), activity: Some(activity), .. }
+            if activity[&participant_id] == PublicActivity::DoNotDisturb
+    ));
+    frame(
+        &mut second,
+        ClientFrame::SetActivityMode {
+            mode: ActivityMode::Invisible,
+        },
+    )
+    .await;
+    assert!(matches!(
+        presence_frame(&mut observer).await,
+        ServerFrame::PresenceSnapshot { own_mode: Some(ActivityMode::Online), online_user_ids, activity: Some(activity) }
+            if !online_user_ids.contains(&participant_id) && !activity.contains_key(&participant_id)
+    ));
+
+    first.close(None).await.unwrap();
+    second.close(None).await.unwrap();
+    let mut reconnect = server.socket().await;
+    frame(&mut reconnect, ClientFrame::Auth { token: participant }).await;
+    assert!(matches!(event(&mut reconnect).await, ServerFrame::Ready));
+    assert!(matches!(
+        presence_frame(&mut reconnect).await,
+        ServerFrame::PresenceSnapshot { own_mode: Some(ActivityMode::Invisible), online_user_ids, .. }
+            if !online_user_ids.contains(&participant_id)
+    ));
+    assert!(
+        timeout(Duration::from_millis(100), presence_frame(&mut observer))
+            .await
+            .is_err()
+    );
 }
 
 async fn receive_without_member_events(socket: &mut Socket) -> WsMessage {

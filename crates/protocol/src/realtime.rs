@@ -3,12 +3,30 @@ use crate::channels::Channel;
 use crate::messages::Message;
 use crate::voice::VoiceSnapshot;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use ts_rs::TS;
 use uuid::Uuid;
 
 pub const SESSION_CLOSED: u16 = 4401;
 pub const PROTOCOL_CLOSED: u16 = 1002;
 pub const HEARTBEAT_SECONDS: u64 = 15;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityMode {
+    #[default]
+    Online,
+    Invisible,
+    DoNotDisturb,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicActivity {
+    Online,
+    Away,
+    DoNotDisturb,
+}
 
 #[derive(Serialize, Deserialize, TS)]
 #[serde(tag = "type", deny_unknown_fields)]
@@ -17,6 +35,10 @@ pub enum ClientFrame {
     Auth { token: String },
     #[serde(rename = "pong")]
     Pong { id: String },
+    #[serde(rename = "presence.set_mode")]
+    SetActivityMode { mode: ActivityMode },
+    #[serde(rename = "presence.set_idle")]
+    SetIdle { idle: bool },
 }
 
 #[derive(Debug, Serialize, Deserialize, TS)]
@@ -46,7 +68,15 @@ pub enum ServerFrame {
     #[serde(rename = "voice.snapshot")]
     VoiceSnapshot { snapshot: VoiceSnapshot },
     #[serde(rename = "presence.snapshot")]
-    PresenceSnapshot { online_user_ids: Vec<Uuid> },
+    PresenceSnapshot {
+        online_user_ids: Vec<Uuid>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        activity: Option<BTreeMap<Uuid, PublicActivity>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        own_mode: Option<ActivityMode>,
+    },
     #[serde(rename = "ping")]
     Ping { id: String },
 }
@@ -68,7 +98,9 @@ mod tests {
         );
         assert_eq!(
             to_value(ServerFrame::PresenceSnapshot {
-                online_user_ids: vec![Uuid::nil()]
+                online_user_ids: vec![Uuid::nil()],
+                activity: None,
+                own_mode: None,
             })
             .unwrap(),
             json!({"type": "presence.snapshot", "online_user_ids": ["00000000-0000-0000-0000-000000000000"]})

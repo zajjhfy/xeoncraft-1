@@ -63,4 +63,13 @@ describe("chat notifications", () => {
     gate.observe({ ...message(10), body: "@lena_01", kind: "pin_notice" }, "live");
     expect(notify.mock.calls).toEqual([["общий", false], ["общий", true]]);
   });
+
+  it("keeps mentions in do not disturb and never replays muted messages", () => {
+    const { gate, notify } = fixture();
+    gate.observe(message(1), "live", true);
+    gate.observe({ ...message(2), body: "Привет, @lena_01!" }, "live", true);
+    gate.observe(message(1), "live");
+    gate.observe(message(3), "live");
+    expect(notify.mock.calls).toEqual([["общий", true], ["общий", false]]);
+  });
 });

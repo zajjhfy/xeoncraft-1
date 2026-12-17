@@ -21,9 +21,9 @@ class TestSocket {
 const profile = { origin: "https://server.example:9443", server_id: "server" };
 let stop: (() => void) | undefined;
 
-function start() {
+function start(readIdle = async () => false) {
   const expire = vi.fn(async () => {});
-  const connection = new ChatConnection(profile, "secret", expire);
+  const connection = new ChatConnection(profile, "secret", expire, readIdle);
   const updates = vi.fn();
   connection.subscribe(updates);
   stop = connection.start();
@@ -111,13 +111,46 @@ describe("application WebSocket", () => {
     socket.receive({ type: "ready" });
     expect(connection.getPresence()).toBeUndefined();
     socket.receive({ type: "presence.snapshot", online_user_ids: ["reader", "writer"] });
-    expect(connection.getPresence()).toEqual(new Set(["reader", "writer"]));
+    expect(connection.getPresence()?.activity).toEqual(new Map([["reader", "online"], ["writer", "online"]]));
     socket.receive({ type: "presence.snapshot", online_user_ids: ["reader"] });
-    expect(connection.getPresence()).toEqual(new Set(["reader"]));
+    expect(connection.getPresence()?.activity).toEqual(new Map([["reader", "online"]]));
+    connection.setActivityMode("invisible");
+    expect(socket.send).not.toHaveBeenCalled();
     socket.onclose?.({ code: 1006 });
     expect(connection.getPresence()).toBeUndefined();
     expect(changed).toHaveBeenCalledTimes(3);
     expect(() => parseServerFrame('{"type":"presence.snapshot","online_user_ids":[42]}')).toThrow();
+  });
+
+  it("reports idle changes only on supporting servers and sends a fresh reading after reconnect", async () => {
+    const readIdle = vi.fn(async () => true);
+    const { connection, socket } = start(readIdle);
+    const snapshot = {
+      type: "presence.snapshot", online_user_ids: ["reader"], activity: { reader: "away" }, own_mode: "invisible",
+    };
+    socket.receive({ type: "ready" });
+    socket.receive(snapshot);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection.getPresence()).toEqual({ activity: new Map([["reader", "away"]]), ownMode: "invisible" });
+    expect(socket.send).toHaveBeenLastCalledWith('{"type":"presence.set_idle","idle":true}');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(socket.send).toHaveBeenCalledTimes(1);
+    readIdle.mockResolvedValue(false);
+    socket.receive({ type: "ping", id: "1" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.send).toHaveBeenLastCalledWith('{"type":"presence.set_idle","idle":false}');
+    connection.setActivityMode("do_not_disturb");
+    expect(socket.send).toHaveBeenLastCalledWith('{"type":"presence.set_mode","mode":"do_not_disturb"}');
+    socket.onclose?.({ code: 1006 });
+    vi.advanceTimersByTime(375);
+    const next = TestSocket.instances[1];
+    next.receive({ type: "ready" });
+    next.receive(snapshot);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(next.send).toHaveBeenCalledExactlyOnceWith('{"type":"presence.set_idle","idle":false}');
+    expect(() => parseServerFrame(JSON.stringify({
+      ...snapshot, activity: { reader: "invisible" },
+    }))).toThrow();
   });
 
   it("emits member updates including removal of an optional status", () => {

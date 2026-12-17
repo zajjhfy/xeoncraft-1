@@ -1,4 +1,4 @@
-use crate::{auth, profiles};
+use crate::{auth, presence::Presence, profiles};
 use axum::{
     extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code},
     response::Response,
@@ -26,14 +26,12 @@ const IO_DEADLINE: Duration = Duration::from_secs(3);
 const HEARTBEAT: Duration = Duration::from_secs(HEARTBEAT_SECONDS);
 const PROFILE_RECONCILE: Duration = Duration::from_secs(1);
 
-type OnlineUsers = BTreeMap<Uuid, usize>;
-
 #[derive(Clone)]
 pub(crate) struct Realtime {
     events: broadcast::Sender<Utf8Bytes>,
     connections: Arc<Semaphore>,
     voice: Option<watch::Receiver<VoiceSnapshot>>,
-    presence: watch::Sender<OnlineUsers>,
+    presence: Presence,
     profile_changes: watch::Sender<()>,
 }
 
@@ -43,7 +41,7 @@ impl Default for Realtime {
             events: broadcast::channel(EVENT_CAPACITY).0,
             connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             voice: None,
-            presence: watch::Sender::default(),
+            presence: Presence::default(),
             profile_changes: watch::Sender::default(),
         }
     }
@@ -160,42 +158,12 @@ async fn profile_index(pool: &SqlitePool) -> anyhow::Result<BTreeMap<Uuid, Accou
         .collect())
 }
 
-struct OnlineConnection {
-    user_id: Uuid,
-    presence: watch::Sender<OnlineUsers>,
-}
-
-impl OnlineConnection {
-    fn new(user_id: Uuid, presence: watch::Sender<OnlineUsers>) -> Self {
-        presence.send_if_modified(|users| {
-            let count = users.entry(user_id).or_default();
-            *count += 1;
-            *count == 1
-        });
-        Self { user_id, presence }
-    }
-}
-
-impl Drop for OnlineConnection {
-    fn drop(&mut self) {
-        self.presence.send_if_modified(|users| {
-            let count = users.get_mut(&self.user_id).expect("registered connection");
-            *count -= 1;
-            if *count > 0 {
-                return false;
-            }
-            users.remove(&self.user_id);
-            true
-        });
-    }
-}
-
 async fn serve(
     mut socket: WebSocket,
     pool: SqlitePool,
     events: broadcast::Sender<Utf8Bytes>,
     mut voice: Option<watch::Receiver<VoiceSnapshot>>,
-    presence: watch::Sender<OnlineUsers>,
+    presence: Presence,
 ) {
     let token = match timeout(AUTH_DEADLINE, socket.recv()).await {
         Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str(&text) {
@@ -212,12 +180,18 @@ async fn serve(
 
     // Register the subscription before the client can start taking its REST snapshot.
     let mut subscription = events.subscribe();
-    let mut online_users = presence.subscribe();
-    let online = OnlineConnection::new(user_id, presence);
+    let mut connection = match presence.connect(&pool, user_id).await {
+        Ok(connection) => connection,
+        Err(error) => {
+            tracing::error!(%error, "could not load activity mode");
+            return close(&mut socket, close_code::AGAIN).await;
+        }
+    };
     if !send(&mut socket, Message::Text(encode(&ServerFrame::Ready))).await {
         return;
     }
-    if !send_presence(&mut socket, &mut online_users).await {
+    let mut last_presence = connection.snapshot();
+    if !send(&mut socket, Message::Text(encode(&last_presence.frame()))).await {
         return;
     }
     if let Some(voice) = &mut voice {
@@ -252,15 +226,26 @@ async fn serve(
                     Ok(ClientFrame::Pong { id }) if pending_pong.as_ref() == Some(&id) => {
                         pending_pong = None;
                     }
+                    Ok(ClientFrame::SetIdle { idle }) => connection.set_idle(idle),
+                    Ok(ClientFrame::SetActivityMode { mode }) => {
+                        if let Err(error) = connection.set_mode(&pool, mode).await {
+                            tracing::error!(%error, "could not save activity mode");
+                            break close_code::AGAIN;
+                        }
+                    }
                     _ => break PROTOCOL_CLOSED,
                 },
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 Some(Ok(Message::Binary(_))) => break PROTOCOL_CLOSED,
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
             },
-            changed = online_users.changed() => {
-                if changed.is_err() || !send_presence(&mut socket, &mut online_users).await {
-                    return;
+            _ = connection.changed() => {
+                let snapshot = connection.snapshot();
+                if snapshot != last_presence {
+                    if !send(&mut socket, Message::Text(encode(&snapshot.frame()))).await {
+                        return;
+                    }
+                    last_presence = snapshot;
                 }
             }
             event = subscription.recv() => match event {
@@ -283,7 +268,7 @@ async fn serve(
             }
         }
     };
-    drop(online);
+    drop(connection);
     close(&mut socket, code).await;
 }
 
@@ -301,18 +286,6 @@ async fn send_voice(socket: &mut WebSocket, snapshot: VoiceSnapshot) -> bool {
     send(
         socket,
         Message::Text(encode(&ServerFrame::VoiceSnapshot { snapshot })),
-    )
-    .await
-}
-
-async fn send_presence(
-    socket: &mut WebSocket,
-    presence: &mut watch::Receiver<OnlineUsers>,
-) -> bool {
-    let online_user_ids = presence.borrow_and_update().keys().copied().collect();
-    send(
-        socket,
-        Message::Text(encode(&ServerFrame::PresenceSnapshot { online_user_ids })),
     )
     .await
 }

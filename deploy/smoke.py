@@ -157,9 +157,26 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
         initial = receive(observer, "presence.snapshot")
         assert reader_id in initial["online_user_ids"]
         assert user_id not in initial["online_user_ids"]
-        with subscribed(first["token"]):
+        with subscribed(first["token"]) as participant:
             joined = receive(observer, "presence.snapshot", lambda frame: user_id in frame["online_user_ids"])
             assert reader_id in joined["online_user_ids"]
+            assert joined["activity"][user_id] == "online"
+            participant.send(json.dumps({"type": "presence.set_idle", "idle": True}))
+            receive(observer, "presence.snapshot", lambda frame: frame["activity"].get(user_id) == "away")
+            participant.send(json.dumps({"type": "presence.set_idle", "idle": False}))
+            receive(observer, "presence.snapshot", lambda frame: frame["activity"].get(user_id) == "online")
+            participant.send(json.dumps({"type": "presence.set_mode", "mode": "do_not_disturb"}))
+            dnd = receive(observer, "presence.snapshot",
+                          lambda frame: frame["activity"].get(user_id) == "do_not_disturb")
+            assert dnd["own_mode"] == "online"
+            participant.send(json.dumps({"type": "presence.set_mode", "mode": "invisible"}))
+            hidden = receive(observer, "presence.snapshot", lambda frame: user_id not in frame["online_user_ids"])
+            assert user_id not in hidden["activity"] and hidden["own_mode"] == "online"
+            with subscribed(first["token"]) as second_device:
+                own = receive(second_device, "presence.snapshot")
+                assert own["own_mode"] == "invisible" and user_id not in own["activity"]
+            participant.send(json.dumps({"type": "presence.set_mode", "mode": "online"}))
+            receive(observer, "presence.snapshot", lambda frame: frame["activity"].get(user_id) == "online")
         receive(observer, "presence.snapshot", lambda frame: user_id not in frame["online_user_ids"])
         for status in ("Updated live", ""):
             request("POST", "/api/v1/profile", 200, headers=bearer, body={
@@ -347,6 +364,8 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
     if restart:
         with subscribed(reader["token"]) as stream:
             receive(stream, "voice.snapshot")
+            stream.send(json.dumps({"type": "presence.set_mode", "mode": "invisible"}))
+            receive(stream, "presence.snapshot", lambda frame: frame["own_mode"] == "invisible")
             restart()
             try:
                 receive(stream, "message.created")
@@ -361,6 +380,9 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
             "client_message_id": str(uuid.uuid4()), "body": "во время переподключения",
         })
         with subscribed(reader["token"]) as stream:
+            own = receive(stream, "presence.snapshot")
+            assert own["own_mode"] == "invisible" and reader_id not in own["activity"]
+            stream.send(json.dumps({"type": "presence.set_mode", "mode": "online"}))
             recovered, _ = request("GET", channel + "?after=2", 200, headers=reader_bearer)
             assert recovered["messages"] == [during_disconnect] and recovered["snapshot_seq"] == "3"
             live, _ = request("POST", channel, 201, headers=bearer, body={
@@ -402,7 +424,7 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
     print("HTTPS smoke passed: access, profiles, roles, member roster, channels, message send/replay/conflict, pagination.")
     print("WSS smoke passed: exact Origin, delivery between users, and CLI session revocation.")
     print("Message actions smoke passed: edit, reply, shared pins, own and admin deletion, and WSS updates.")
-    print("Application presence smoke passed: connected and disconnected outside voice.")
+    print("Application presence smoke passed: online, offline, idle, do not disturb, and private invisible mode.")
     print("Profile status smoke passed: live update and clear delivered to another account.")
     if logs:
         assert voice["token"] not in logs(), "A short-lived voice credential appeared in container logs"

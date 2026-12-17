@@ -1,5 +1,6 @@
 import { HEARTBEAT_SECONDS, PROTOCOL_CLOSED, SESSION_CLOSED } from "../generated/protocol";
-import type { ClientFrame, ServerFrame, ServerProfile, VoiceSnapshot } from "../generated/protocol";
+import type { ActivityMode, ClientFrame, PublicActivity, ServerFrame, ServerProfile, VoiceSnapshot } from "../generated/protocol";
+import { systemIdle } from "../native/desktop";
 import { isAccountProfile, isChannel, isMemberSummary, isMessage, isUser } from "./client";
 
 type Status = "connecting" | "ready" | "reconnecting" | "protocol-error";
@@ -10,6 +11,20 @@ type Update = Extract<ServerFrame, {
 }> | { type: "wake" };
 const READY_TIMEOUT = 12_000;
 const HEARTBEAT_TIMEOUT = (HEARTBEAT_SECONDS * 2 + 5) * 1000;
+const IDLE_POLL_INTERVAL = 5_000;
+
+type Presence = {
+  activity: ReadonlyMap<string, PublicActivity>;
+  ownMode?: ActivityMode;
+};
+
+function isPublicActivity(value: unknown): value is PublicActivity {
+  return value === "online" || value === "away" || value === "do_not_disturb";
+}
+
+function isActivityMode(value: unknown): value is ActivityMode {
+  return value === "online" || value === "invisible" || value === "do_not_disturb";
+}
 
 function isVoiceSnapshot(value: unknown): value is VoiceSnapshot {
   if (!value || typeof value !== "object") return false;
@@ -65,12 +80,26 @@ export function parseServerFrame(data: unknown): ServerFrame | undefined {
         return { type: frame.type, snapshot: frame.snapshot };
       }
       break;
-    case "presence.snapshot":
-      if ("online_user_ids" in frame && Array.isArray(frame.online_user_ids)
-        && frame.online_user_ids.every((id) => typeof id === "string" && id.length > 0)) {
-        return { type: frame.type, online_user_ids: frame.online_user_ids };
+    case "presence.snapshot": {
+      if (!("online_user_ids" in frame) || !Array.isArray(frame.online_user_ids)
+        || !frame.online_user_ids.every((id) => typeof id === "string" && id.length > 0)) break;
+      const snapshot: Extract<ServerFrame, { type: "presence.snapshot" }> = {
+        type: frame.type, online_user_ids: frame.online_user_ids,
+      };
+      if ("activity" in frame) {
+        if (!frame.activity || typeof frame.activity !== "object" || Array.isArray(frame.activity)) break;
+        const entries = Object.entries(frame.activity);
+        const legacyIds = new Set(frame.online_user_ids);
+        if (entries.length !== legacyIds.size
+          || entries.some(([id, status]) => !legacyIds.has(id) || !isPublicActivity(status))) break;
+        snapshot.activity = Object.fromEntries(entries);
       }
-      break;
+      if ("own_mode" in frame) {
+        if (!isActivityMode(frame.own_mode)) break;
+        snapshot.own_mode = frame.own_mode;
+      }
+      return snapshot;
+    }
     case "ping":
       if ("id" in frame && typeof frame.id === "string" && frame.id.length > 0) {
         return { type: frame.type, id: frame.id };
@@ -89,7 +118,9 @@ export class ChatConnection {
   private retries = 0;
   private stopped = true;
   private status: Status = "connecting";
-  private presence: ReadonlySet<string> | undefined;
+  private presence: Presence | undefined;
+  private samplingSocket: WebSocket | undefined;
+  private lastIdle: boolean | undefined;
   private readonly updates = new Set<(update: Update) => void>();
   private readonly statusListeners = new Set<() => void>();
   private readonly presenceListeners = new Set<() => void>();
@@ -98,6 +129,7 @@ export class ChatConnection {
     private readonly profile: ServerProfile,
     private readonly token: string,
     private readonly expire: (token: string) => Promise<void>,
+    private readonly readIdle = systemIdle,
   ) {}
 
   getStatus = () => this.status;
@@ -114,6 +146,12 @@ export class ChatConnection {
     return () => { this.presenceListeners.delete(listener); };
   };
 
+  setActivityMode(mode: ActivityMode) {
+    if (this.socket && this.presence?.ownMode) {
+      this.send(this.socket, { type: "presence.set_mode", mode });
+    }
+  }
+
   subscribe(listener: (update: Update) => void) {
     this.updates.add(listener);
     return () => { this.updates.delete(listener); };
@@ -127,7 +165,9 @@ export class ChatConnection {
     window.addEventListener("online", this.wake);
     window.addEventListener("focus", this.wake);
     document.addEventListener("visibilitychange", this.onVisibility);
+    const idleTimer = setInterval(this.checkIdle, IDLE_POLL_INTERVAL);
     return () => {
+      clearInterval(idleTimer);
       this.stopped = true;
       this.detach();
       window.removeEventListener("online", this.wake);
@@ -171,8 +211,14 @@ export class ChatConnection {
         this.retries = 0;
         this.watch(HEARTBEAT_TIMEOUT);
         this.send(socket, { type: "pong", id: frame.id });
+        this.checkIdle();
       } else if (frame.type === "presence.snapshot") {
-        this.setPresence(new Set(frame.online_user_ids));
+        const firstSnapshot = !this.presence;
+        this.setPresence({
+          activity: new Map(frame.online_user_ids.map((id) => [id, frame.activity?.[id] ?? "online"])),
+          ownMode: frame.own_mode,
+        });
+        if (firstSnapshot) this.checkIdle();
       } else {
         this.emit(frame);
       }
@@ -223,6 +269,8 @@ export class ChatConnection {
     this.deadline = 0;
     const socket = this.socket;
     this.socket = undefined;
+    this.lastIdle = undefined;
+    this.samplingSocket = undefined;
     this.setPresence(undefined);
     if (socket) {
       socket.onopen = socket.onmessage = socket.onclose = null;
@@ -237,7 +285,21 @@ export class ChatConnection {
   private wake = () => {
     if (this.stopped || this.status === "protocol-error") return;
     if (this.socket && Date.now() >= this.deadline) this.retry();
+    this.checkIdle();
     this.emit({ type: "wake" });
+  };
+
+  private checkIdle = () => {
+    const socket = this.socket;
+    if (!socket || !this.presence?.ownMode || this.samplingSocket === socket) return;
+    this.samplingSocket = socket;
+    void this.readIdle().then((idle) => {
+      if (this.socket !== socket || typeof idle !== "boolean" || idle === this.lastIdle) return;
+      this.lastIdle = idle;
+      this.send(socket, { type: "presence.set_idle", idle });
+    }).catch(() => undefined).finally(() => {
+      if (this.samplingSocket === socket) this.samplingSocket = undefined;
+    });
   };
 
   private emit(update: Update) {
@@ -250,7 +312,7 @@ export class ChatConnection {
     for (const listener of this.statusListeners) listener();
   }
 
-  private setPresence(presence: ReadonlySet<string> | undefined) {
+  private setPresence(presence: Presence | undefined) {
     if (this.presence === presence) return;
     this.presence = presence;
     for (const listener of this.presenceListeners) listener();

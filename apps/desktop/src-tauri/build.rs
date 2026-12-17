@@ -14,6 +14,7 @@ fn main() {
             "hide_to_tray",
             "set_tray_microphone",
             "notify_chat_message",
+            "system_idle",
         ]),
     ))
     .expect("prepare Tauri build");

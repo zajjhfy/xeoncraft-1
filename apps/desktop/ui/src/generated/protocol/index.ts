@@ -70,9 +70,13 @@ export const SESSION_CLOSED = 4401;
 
 export const PROTOCOL_CLOSED = 1002;
 
-export type ClientFrame = { "type": "auth", token: string, } | { "type": "pong", id: string, };
+export type ActivityMode = "online" | "invisible" | "do_not_disturb";
 
-export type ServerFrame = { "type": "ready" } | { "type": "message.created", message: Message, } | { "type": "message.updated", message: Message, } | { "type": "message.deleted", channel_id: string, message_id: string, } | { "type": "channel.created", channel: Channel, } | { "type": "channel.updated", channel: Channel, } | { "type": "channel.deleted", channel_id: string, } | { "type": "member.updated", member: MemberSummary, profile?: AccountProfile, } | { "type": "voice.snapshot", snapshot: VoiceSnapshot, } | { "type": "presence.snapshot", online_user_ids: Array<string>, } | { "type": "ping", id: string, };
+export type PublicActivity = "online" | "away" | "do_not_disturb";
+
+export type ClientFrame = { "type": "auth", token: string, } | { "type": "pong", id: string, } | { "type": "presence.set_mode", mode: ActivityMode, } | { "type": "presence.set_idle", idle: boolean, };
+
+export type ServerFrame = { "type": "ready" } | { "type": "message.created", message: Message, } | { "type": "message.updated", message: Message, } | { "type": "message.deleted", channel_id: string, message_id: string, } | { "type": "channel.created", channel: Channel, } | { "type": "channel.updated", channel: Channel, } | { "type": "channel.deleted", channel_id: string, } | { "type": "member.updated", member: MemberSummary, profile?: AccountProfile, } | { "type": "voice.snapshot", snapshot: VoiceSnapshot, } | { "type": "presence.snapshot", online_user_ids: Array<string>, activity?: { [key in string]?: PublicActivity }, own_mode?: ActivityMode, } | { "type": "ping", id: string, };
 
 export type ServerProfile = { origin: string, server_id: string, };
 

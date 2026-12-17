@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { readAvatar } from "../api/client";
 import type { ServerProfile, User } from "../generated/protocol";
+import type { ActivityStatus } from "./activity-status";
 import { useSession } from "./session";
 
 const avatarColors = [
@@ -56,7 +57,7 @@ function useAvatarSource(profile: ServerProfile | undefined, token: string | nul
   return loaded && loaded.key === key ? loaded.url : undefined;
 }
 
-export function ServerAvatar({ user, present }: { user: User; present?: boolean }) {
+export function ServerAvatar({ user, activity }: { user: User; activity?: ActivityStatus }) {
   const profile = useSession((state) => state.desktop?.profile);
   const token = useSession((state) => state.token);
   const source = useAvatarSource(profile, token, user.avatar_id);
@@ -67,7 +68,7 @@ export function ServerAvatar({ user, present }: { user: User; present?: boolean 
       {source
         ? <img src={source} alt="" />
         : Array.from(user.display_name)[0]?.toLocaleUpperCase("ru")}
-      {present && <span className="avatar-presence" />}
+      {activity && <span className="avatar-presence" data-activity={activity} />}
     </span>
   );
 }

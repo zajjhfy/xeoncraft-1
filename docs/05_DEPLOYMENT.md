@@ -154,6 +154,18 @@ docker compose up -d --no-deps --wait server
 
 После запуска проверьте `GET /health/ready` и `GET /api/v1/channels/{channel_id}/pins` через входной прокси. Запрос закреплений без токена на обновлённом сервере возвращает `401 SESSION_INVALID`. С активной сессией проверьте действия с сообщениями по [релизному чеклисту](06_MVP_SLICES.md#финальный-релизный-чеклист-прототипа).
 
+### Обновление сервера для статусов активности
+
+Перед обновлением действующего сервера сохраните снимок SQLite. Сборка и пересоздание сервиса выполняются с именем действующего проекта Compose. При запуске сервер применяет миграцию [0007](../crates/server/migrations/0007_activity_mode.sql), затем проходит `GET /health/ready`.
+
+```text
+python deploy/transfer.py backup xeoncraft-before-activity.sqlite3
+docker compose build server
+docker compose up -d --no-deps --wait server
+```
+
+Для выбора режима обновите клиент после сервера. Старые клиенты продолжат получать видимый список подключений. Проход через HTTPS и WSS, включая сохранение режима при перезапуске, проверяет [smoke-сценарий](../deploy/smoke.py).
+
 ### Переключение
 
 1. На источнике остановите запись. Выполните `docker compose stop server`, приостановите запуск команд администратора, меняющих БД, и сохраните финальную копию командой `python deploy/transfer.py backup xeoncraft-final.sqlite3`. Сверьте SHA-256 копии после переноса с исходным файлом.

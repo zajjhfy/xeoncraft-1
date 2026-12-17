@@ -30,7 +30,7 @@ export class ChatNotifications {
     }
   }
 
-  observe(message: Message, source: "live" | "history") {
+  observe(message: Message, source: "live" | "history", mentionsOnly = false) {
     const channel = this.names.get(message.channel_id);
     if (channel === undefined) return;
     const seq = BigInt(message.seq);
@@ -54,7 +54,8 @@ export class ChatNotifications {
     }
     activity.liveEvents.add(seq);
     if (message.kind !== "pin_notice" && message.author.id !== this.self.id) {
-      void this.notify(channel, mentionsUser(message, this.self)).catch(() => undefined);
+      const mention = mentionsUser(message, this.self);
+      if (mention || !mentionsOnly) void this.notify(channel, mention).catch(() => undefined);
     }
   }
 }

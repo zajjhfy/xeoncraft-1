@@ -2,6 +2,7 @@
 
 mod background;
 mod desktop;
+mod idle;
 mod probe;
 mod profile;
 

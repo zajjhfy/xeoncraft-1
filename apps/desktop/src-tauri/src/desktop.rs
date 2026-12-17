@@ -379,6 +379,7 @@ pub fn run() {
             background::hide_to_tray,
             background::set_tray_microphone,
             background::notify_chat_message,
+            crate::idle::system_idle,
         ])
         .run(tauri::generate_context!())
         .expect("run Xeoncraft desktop");

@@ -13,6 +13,7 @@ export const rememberSession = (token: string) => invoke<void>("remember_session
 export const forgetSession = () => invoke<void>("forget_session");
 export const switchServer = () => invoke<void>("switch_server");
 export const backgroundInfo = () => invoke<BackgroundInfo>("background_info");
+export const systemIdle = () => invoke<boolean | null>("system_idle");
 export const hideToTray = () => invoke<void>("hide_to_tray");
 export const setTrayMicrophone = (state: TrayMicrophone) => invoke<void>("set_tray_microphone", { state });
 export const notifyChatMessage = (channel: string, mention: boolean) => invoke<void>("notify_chat_message", { channel, mention });

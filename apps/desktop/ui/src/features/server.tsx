@@ -6,9 +6,10 @@ import { Button } from "../components/ui/button";
 import { HttpError, readProfile } from "../api/client";
 import { ChatConnection } from "../api/realtime";
 import type {
-  BackgroundInfo, Bootstrap, Channel, ChannelKind, RedeemRequest, ServerProfile, UpdateProfileRequest,
+  ActivityMode, BackgroundInfo, Bootstrap, Channel, ChannelKind, RedeemRequest, ServerProfile, UpdateProfileRequest,
 } from "../generated/protocol";
 import { backgroundInfo, hideToTray, nativeMessage, switchServer } from "../native/desktop";
+import { activityLabels } from "./activity-status";
 import { useChannelDirectory } from "./channel-directory";
 import { ChatNotifications } from "./chat-notifications";
 import { CreateChannelDialog } from "./create-channel-dialog";
@@ -23,6 +24,7 @@ import { TextChannel } from "./text-channel";
 import { useVoiceRooms, VoiceCallStatus, VoiceChannels, VoiceQuickControls } from "./voice/channels";
 
 const informationSlugs = new Set(["rules", "announcements"]);
+const activityModes: ActivityMode[] = ["online", "invisible", "do_not_disturb"];
 
 function SignIn() {
   const { desktop, busy, error, notice, signIn } = useSession();
@@ -190,6 +192,7 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
   const firstText = channels.find((channel) => channel.kind === "text");
   const [notifications] = useState(() => new ChatNotifications(data.user, data.channels));
   const status = useSyncExternalStore(connection.subscribeStatus, connection.getStatus);
+  const presence = useSyncExternalStore(connection.subscribePresence, connection.getPresence);
   const [activeId, setActiveId] = useState(() => data.channels.find((channel) => channel.kind === "text")?.id);
   const [openedIds, setOpenedIds] = useState(() => {
     const initial = data.channels.find((channel) => channel.kind === "text");
@@ -212,6 +215,7 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
   const voice = useVoiceRooms(connection, profile, token);
   const { members, loadFailed } = useMemberDirectory(profile, token, connection);
   const self = members?.get(data.user.id) ?? { ...data.user, status: data.user.status ?? undefined };
+  const activity = presence?.ownMode === "invisible" ? "invisible" : presence?.activity.get(self.id) ?? "offline";
   useEffect(() => notifications.syncChannels(channels), [channels, notifications]);
   useEffect(() => {
     if (voice.callView.phase !== "idle" && voice.callView.channelId
@@ -222,7 +226,7 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
   useEffect(() => connection.start(), [connection]);
   useEffect(() => connection.subscribe((update) => {
     if (update.type === "message.created") {
-      notifications.observe(update.message, "live");
+      notifications.observe(update.message, "live", connection.getPresence()?.ownMode === "do_not_disturb");
     }
   }), [connection, notifications]);
   useEffect(() => {
@@ -340,12 +344,22 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
         <footer className="sidebar-footer">
           <VoiceCallStatus voice={voice} channels={voiceChannels} disabled={disabled} shortcut={shortcut} />
           <div className="server-profile">
-            <ServerAvatar user={self} present={status === "ready"} />
+            <ServerAvatar user={self} activity={activity} />
             <div className="profile-identity">
               <strong title={self.display_name}>{self.display_name}</strong>
-              <p title={self.status}>
-                {self.status || (voice.callView.phase === "connected" ? "В голосовом" : status === "ready" ? "В сети" : "Подключение")}
-              </p>
+              <select
+                className="activity-select" aria-label="Статус активности" title={activityLabels[activity]}
+                data-activity={activity} value={activity} disabled={disabled || !presence?.ownMode}
+                onChange={(event) => {
+                  const mode = activityModes.find((mode) => mode === event.target.value);
+                  if (mode) connection.setActivityMode(mode);
+                }}
+              >
+                {activityModes.map((mode) => <option key={mode} value={mode}>{activityLabels[mode]}</option>)}
+                {activity === "away" && <option value="away" disabled>{activityLabels.away}</option>}
+                {activity === "offline" && <option value="offline" disabled>{activityLabels.offline}</option>}
+              </select>
+              {self.status && <p title={self.status}>{self.status}</p>}
             </div>
             <div className="profile-actions">
               <VoiceQuickControls voice={voice} />

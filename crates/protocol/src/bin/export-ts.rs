@@ -16,7 +16,8 @@ use protocol::native::{
     TOGGLE_MICROPHONE_EVENT, TrayMicrophone,
 };
 use protocol::realtime::{
-    ClientFrame, HEARTBEAT_SECONDS, PROTOCOL_CLOSED, SESSION_CLOSED, ServerFrame,
+    ActivityMode, ClientFrame, HEARTBEAT_SECONDS, PROTOCOL_CLOSED, PublicActivity, SESSION_CLOSED,
+    ServerFrame,
 };
 use protocol::voice::{VoiceRoom, VoiceSnapshot, VoiceToken};
 use protocol::{ApiError, ErrorCode, ServerInfo};
@@ -73,6 +74,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!("export const HEARTBEAT_SECONDS = {HEARTBEAT_SECONDS};"),
         format!("export const SESSION_CLOSED = {SESSION_CLOSED};"),
         format!("export const PROTOCOL_CLOSED = {PROTOCOL_CLOSED};"),
+        declaration::<ActivityMode>(),
+        declaration::<PublicActivity>(),
         declaration::<ClientFrame>(),
         declaration::<ServerFrame>(),
         declaration::<ServerProfile>(),

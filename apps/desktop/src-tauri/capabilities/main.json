@@ -11,6 +11,7 @@
     "allow-hide-to-tray",
     "allow-set-tray-microphone",
     "allow-notify-chat-message",
+    "allow-system-idle",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "notification:allow-is-permission-granted"
