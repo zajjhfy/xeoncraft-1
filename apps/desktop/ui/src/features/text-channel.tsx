@@ -546,7 +546,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                 return (
                   <li key={message.id}>
                     {dateLabel}
-                    <div className="chat-pin-notice">
+                    <div id={`message-${message.id}`} className="chat-pin-notice" tabIndex={-1}>
                       <Pin size={15} aria-hidden="true" />
                       <p>
                         <button type="button" className="profile-name-button" aria-haspopup="dialog"
