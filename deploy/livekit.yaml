@@ -5,3 +5,7 @@ rtc:
   tcp_port: 7881
   udp_port: 7882
   use_external_ip: false
+  # Advertise media through the interface that receives Docker's published ports.
+  interfaces:
+    includes:
+      - edge0

@@ -4,6 +4,8 @@
 
 Один `docker-compose.yml` поднимает Axum, LiveKit и Caddy. Профиль выбирается конфигурацией из `.env` и файлами в `deploy/`. Для стабильного запуска фиксируются версии инструментов и образы. Служебный `deploy/.env.ci` содержит только тестовые значения, а `.env.example` документирует необходимые настройки.
 
+Для именования интерфейса LiveKit нужен Docker Engine 28.0 или новее. Compose 2.33 или новее передаёт имя через параметр точки подключения сети. [Поддержка в Docker Engine](https://docs.docker.com/engine/release-notes/28/) · [Параметры Compose](https://docs.docker.com/reference/compose-file/container-spec/#driver_opts)
+
 | Сервис | Хранение и сеть |
 |---|---|
 | Axum | Локальный том SQLite. Применяет миграции до готовности. Внутренний порт доступен Caddy. |
@@ -27,6 +29,8 @@ Compose передаёт `LIVEKIT_API_KEY` и `LIVEKIT_API_SECRET` в оба с�
 
 В Docker Desktop входящий трафик проходит через сетевой процесс Docker. Проверяются фактическая привязка портов и маршрутизация через Windows Firewall и Tailscale. Для резервного стенда на том же ПК допускается Linux-ВМ с Docker Engine и Tailscale, запущенными в одной гостевой системе. Это сохраняет тот же Compose и пользовательский сценарий. [Docker Desktop](https://docs.docker.com/desktop/features/networking)
 
+Compose именует интерфейс LiveKit в сети `edge` как `edge0`. Конфигурация LiveKit использует этот интерфейс для ICE, чтобы опубликованные медиапорты и кандидаты относились к одному сетевому пути. Если HTTPS и WSS работают и TCP-порт принимает соединение, но звонок обрывается, проверь выбранную пару ICE и счётчики ответов, затем сверь `edge0` и входную сеть в контейнере. Для применения конфигурации выбери время без активных звонков и пересоздай только LiveKit командой `docker compose up -d --no-deps --force-recreate livekit`. [Compose и LiveKit](../docker-compose.yml) · [Фильтр ICE](../deploy/livekit.yaml) · [Порты LiveKit](https://docs.livekit.io/transport/self-hosting/ports-firewall/)
+
 ### Доверенная цепочка клиентского IP
 
 - На выделенном входе для Serve Caddy принимает `X-Forwarded-For` только от настроенного непосредственного peer. После проброса loopback-порта через Docker это может быть адрес шлюза контейнера. Используй фактический адрес этого peer, узкий список `trusted_proxies` и разбор справа налево через `trusted_proxies_strict`. Публичный вход Caddy определяет IP по входящему соединению.
@@ -37,7 +41,7 @@ Compose передаёт `LIVEKIT_API_KEY` и `LIVEKIT_API_SECRET` в оба с�
 
 ### Первый запуск на Windows через Tailscale
 
-1. Подключить хост и ВМ к одному tailnet и включить MagicDNS и HTTPS Certificates. На хосте установить Docker Desktop в режиме Linux-контейнеров с Compose 2.33 или новее.
+1. Подключить хост и ВМ к одному tailnet и включить MagicDNS и HTTPS Certificates. На хосте установить Docker Desktop в режиме Linux-контейнеров и сверить версии с требованиями Compose. [Общий состав](#общий-состав)
 2. Скопировать `.env.example` в `.env`. Вписать IP хоста из `tailscale ip -4` в `LIVEKIT_BIND_IP` и `LIVEKIT_NODE_IP`, а в `LIVEKIT_API_SECRET` — приватный случайный секрет длиной не менее 32 символов. Настроить `deploy/channels.toml` до первой инициализации тома.
 3. Из корня репозитория запустить стек и включить Serve из PowerShell с правами администратора.
 

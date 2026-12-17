@@ -35,6 +35,9 @@ services:
       - "${LIVEKIT_BIND_IP:?set LIVEKIT_BIND_IP}:7881:7881/tcp"
     networks:
       edge:
+        # Set the endpoint name on Docker Engine 28.0 as well as newer engines.
+        driver_opts:
+          com.docker.network.endpoint.ifname: edge0
         gw_priority: 1
       application:
     restart: unless-stopped
