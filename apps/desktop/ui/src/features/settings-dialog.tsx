@@ -28,16 +28,26 @@ export function SettingsDialog({ user, call, view, shortcut, deafenShortcut, con
   close: () => void;
 }) {
   const panel = useRef<HTMLDialogElement>(null);
+  const insidePress = useRef(false);
   const [section, setSection] = useState<Section>("profile");
   const [busy, setBusy] = useState(false);
   const { title, description } = sections[section];
 
   useEffect(() => {
-    panel.current?.showModal();
+    const dialog = panel.current;
+    if (dialog && !dialog.open) dialog.showModal();
   }, []);
 
   return (
     <dialog ref={panel} className="settings-dialog" aria-labelledby="settings-title" onClose={close}
+      onPointerDown={(event) => {
+        insidePress.current = event.target !== event.currentTarget;
+      }}
+      onClick={(event) => {
+        const startedInside = insidePress.current;
+        insidePress.current = false;
+        if (!busy && !startedInside && event.target === event.currentTarget) panel.current?.close();
+      }}
       onCancel={(event) => {
         event.stopPropagation();
         if (busy) event.preventDefault();
