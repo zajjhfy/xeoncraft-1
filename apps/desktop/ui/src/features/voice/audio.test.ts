@@ -12,6 +12,7 @@ vi.mock("./rnnoise", () => ({ RnnoiseProcessor: { create: fake.createRnnoise } }
 
 class Element {
   muted = false;
+  volume = 1;
   remove = vi.fn();
   setSinkId = vi.fn<(id: string) => Promise<void>>().mockResolvedValue(undefined);
 }
@@ -54,7 +55,7 @@ beforeEach(() => {
     { deviceId: "sink", kind: "audiooutput", label: "Headset" },
   ]);
   fake.selectable.mockReturnValue(true);
-  fake.createRnnoise.mockResolvedValue({ name: "rnnoise" });
+  fake.createRnnoise.mockResolvedValue({ name: "rnnoise", setGain: vi.fn() });
   vi.stubGlobal("document", { body: { append: vi.fn() }, createElement: () => new Element() });
   class SelectableMediaElement {
     setSinkId() {}
@@ -68,10 +69,11 @@ describe("voice audio controls", () => {
   it("switches all modes on the published track and restores RNNoise after reconnect", async () => {
     const { audio, microphone } = fixture();
     const processedTrack = { enabled: false };
-    fake.createRnnoise.mockResolvedValue({ name: "rnnoise", processedTrack });
+    const processor = { name: "rnnoise", processedTrack, setGain: vi.fn() };
+    fake.createRnnoise.mockResolvedValue(processor);
     await audio.toggleMute();
     await audio.selectNoiseSuppression("rnnoise");
-    expect(microphone.setProcessor).toHaveBeenCalledExactlyOnceWith({ name: "rnnoise", processedTrack });
+    expect(microphone.setProcessor).toHaveBeenCalledExactlyOnceWith(processor);
     expect(microphone.constraints).toEqual({ noiseSuppression: false, echoCancellation: true, deviceId: "mic" });
     await audio.reconnect();
     expect(microphone.setProcessor).toHaveBeenCalledTimes(1);
@@ -136,10 +138,13 @@ describe("voice audio controls", () => {
     const first = { attach: () => existing, detach: vi.fn() };
     const second = { attach: () => late, detach: vi.fn() };
     audio.attach(first as unknown as RemoteTrack);
+    audio.setVolumes({ microphone: 100, output: 35 });
     audio.toggleDeafen();
     audio.attach(second as unknown as RemoteTrack);
     expect(existing.muted).toBe(true);
     expect(late.muted).toBe(true);
+    expect(existing.volume).toBe(0.35);
+    expect(late.volume).toBe(0.35);
     expect(view()?.deafened).toBe(true);
     expect(microphone.mute).not.toHaveBeenCalled();
     audio.toggleDeafen();
@@ -147,6 +152,22 @@ describe("voice audio controls", () => {
     audio.stop();
     expect(first.detach).toHaveBeenCalledWith(existing);
     expect(second.detach).toHaveBeenCalledWith(late);
+  });
+
+  it("applies microphone gain through WebRTC and RNNoise while preserving mute", async () => {
+    const { audio, microphone } = fixture();
+    audio.setVolumes({ microphone: 30, output: 100 });
+    await vi.waitFor(() => expect(microphone.getProcessor()).toMatchObject({ name: "microphone-gain" }));
+    await audio.toggleMute();
+    const rnnoise = { name: "rnnoise", setGain: vi.fn(), processedTrack: { enabled: false } };
+    fake.createRnnoise.mockResolvedValue(rnnoise);
+    await audio.selectNoiseSuppression("rnnoise");
+    expect(rnnoise.setGain).toHaveBeenLastCalledWith(0.3);
+    audio.setVolumes({ microphone: 60, output: 100 });
+    expect(rnnoise.setGain).toHaveBeenLastCalledWith(0.6);
+    await audio.selectNoiseSuppression("standard");
+    expect(microphone.getProcessor()).toMatchObject({ name: "microphone-gain" });
+    expect(microphone.isMuted).toBe(true);
   });
 
   it("uses the system output where the WebView does not expose a sink API", async () => {

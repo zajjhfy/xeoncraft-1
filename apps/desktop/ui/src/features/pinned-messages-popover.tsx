@@ -5,6 +5,7 @@ import type { AccountProfile, MemberSummary, Message } from "../generated/protoc
 import { canUnpinMessage } from "./chat-model";
 import { MentionText } from "./mention-text";
 import { ServerAvatar } from "./server-avatar";
+import type { OpenProfile } from "./profile-dialog";
 
 const time = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
 const date = new Intl.DateTimeFormat("ru", { dateStyle: "medium" });
@@ -45,7 +46,7 @@ export function PinnedMessagesPopover({
   self?: AccountProfile;
   onJump: (messageId: string) => void;
   onUnpin: (message: Message) => void;
-  openProfile: (id: string) => void;
+  openProfile: OpenProfile;
   close: () => void;
 }) {
   const panelRef = useRef<HTMLElement>(null);
@@ -124,10 +125,15 @@ export function PinnedMessagesPopover({
                       </div>
                     )}
                     <div className="pin-card-head">
-                      <ServerAvatar user={author} />
+                      <button type="button" className="profile-avatar-button" aria-haspopup="dialog"
+                        aria-label={`Открыть профиль ${author.display_name}`}
+                        onClick={(event) => openProfile(author.id, event.currentTarget)}>
+                        <ServerAvatar user={author} />
+                      </button>
                       <div className="pin-card-meta">
                         <strong>
-                          <button type="button" className="profile-name-button" onClick={() => openProfile(author.id)}>
+                          <button type="button" className="profile-name-button" aria-haspopup="dialog"
+                            onClick={(event) => openProfile(author.id, event.currentTarget)}>
                             {author.display_name}
                           </button>
                         </strong>

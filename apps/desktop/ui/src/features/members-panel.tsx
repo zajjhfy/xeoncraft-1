@@ -4,11 +4,12 @@ import type { ChatConnection } from "../api/realtime";
 import { Button } from "../components/ui/button";
 import type { MemberSummary, VoiceSnapshot } from "../generated/protocol";
 import { activityLabels } from "./activity-status";
+import type { OpenProfile } from "./profile-dialog";
 import { ServerAvatar } from "./server-avatar";
 
 const aliasOrder = new Intl.Collator("ru", { sensitivity: "accent" });
 
-export function MembersPanel({ self, roster, loadFailed, connection, snapshot, stale, close, openProfile }: {
+export function MembersPanel({ self, roster, loadFailed, connection, snapshot, stale, close, openProfile, selectedId }: {
   self: MemberSummary;
   roster?: ReadonlyMap<string, MemberSummary>;
   loadFailed: boolean;
@@ -16,7 +17,8 @@ export function MembersPanel({ self, roster, loadFailed, connection, snapshot, s
   snapshot?: VoiceSnapshot;
   stale: boolean;
   close: () => void;
-  openProfile: (id: string) => void;
+  openProfile: OpenProfile;
+  selectedId?: string;
 }) {
   const presence = useSyncExternalStore(connection.subscribePresence, connection.getPresence);
 
@@ -48,7 +50,7 @@ export function MembersPanel({ self, roster, loadFailed, connection, snapshot, s
       {!presence && <p className="member-presence-note">Статусы подключения пока недоступны.</p>}
       {visibleGroups.map(({ id, title, entries }) => (
         <section key={id} aria-labelledby={id}>
-          <h3 className="members-group" id={id}>
+          <h3 className="members-group" id={id} data-presence={presence ? id : undefined}>
             {title}{roster && <span>{entries.length}</span>}
           </h3>
           {entries.length > 0 && (
@@ -57,18 +59,20 @@ export function MembersPanel({ self, roster, loadFailed, connection, snapshot, s
                 const activity = presence && (presence.activity.get(member.id) ?? "offline");
                 return (
                   <li key={member.id}>
-                    <ServerAvatar user={member} activity={activity} />
-                    <div className="member-details">
-                      <strong>
-                        <button type="button" className="profile-name-button" onClick={() => openProfile(member.id)}>
-                          {member.display_name}
-                        </button>
-                      </strong>
-                      {member.status && <p className="member-profile-status">{member.status}</p>}
-                      {(activity === "away" || activity === "do_not_disturb")
-                        && <p data-activity={activity}>{activityLabels[activity]}</p>}
-                      {inVoice.has(member.id) && <p>{stale ? "Был в голосовом канале" : "В голосовом канале"}</p>}
-                    </div>
+                    <button type="button" className="member-card" aria-haspopup="dialog"
+                      aria-expanded={selectedId === member.id}
+                      onClick={(event) => openProfile(member.id, event.currentTarget)}>
+                      <ServerAvatar user={member} activity={activity} />
+                      <span className="member-details">
+                        <strong>{member.display_name}</strong>
+                        {member.status && <span className="member-profile-status">{member.status}</span>}
+                        {!member.status && !inVoice.has(member.id) && (activity === "online" || activity === "offline")
+                          && <span>{activityLabels[activity]}</span>}
+                        {(activity === "away" || activity === "do_not_disturb")
+                          && <span data-activity={activity}>{activityLabels[activity]}</span>}
+                        {inVoice.has(member.id) && <span>{stale ? "Был в голосовом канале" : "В голосовом канале"}</span>}
+                      </span>
+                    </button>
                   </li>
                 );
               })}

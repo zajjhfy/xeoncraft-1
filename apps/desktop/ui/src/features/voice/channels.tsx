@@ -6,7 +6,6 @@ import type { Channel, MemberSummary, ServerProfile, VoiceSnapshot } from "../..
 import { onToggleMicrophone, setTrayMicrophone } from "../../native/desktop";
 import { ServerAvatar } from "../server-avatar";
 import { useSession } from "../session";
-import { AudioControls } from "./audio-controls";
 import { VoiceCall } from "./call";
 
 export function useVoiceRooms(connection: ChatConnection, profile: ServerProfile, token: string) {
@@ -83,7 +82,7 @@ export function VoiceChannels({ channels, voice, members, disabled, onCreate, on
               const participants = snapshot?.rooms.find((room) => room.channel_id === id)?.participants ?? [];
               return (
                 <li key={id}>
-                  <div className="channel-row">
+                  <div className="channel-row" data-active={phase !== "idle" ? "true" : undefined}>
                     <button
                       type="button" className="channel-item" aria-pressed={phase !== "idle"}
                       aria-label={phase === "idle" ? `Войти в голосовой канал ${name}` : `Выйти из канала ${name}`}
@@ -128,47 +127,35 @@ export function VoiceChannels({ channels, voice, members, disabled, onCreate, on
   );
 }
 
-export function VoiceCallStatus({ voice, channels, disabled, shortcut }: {
+export function VoiceCallStatus({ voice, channels, disabled }: {
   voice: VoiceRooms;
   channels: Channel[];
   disabled: boolean;
-  shortcut: string | null;
 }) {
   const { call, callView } = voice;
-  const { phase, ice, audio, playbackBlocked, noiseSuppression, noiseSuppressionStorageError } = callView;
+  const { phase, ice, playbackBlocked } = callView;
+  if (phase === "idle") return null;
   const name = channels.find(({ id }) => id === callView.channelId)?.name;
   return (
     <section className="voice-call" aria-label="Голос">
-      {phase !== "idle" && (
-        <>
-          <div className="voice-call-heading">
-            <span className="presence-dot" data-active={phase === "connected"} aria-hidden="true" />
-            <strong className="truncate" title={name}>{name}</strong>
-            <Button
-              variant="ghost" className="voice-leave" aria-label="Выйти из голосового"
-              disabled={disabled || phase === "leaving"} onClick={call.leave}
-            >Выйти</Button>
-          </div>
-          <p className="voice-status" role="status">{{
-            joining: "Подключаем голос…", connected: "В голосовом канале",
-            reconnecting: "Переподключаем голос…", leaving: "Выходим…",
-          }[phase]}</p>
-        </>
-      )}
+      <div className="voice-call-heading">
+        <span className="presence-dot" data-active={phase === "connected"} aria-hidden="true" />
+        <strong className="truncate" title={name}>{name}</strong>
+        <Button
+          variant="ghost" className="voice-leave" aria-label="Выйти из голосового"
+          disabled={disabled || phase === "leaving"} onClick={call.leave}
+        >Выйти</Button>
+      </div>
+      <p className="voice-status" role="status">{{
+        joining: "Подключаем голос…", connected: "В голосовом канале",
+        reconnecting: "Переподключаем голос…", leaving: "Выходим…",
+      }[phase]}</p>
       {phase === "connected" && ice && (
         <p className="voice-status" title="Выбранная пара ICE">ICE · {ice}</p>
       )}
       {phase === "connected" && playbackBlocked && (
         <Button variant="ghost" className="voice-play" onClick={call.play}>Разрешить звук</Button>
       )}
-      <details className="voice-devices">
-        <summary>Настройки голоса</summary>
-        <AudioControls
-          audio={audio} call={call} shortcut={shortcut} noiseSuppression={noiseSuppression}
-          storageError={noiseSuppressionStorageError}
-          disabled={disabled || (phase !== "idle" && phase !== "connected")}
-        />
-      </details>
     </section>
   );
 }

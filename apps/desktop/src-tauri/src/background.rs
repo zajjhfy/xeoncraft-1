@@ -1,7 +1,7 @@
-use crate::desktop::{MAIN, SETUP};
+use crate::desktop::{MAIN, SHELL};
 use protocol::native::{BackgroundInfo, NativeError, TOGGLE_MICROPHONE_EVENT, TrayMicrophone};
 use tauri::{
-    App, AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow, Window, WindowEvent, Wry,
+    App, AppHandle, Emitter, EventTarget, Manager, State, Window, WindowEvent, Wry,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
@@ -67,10 +67,7 @@ fn install_tray(app: &App) -> tauri::Result<MenuItem<Wry>> {
 }
 
 fn show_window(app: &AppHandle) {
-    if let Some(window) = app
-        .get_webview_window(MAIN)
-        .or_else(|| app.get_webview_window(SETUP))
-    {
+    if let Some(window) = app.get_window(SHELL) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -109,17 +106,13 @@ fn install_shortcut(app: &AppHandle) -> Option<&'static str> {
 }
 
 fn toggle_microphone(app: &AppHandle) {
-    if app.get_webview_window(MAIN).is_some() {
-        let _ = app.emit_to(
-            EventTarget::webview_window(MAIN),
-            TOGGLE_MICROPHONE_EVENT,
-            (),
-        );
+    if app.get_webview(MAIN).is_some() {
+        let _ = app.emit_to(EventTarget::webview(MAIN), TOGGLE_MICROPHONE_EVENT, ());
     }
 }
 
 pub(crate) fn window_event(window: &Window, event: &WindowEvent) {
-    if window.label() == MAIN
+    if window.label() == SHELL
         && matches!(event, WindowEvent::Destroyed)
         && let Some(background) = window.try_state::<Background>()
         && let Some(microphone) = &background.microphone
@@ -137,7 +130,7 @@ pub(crate) fn background_info(background: State<'_, Background>) -> BackgroundIn
 }
 
 #[tauri::command]
-pub(crate) fn hide_to_tray(window: WebviewWindow) -> Result<(), NativeError> {
+pub(crate) fn hide_to_tray(window: Window) -> Result<(), NativeError> {
     if window.app_handle().tray_by_id(TRAY).is_none() {
         return Err(NativeError::Window);
     }
@@ -167,7 +160,7 @@ pub(crate) fn set_tray_microphone(
 
 #[tauri::command]
 pub(crate) fn notify_chat_message(
-    window: WebviewWindow,
+    window: Window,
     channel: String,
     mention: bool,
 ) -> Result<(), NativeError> {

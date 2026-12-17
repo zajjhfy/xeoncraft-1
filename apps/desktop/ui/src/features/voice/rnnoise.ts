@@ -13,6 +13,8 @@ export class RnnoiseProcessor implements AudioProcessor {
   processedTrack?: MediaStreamTrack;
   private node?: RnnoiseWorkletNode;
   private source?: MediaStreamAudioSourceNode;
+  private gain?: GainNode;
+  private volume = 1;
   private context?: AudioContext;
   private ownedContext?: AudioContext;
 
@@ -27,6 +29,11 @@ export class RnnoiseProcessor implements AudioProcessor {
     // The upstream worklet initializes asynchronously without a readiness message.
     await WebAssembly.compile(wasm);
     return new RnnoiseProcessor(wasm, signal, onError);
+  }
+
+  setGain(volume: number) {
+    this.volume = volume;
+    if (this.gain) this.gain.gain.value = volume;
   }
 
   async init({ track, audioContext, localTrack }: ProcessorOptions) {
@@ -61,7 +68,9 @@ export class RnnoiseProcessor implements AudioProcessor {
       destination.channelCount = 1;
       this.processedTrack = destination.stream.getAudioTracks()[0];
       this.processedTrack.enabled = track.enabled && !localTrack?.isMuted;
-      this.node.connect(destination);
+      this.gain = context.createGain();
+      this.gain.gain.value = this.volume;
+      this.node.connect(this.gain).connect(destination);
       this.attachSource(track);
     } catch (error) {
       await this.destroy();
@@ -94,6 +103,8 @@ export class RnnoiseProcessor implements AudioProcessor {
     this.node?.disconnect();
     this.node?.destroy();
     this.node = undefined;
+    this.gain?.disconnect();
+    this.gain = undefined;
     this.processedTrack?.stop();
     this.processedTrack = undefined;
     this.context = undefined;

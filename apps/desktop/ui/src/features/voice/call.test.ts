@@ -58,6 +58,22 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("voice call", () => {
+  it("restores local microphone and output volumes and validates controls", () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key),
+      setItem: (key: string, value: string) => storage.set(key, value),
+    });
+    const call = new VoiceCall(profile, "session", vi.fn());
+    expect(call.getView().volumes).toEqual({ microphone: 100, output: 100 });
+    call.setVolume("microphone", 0);
+    call.setVolume("output", 55);
+    call.setVolume("output", 101);
+    call.setVolume("microphone", NaN);
+    const reopened = new VoiceCall(profile, "session", vi.fn());
+    expect(reopened.getView().volumes).toEqual({ microphone: 0, output: 55 });
+  });
+
   it("defaults to WebRTC and saves the selected mode across calls and client restarts", async () => {
     const storage = new Map<string, string>();
     vi.stubGlobal("localStorage", {

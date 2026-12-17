@@ -6,6 +6,7 @@ fn main() {
             "setup_info",
             "probe_server",
             "activate_server",
+            "cancel_switch",
             "desktop_bootstrap",
             "remember_session",
             "forget_session",

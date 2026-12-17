@@ -1,3 +1,4 @@
+import { Paperclip } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
 import { AVATAR_SIZE, MAX_BIO_LENGTH, MAX_DISPLAY_NAME_LENGTH, MAX_STATUS_LENGTH } from "../generated/protocol";
@@ -68,63 +69,79 @@ export function ProfileFields({ disabled, value, onChange, onPending, nickname, 
     }
   }
 
+  const avatar = (
+    <div className={user ? "avatar-field settings-avatar-field" : "avatar-field"}>
+      <label className={user ? "settings-avatar" : "field"}>
+        {user ? (
+          <>
+            {png ? <img ref={preview} width={48} height={48} alt="" /> : <ServerAvatar user={{
+              ...user, avatar_id: value.avatar?.action === "remove" ? undefined : user.avatar_id,
+            }} />}
+            <span>
+              <strong>Аватарка профиля</strong>
+              <span className="field-hint">PNG, JPEG или WebP · {dimensions} пикселей</span>
+            </span>
+            <Paperclip size={18} aria-hidden="true" />
+          </>
+        ) : <>Аватар <span className="field-hint">Необязательно · {dimensions} пикселей</span></>}
+        <input
+          className={user ? "sr-only" : undefined}
+          type="file" accept={imageTypes.join(",")} disabled={disabled}
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) void choose(file);
+          }}
+        />
+      </label>
+      {png && !user && (
+        <div className="avatar-preview">
+          <img ref={preview} width={44} height={44} alt="" />
+          <p role="status">Изображение выбрано</p>
+        </div>
+      )}
+      {value.avatar?.action === "remove" && <p role="status">Аватар будет удалён</p>}
+      {(value.avatar || user?.avatar_id) && (
+        <Button
+          className="justify-self-start" variant="ghost" disabled={disabled}
+          onClick={() => {
+            setAvatarError("");
+            onChange({ ...value, avatar: value.avatar ? undefined : { action: "remove" } });
+          }}
+        >{value.avatar ? "Отменить изменение аватара" : "Удалить аватар"}</Button>
+      )}
+      {avatarError && <p className="error" role="alert">{avatarError}</p>}
+    </div>
+  );
+
   return (
     <>
+      {user && avatar}
       <label className="field">
-        Псевдоним
+        {user ? "Отображаемое имя" : "Псевдоним"}
         <input
           autoComplete="nickname" value={value.display_name ?? ""}
           placeholder={nickname || "По умолчанию совпадает с ником"}
           onChange={(event) => onChange({ ...value, display_name: limitText(event.target.value, MAX_DISPLAY_NAME_LENGTH) })}
           disabled={disabled}
         />
+        {user && <span className="field-hint">Видно в чате и списке участников</span>}
       </label>
       <label className="field">
-        Статус <span className="field-hint">Необязательно</span>
+        Статус
         <input
           value={value.status ?? ""} disabled={disabled}
           onChange={(event) => onChange({ ...value, status: limitText(event.target.value, MAX_STATUS_LENGTH) })}
         />
       </label>
       <label className="field">
-        Описание профиля <span className="field-hint">Необязательно</span>
+        Описание профиля
         <textarea
           rows={3} value={value.bio ?? ""} disabled={disabled}
           onChange={(event) => onChange({ ...value, bio: limitText(event.target.value, MAX_BIO_LENGTH) })}
         />
       </label>
-      <div className="avatar-field">
-        {!value.avatar && user?.avatar_id && <ServerAvatar user={user} />}
-        <label className="field">
-          Аватар
-          <span className="field-hint">Необязательно · {dimensions} пикселей</span>
-          <input
-            type="file" accept={imageTypes.join(",")} disabled={disabled}
-            onChange={(event) => {
-              const file = event.currentTarget.files?.[0];
-              event.currentTarget.value = "";
-              if (file) void choose(file);
-            }}
-          />
-        </label>
-        {png && (
-          <div className="avatar-preview">
-            <img ref={preview} width={44} height={44} alt="" />
-            <p role="status">Изображение выбрано</p>
-          </div>
-        )}
-        {value.avatar?.action === "remove" && <p role="status">Аватар будет удалён</p>}
-        {(value.avatar || user?.avatar_id) && (
-          <Button
-            className="justify-self-start" variant="ghost" disabled={disabled}
-            onClick={() => {
-              setAvatarError("");
-              onChange({ ...value, avatar: value.avatar ? undefined : { action: "remove" } });
-            }}
-          >{value.avatar ? "Отменить изменение аватара" : "Удалить аватар"}</Button>
-        )}
-        {avatarError && <p className="error" role="alert">{avatarError}</p>}
-      </div>
+      {!user && avatar}
     </>
   );
 }

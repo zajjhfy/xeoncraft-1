@@ -98,7 +98,7 @@ export type ProbeResult = { origin: string, info: ServerInfo, };
 
 export type NativeError = "invalid_url" | "unreachable" | "invalid_response" | "incompatible_version" | "server_changed" | "confirmation_required" | "profile_locked" | "session_active" | "credential_store" | "local_settings" | "window" | "notification";
 
-export type SetupInfo = { origin: string | null, locked: boolean, startup_error: NativeError | null, };
+export type SetupInfo = { origin: string | null, test_origin: string, locked: boolean, startup_error: NativeError | null, can_return: boolean, };
 
 export type DesktopBootstrap = { profile: ServerProfile, token: string | null, storage_unavailable: boolean, can_change_server: boolean, };
 

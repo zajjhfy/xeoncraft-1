@@ -8,13 +8,16 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 use tauri::{
-    AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, LogicalPosition, Manager, State, WebviewUrl,
     http::{HeaderValue, StatusCode, header},
-    webview::{NewWindowResponse, PermissionKind, PermissionResponse},
+    webview::{NewWindowResponse, PermissionKind, PermissionResponse, WebviewBuilder},
+    window::WindowBuilder,
 };
 
 pub(crate) const SETUP: &str = "setup";
 pub(crate) const MAIN: &str = "main";
+pub(crate) const SHELL: &str = "xeoncraft";
+const TEST_SERVER: &str = "https://desktop-a4jgq5a.tailaf8c08.ts.net";
 
 struct Runtime {
     path: PathBuf,
@@ -27,6 +30,7 @@ struct ProfileState {
     saved: Option<SavedProfile>,
     pending: Option<ServerProfile>,
     startup_error: Option<NativeError>,
+    returning: bool,
 }
 
 impl Runtime {
@@ -50,8 +54,10 @@ fn setup_info(runtime: State<'_, Runtime>) -> Result<SetupInfo, NativeError> {
         origin: saved
             .filter(|origin| runtime.allowed(origin))
             .or_else(|| runtime.prefilled.clone()),
+        test_origin: TEST_SERVER.to_owned(),
         locked: runtime.locked,
         startup_error: state.startup_error,
+        can_return: state.returning,
     })
 }
 
@@ -108,7 +114,31 @@ async fn activate_server(
         state.startup_error = None;
         settings
     };
-    transition(&app, MAIN, Some(&settings.server.origin), Some(SETUP))
+    transition(&app, MAIN, Some(&settings.server.origin), Some(SETUP))?;
+    runtime.state()?.returning = false;
+    Ok(())
+}
+
+#[tauri::command]
+async fn cancel_switch(app: AppHandle, runtime: State<'_, Runtime>) -> Result<(), NativeError> {
+    let server = {
+        let state = runtime.state()?;
+        state
+            .saved
+            .as_ref()
+            .filter(|_| state.returning)
+            .map(|saved| saved.server.clone())
+            .ok_or(NativeError::ConfirmationRequired)?
+    };
+    let result = probe::server(server.origin.clone()).await?;
+    if result.info.server_id != server.server_id {
+        return Err(NativeError::ServerChanged);
+    }
+    transition(&app, MAIN, Some(&server.origin), Some(SETUP))?;
+    let mut state = runtime.state()?;
+    state.pending = None;
+    state.returning = false;
+    Ok(())
 }
 
 #[tauri::command]
@@ -193,8 +223,13 @@ async fn switch_server(app: AppHandle, runtime: State<'_, Runtime>) -> Result<()
             return Err(NativeError::SessionActive);
         }
         state.pending = None;
+        state.returning = true;
     }
-    transition(&app, SETUP, None, Some(MAIN))
+    if let Err(error) = transition(&app, SETUP, None, Some(MAIN)) {
+        runtime.state()?.returning = false;
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn local_app_url(url: &url::Url) -> bool {
@@ -242,13 +277,11 @@ fn transition(
     origin: Option<&str>,
     previous: Option<&str>,
 ) -> Result<(), NativeError> {
+    let window = app.get_window(SHELL).ok_or(NativeError::Window)?;
     let main = label == MAIN && origin.is_some();
     let origin = origin.map(str::to_owned);
-    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
-        .title("Xeoncraft")
-        .inner_size(980.0, 660.0)
-        .min_inner_size(570.0, 490.0)
-        .visible(false)
+    let view = WebviewBuilder::new(label, WebviewUrl::App("index.html".into()))
+        .auto_resize()
         .use_https_scheme(true)
         .on_navigation(local_app_url)
         .on_new_window(|_, _| NewWindowResponse::Deny)
@@ -283,32 +316,34 @@ fn transition(
                     .into();
             }
         });
-    // Match the native probe's direct connection in both Windows WebViews.
+    // Both child views share one WebView2 environment and must use identical arguments.
     #[cfg(target_os = "windows")]
-    let window = {
+    let view = {
         let flags = concat!(
             "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection ",
-            "--autoplay-policy=no-user-gesture-required --no-proxy-server",
+            "--autoplay-policy=no-user-gesture-required --no-proxy-server ",
+            "--disable-background-timer-throttling",
         );
-        if main {
-            window
-                .additional_browser_args(&format!("{flags} --disable-background-timer-throttling"))
-        } else {
-            window.additional_browser_args(flags)
-        }
+        view.additional_browser_args(flags)
     };
     #[cfg(target_os = "macos")]
-    let window = if main {
-        window.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+    let view = if main {
+        view.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
     } else {
-        window
+        view
     };
-    let window: WebviewWindow = window.build().map_err(|_| NativeError::Window)?;
-    if let Some(old) = previous.and_then(|label| app.get_webview_window(label)) {
-        old.destroy().map_err(|_| NativeError::Window)?;
+    let size = window.inner_size().map_err(|_| NativeError::Window)?;
+    let view = window
+        .add_child(view, LogicalPosition::new(0.0, 0.0), size)
+        .map_err(|_| NativeError::Window)?;
+    if let Some(old) = previous.and_then(|label| app.get_webview(label))
+        && old.close().is_err()
+    {
+        let _ = view.close();
+        return Err(NativeError::Window);
     }
     window.show().map_err(|_| NativeError::Window)?;
-    let _ = window.set_focus();
+    let _ = view.set_focus();
     Ok(())
 }
 
@@ -355,8 +390,15 @@ pub fn run() {
                     saved: saved.clone(),
                     pending: None,
                     startup_error,
+                    returning: false,
                 }),
             });
+            WindowBuilder::new(app, SHELL)
+                .title("Xeoncraft")
+                .inner_size(980.0, 660.0)
+                .min_inner_size(570.0, 490.0)
+                .visible(false)
+                .build()?;
             background::setup(app);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -371,6 +413,7 @@ pub fn run() {
             setup_info,
             probe_server,
             activate_server,
+            cancel_switch,
             desktop_bootstrap,
             remember_session,
             forget_session,

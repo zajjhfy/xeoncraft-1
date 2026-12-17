@@ -1,5 +1,6 @@
 import { Room, supportsAudioOutputSelection } from "livekit-client";
 import type { LocalAudioTrack, RemoteTrack } from "livekit-client";
+import { MicrophoneGain } from "./microphone-gain";
 import type { NoiseSuppressionMode } from "./noise-suppression";
 
 type DeviceKind = "audioinput" | "audiooutput";
@@ -20,6 +21,9 @@ export type AudioView = {
   error?: string;
   noiseSuppressionError?: string;
 };
+
+export type VolumeLevels = { output: number; microphone: number };
+export const defaultVolumes: VolumeLevels = { output: 100, microphone: 100 };
 
 function choices(devices: MediaDeviceInfo[], kind: DeviceKind): Device[] {
   const noun = kind === "audioinput" ? "Микрофон" : "Выход";
@@ -49,6 +53,7 @@ export class VoiceAudio {
     private readonly signal: AbortSignal,
     private readonly report: (view: AudioView) => void,
     private noiseSuppression: NoiseSuppressionMode = "standard",
+    private volumes: VolumeLevels = defaultVolumes,
   ) {}
 
   async start(microphone: LocalAudioTrack, mutedForSetup = false) {
@@ -71,6 +76,7 @@ export class VoiceAudio {
     if (this.signal.aborted || this.elements.has(track)) return;
     const element = track.attach();
     element.muted = this.view.deafened;
+    element.volume = this.volumes.output / 100;
     this.elements.set(track, element);
     document.body.append(element);
   }
@@ -94,6 +100,21 @@ export class VoiceAudio {
     this.update({ deafened });
   }
 
+  setVolumes(volumes: VolumeLevels) {
+    const applyMicrophone = volumes.microphone !== this.volumes.microphone;
+    this.volumes = volumes;
+    if (this.signal.aborted) return;
+    for (const element of this.elements.values()) element.volume = volumes.output / 100;
+    if (applyMicrophone && this.microphone) {
+      const processor = this.microphone.getProcessor();
+      if (processor && "setGain" in processor && typeof processor.setGain === "function") {
+        processor.setGain(volumes.microphone / 100);
+      } else {
+        void this.enqueue(() => this.applyMicrophoneGain(), "Не удалось изменить громкость микрофона.");
+      }
+    }
+  }
+
   toggleMute() {
     if (!this.microphone || this.signal.aborted) return;
     this.desiredMuted = !this.desiredMuted;
@@ -115,7 +136,10 @@ export class VoiceAudio {
       if (this.view.outputSelectable && this.view.output !== DEFAULT) {
         await this.setOutput(this.view.output);
       }
-      for (const element of this.elements.values()) element.muted = this.view.deafened;
+      for (const element of this.elements.values()) {
+        element.muted = this.view.deafened;
+        element.volume = this.volumes.output / 100;
+      }
       void this.refreshDevices();
     }, "Не удалось восстановить настройки звука.");
   }
@@ -206,7 +230,7 @@ export class VoiceAudio {
       return;
     }
     try {
-      if (!microphone.getProcessor()) {
+      if (microphone.getProcessor()?.name !== "rnnoise") {
         const { RnnoiseProcessor } = await import("./rnnoise");
         const processor = await RnnoiseProcessor.create(this.signal, () => {
           void this.enqueue(async () => {
@@ -217,6 +241,7 @@ export class VoiceAudio {
           }, NOISE_SUPPRESSION_ERROR);
         });
         this.signal.throwIfAborted();
+        processor.setGain(this.volumes.microphone / 100);
         await microphone.setProcessor(processor);
       }
       this.signal.throwIfAborted();
@@ -232,7 +257,20 @@ export class VoiceAudio {
   private async setWebRtcSuppression(microphone: LocalAudioTrack, enabled: boolean) {
     await this.setCaptureSuppression(microphone, enabled);
     this.signal.throwIfAborted();
-    if (microphone.getProcessor()) await microphone.stopProcessor();
+    if (microphone.getProcessor()?.name === "rnnoise") await microphone.stopProcessor();
+    await this.applyMicrophoneGain();
+  }
+
+  private async applyMicrophoneGain() {
+    const microphone = this.microphone;
+    if (!microphone || this.signal.aborted) return;
+    const processor = microphone.getProcessor();
+    const gain = this.volumes.microphone / 100;
+    if (processor && "setGain" in processor && typeof processor.setGain === "function") {
+      processor.setGain(gain);
+    } else if (!processor && gain !== 1) {
+      await microphone.setProcessor(new MicrophoneGain(gain));
+    }
   }
 
   private async setCaptureSuppression(microphone: LocalAudioTrack, enabled: boolean) {

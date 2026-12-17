@@ -1,6 +1,6 @@
 {
   "identifier": "setup",
   "description": "Set up one server profile",
-  "windows": ["setup"],
-  "permissions": ["allow-setup-info", "allow-probe-server", "allow-activate-server"]
+  "webviews": ["setup"],
+  "permissions": ["allow-setup-info", "allow-probe-server", "allow-activate-server", "allow-cancel-switch"]
 }

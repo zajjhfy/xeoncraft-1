@@ -74,26 +74,29 @@ export function CreateChannelDialog({ initialKind, profile, token, onCreated, cl
         ><X size={18} aria-hidden="true" /></Button>
       </header>
       <form className="space-y-4" onSubmit={submit}>
-        <div className="grid grid-cols-2 gap-2" role="group" aria-label="Тип канала">
+        <div className="settings-option-row" role="group" aria-label="Тип канала">
           <Button
-            variant={kind === "text" ? "primary" : "ghost"}
+            variant="ghost"
             aria-pressed={kind === "text"} disabled={saving}
             onClick={() => setKind("text")}
           ><Hash size={15} aria-hidden="true" />Текстовый</Button>
           <Button
-            variant={kind === "voice" ? "primary" : "ghost"}
+            variant="ghost"
             aria-pressed={kind === "voice"} disabled={saving}
             onClick={() => setKind("voice")}
           ><Volume2 size={15} aria-hidden="true" />Голосовой</Button>
         </div>
         <label className="field">
           Название канала
-          <input
-            autoFocus required maxLength={MAX_CHANNEL_NAME_LENGTH} disabled={saving}
-            placeholder={kind === "text" ? "например, новости" : "например, Игровая"}
-            value={name} onChange={(event) => setName(event.target.value)}
-            aria-describedby="create-channel-hint"
-          />
+          <span className="channel-name-field">
+            {kind === "text" ? <Hash size={15} aria-hidden="true" /> : <Volume2 size={15} aria-hidden="true" />}
+            <input
+              autoFocus required maxLength={MAX_CHANNEL_NAME_LENGTH} disabled={saving}
+              placeholder={kind === "text" ? "например, новости" : "например, Игровая"}
+              value={name} onChange={(event) => setName(event.target.value)}
+              aria-describedby="create-channel-hint"
+            />
+          </span>
           <span id="create-channel-hint" className="field-hint">До {MAX_CHANNEL_NAME_LENGTH} символов.</span>
         </label>
         {error && <p className="error" role="alert">{error}</p>}

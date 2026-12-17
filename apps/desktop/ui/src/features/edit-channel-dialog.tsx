@@ -118,25 +118,31 @@ export function EditChannelDialog({ channel, profile, token, onUpdated, onDelete
       onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
     >
       <header>
-        <h1 id="edit-channel-title">Настройка канала</h1>
+        <div className="channel-dialog-title">
+          <div className="dialog-icon">
+            {channel.kind === "text" ? <Hash size={18} aria-hidden="true" /> : <Volume2 size={18} aria-hidden="true" />}
+          </div>
+          <div>
+            <h1 id="edit-channel-title">Настройка канала</h1>
+            <p>{channel.kind === "text" ? "Текстовый канал" : "Голосовой канал"}</p>
+          </div>
+        </div>
         <Button
           variant="ghost" className="profile-close" aria-label="Закрыть" disabled={busy}
           onClick={() => dialog.current?.close()}
         ><X size={18} aria-hidden="true" /></Button>
       </header>
-      <p className="channel-kind-badge">
-        {channel.kind === "text"
-          ? <><Hash size={14} aria-hidden="true" />Текстовый канал</>
-          : <><Volume2 size={14} aria-hidden="true" />Голосовой канал</>}
-      </p>
-      <form className="mt-4 space-y-4" onSubmit={submit}>
+      <form className="space-y-4" onSubmit={submit}>
         <label className="field">
           Название канала
-          <input
-            autoFocus required maxLength={MAX_CHANNEL_NAME_LENGTH} disabled={busy}
-            value={name} onChange={(event) => setName(event.target.value)}
-            aria-describedby="edit-channel-name-hint"
-          />
+          <span className="channel-name-field">
+            {channel.kind === "text" ? <Hash size={15} aria-hidden="true" /> : <Volume2 size={15} aria-hidden="true" />}
+            <input
+              autoFocus required maxLength={MAX_CHANNEL_NAME_LENGTH} disabled={busy}
+              value={name} onChange={(event) => setName(event.target.value)}
+              aria-describedby="edit-channel-name-hint"
+            />
+          </span>
           <span id="edit-channel-name-hint" className="field-hint">До {MAX_CHANNEL_NAME_LENGTH} символов.</span>
         </label>
         <label className="field">

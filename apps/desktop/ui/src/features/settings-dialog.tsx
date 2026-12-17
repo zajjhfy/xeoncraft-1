@@ -1,0 +1,162 @@
+import { Mic, Settings, Users, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
+import { HttpError } from "../api/client";
+import { Button } from "../components/ui/button";
+import type { AccountProfile, UpdateProfileRequest } from "../generated/protocol";
+import { ProfileFields } from "./profile-fields";
+import { ServerAvatar } from "./server-avatar";
+import { useSession } from "./session";
+import { AudioControls } from "./voice/audio-controls";
+import type { VoiceCall } from "./voice/call";
+
+const sections = {
+  profile: { title: "Профиль", description: "Аватар, имя, статус и описание для участников сервера", Icon: Users },
+  voice: { title: "Голос", description: "Устройства ввода и вывода, громкость и шумоподавление", Icon: Mic },
+  appearance: { title: "Внешний вид", description: "Тема оформления", Icon: Settings },
+};
+type Section = keyof typeof sections;
+
+export function SettingsDialog({ user, call, view, shortcut, deafenShortcut, contrast, setContrast, close }: {
+  user: AccountProfile;
+  call: VoiceCall;
+  view: ReturnType<VoiceCall["getView"]>;
+  shortcut: string | null;
+  deafenShortcut: string;
+  contrast: boolean;
+  setContrast: (contrast: boolean) => void;
+  close: () => void;
+}) {
+  const panel = useRef<HTMLDialogElement>(null);
+  const [section, setSection] = useState<Section>("profile");
+  const [busy, setBusy] = useState(false);
+  const { title, description } = sections[section];
+
+  useEffect(() => {
+    panel.current?.showModal();
+  }, []);
+
+  return (
+    <dialog ref={panel} className="settings-dialog" aria-labelledby="settings-title" onClose={close}
+      onCancel={(event) => {
+        event.stopPropagation();
+        if (busy) event.preventDefault();
+      }}
+      onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
+      <div className="settings-layout">
+        <aside className="settings-sidebar">
+          <nav aria-label="Настройки">
+            <p>Настройки</p>
+            {(Object.keys(sections) as Section[]).map((id) => {
+              const { Icon, title } = sections[id];
+              return (
+                <button key={id} type="button" aria-pressed={section === id} disabled={busy}
+                  onClick={() => setSection(id)}>
+                  <Icon size={17} aria-hidden="true" />{title}
+                </button>
+              );
+            })}
+          </nav>
+          <div className="settings-identity">
+            <ServerAvatar user={user} />
+            <div><strong>{user.display_name}</strong><small>@{user.nickname}</small></div>
+          </div>
+        </aside>
+        <section className="settings-panel">
+          <header className="settings-header">
+            <div><h1 id="settings-title">{title}</h1><p>{description}</p></div>
+            <Button className="access-action" variant="ghost" aria-label="Закрыть настройки" disabled={busy}
+              onClick={() => panel.current?.close()}><X size={18} aria-hidden="true" /></Button>
+          </header>
+          <div className="settings-body">
+            <div hidden={section !== "profile"}>
+              <EditProfile user={user} onBusy={setBusy} />
+            </div>
+            {section === "voice" && (
+              <AudioControls view={view} call={call} shortcut={shortcut} deafenShortcut={deafenShortcut}
+                disabled={view.phase !== "idle" && view.phase !== "connected"} />
+            )}
+            {section === "appearance" && (
+              <fieldset className="settings-options theme-options">
+                <legend>Тема оформления</legend>
+                <div className="settings-option-row">
+                  <Button variant="ghost" aria-pressed={!contrast} onClick={() => setContrast(false)}>
+                    <span aria-hidden="true" />Тёмная · Лес
+                  </Button>
+                  <Button variant="ghost" aria-pressed={contrast} onClick={() => setContrast(true)}>
+                    <span aria-hidden="true" />Контрастная
+                  </Button>
+                </div>
+              </fieldset>
+            )}
+          </div>
+        </section>
+      </div>
+    </dialog>
+  );
+}
+
+function EditProfile({ user, onBusy }: { user: AccountProfile; onBusy: (busy: boolean) => void }) {
+  const save = useSession((state) => state.saveProfile);
+  const baseline = {
+    display_name: user.display_name === user.nickname ? "" : user.display_name,
+    status: user.status ?? "",
+    bio: user.bio ?? "",
+  };
+  const [draft, setDraft] = useState<UpdateProfileRequest>({});
+  const values = { ...baseline, ...draft };
+  const [saving, setSaving] = useState(false);
+  const [preparingAvatar, setPreparingAvatar] = useState(false);
+  const [feedback, setFeedback] = useState<{ error: boolean; message: string }>();
+
+  function edit(next: UpdateProfileRequest) {
+    setFeedback(undefined);
+    const changed: UpdateProfileRequest = { avatar: next.avatar };
+    if (next.display_name !== baseline.display_name) changed.display_name = next.display_name;
+    if (next.status !== baseline.status) changed.status = next.status;
+    if (next.bio !== baseline.bio) changed.bio = next.bio;
+    setDraft(changed);
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving || preparingAvatar) return;
+    setSaving(true);
+    onBusy(true);
+    setFeedback(undefined);
+    try {
+      await save(values);
+      setDraft({});
+      setFeedback({ error: false, message: "Профиль сохранён." });
+    } catch (failure) {
+      setFeedback({
+        error: true,
+        message: failure instanceof HttpError && failure.code === "INVALID_AVATAR"
+          ? "Сервер отклонил изображение. Выберите другой файл."
+          : "Не удалось сохранить профиль. Проверьте поля и повторите.",
+      });
+    } finally {
+      setSaving(false);
+      onBusy(false);
+    }
+  }
+
+  return (
+    <form className="settings-profile-form" onSubmit={submit}>
+      <ProfileFields
+        user={user} nickname={user.nickname} value={values} onChange={edit}
+        onPending={(pending) => { setPreparingAvatar(pending); onBusy(pending); }}
+        disabled={saving || preparingAvatar}
+      />
+      {feedback && <p className={feedback.error ? "error" : "notice"} role={feedback.error ? "alert" : "status"}>
+        {feedback.message}
+      </p>}
+      <footer>
+        <span>Постоянный ник · @{user.nickname}</span>
+        <Button type="submit" disabled={saving || preparingAvatar}>
+          {saving ? "Сохраняем…" : "Сохранить"}
+        </Button>
+      </footer>
+    </form>
+  );
+}

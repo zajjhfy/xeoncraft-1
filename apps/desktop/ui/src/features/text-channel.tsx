@@ -20,6 +20,7 @@ import { ChatImage, checkImageFiles, DraftImagePreview, encodeImage, imageFileAc
 import type { DraftImage } from "./message-images";
 import { PinnedMessagesPopover } from "./pinned-messages-popover";
 import { ServerAvatar } from "./server-avatar";
+import type { OpenProfile } from "./profile-dialog";
 import { useSession } from "./session";
 import { useTemporaryError } from "./use-temporary-error";
 
@@ -55,7 +56,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   connection: ChatConnection;
   notifications: ChatNotifications;
   toolbar: ReactNode;
-  openProfile: (id: string) => void;
+  openProfile: OpenProfile;
 }) {
   const expireSession = useSession((state) => state.expireSession);
   const self = useSession((state) => state.data?.user);
@@ -548,7 +549,8 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                     <div className="chat-pin-notice">
                       <Pin size={15} aria-hidden="true" />
                       <p>
-                        <button type="button" className="profile-name-button" onClick={() => openProfile(author.id)}>
+                        <button type="button" className="profile-name-button" aria-haspopup="dialog"
+                          onClick={(event) => openProfile(author.id, event.currentTarget)}>
                           {author.display_name}
                         </button>
                         {" закрепляет "}
@@ -581,7 +583,11 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                   {dateLabel}
                   <article id={`message-${message.id}`}
                     className={mentioned ? "chat-message chat-message-mentioned" : "chat-message"} tabIndex={-1}>
-                    <ServerAvatar user={author} />
+                    <button type="button" className="profile-avatar-button" aria-haspopup="dialog"
+                      aria-label={`Открыть профиль ${author.display_name}`}
+                      onClick={(event) => openProfile(author.id, event.currentTarget)}>
+                      <ServerAvatar user={author} />
+                    </button>
                     <div>
                       {reply?.status === "deleted" && (
                         <div className="chat-reply is-deleted">
@@ -597,7 +603,8 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                       <div className="chat-message-meta">
                         {mentioned && <span className="sr-only">Вас упомянули</span>}
                         <strong>
-                          <button type="button" className="profile-name-button" onClick={() => openProfile(author.id)}>
+                          <button type="button" className="profile-name-button" aria-haspopup="dialog"
+                            onClick={(event) => openProfile(author.id, event.currentTarget)}>
                             {author.display_name}
                           </button>
                         </strong>

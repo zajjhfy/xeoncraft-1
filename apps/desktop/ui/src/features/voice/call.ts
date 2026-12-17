@@ -2,8 +2,8 @@ import { createLocalAudioTrack, Room, RoomEvent, setLogLevel, Track } from "live
 import type { LocalAudioTrack } from "livekit-client";
 import { HttpError, voiceToken } from "../../api/client";
 import type { ServerProfile } from "../../generated/protocol";
-import { VoiceAudio } from "./audio";
-import type { AudioView } from "./audio";
+import { defaultVolumes, VoiceAudio } from "./audio";
+import type { AudioView, VolumeLevels } from "./audio";
 import { readNoiseSuppression, saveNoiseSuppression } from "./noise-suppression";
 import type { NoiseSuppressionMode } from "./noise-suppression";
 
@@ -26,6 +26,21 @@ type Call = {
 };
 
 const IDLE: CallView = { phase: "idle" };
+const volumeStorageKey = "xeoncraft.voice.volumes";
+
+function readVolumes(): VolumeLevels {
+  try {
+    const saved: Partial<VolumeLevels> | null = JSON.parse(localStorage.getItem(volumeStorageKey) ?? "null");
+    const level = (value: unknown) =>
+      typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 100 ? value : 100;
+    return {
+      output: level(saved?.output),
+      microphone: level(saved?.microphone),
+    };
+  } catch {
+    return defaultVolumes;
+  }
+}
 
 export function selectedIcePair(stats: RTCStatsReport | undefined): string | undefined {
   if (!stats) return undefined;
@@ -56,7 +71,12 @@ export class VoiceCall {
   private readonly listeners = new Set<() => void>();
   private noiseSuppression = readNoiseSuppression();
   private noiseSuppressionStorageError = false;
-  private view = { ...IDLE, noiseSuppression: this.noiseSuppression, noiseSuppressionStorageError: false };
+  private volumes = readVolumes();
+  private volumeStorageError = false;
+  private view = {
+    ...IDLE, noiseSuppression: this.noiseSuppression, noiseSuppressionStorageError: false,
+    volumes: this.volumes, volumeStorageError: false,
+  };
   private current?: Call;
 
   constructor(
@@ -86,7 +106,7 @@ export class VoiceCall {
     const { signal } = scope;
     const noiseSuppression = this.noiseSuppression;
     const audio = new VoiceAudio(
-      room, signal, (view) => this.update({ ...this.view, audio: view }), noiseSuppression,
+      room, signal, (view) => this.update({ ...this.view, audio: view }), noiseSuppression, this.volumes,
     );
     const call: Call = { channelId, room, scope, audio };
     this.current = call;
@@ -133,7 +153,7 @@ export class VoiceCall {
       signaling.protocol = "wss:";
       await room.connect(signaling.toString(), grant.token);
       signal.throwIfAborted();
-      const mutedForSetup = noiseSuppression === "rnnoise";
+      const mutedForSetup = noiseSuppression === "rnnoise" || this.volumes.microphone !== 100;
       if (mutedForSetup) await microphone.mute();
       signal.throwIfAborted();
       await room.localParticipant.publishTrack(microphone, { source: Track.Source.Microphone });
@@ -165,6 +185,19 @@ export class VoiceCall {
   toggleMute = () => this.current?.audio.toggleMute();
   toggleDeafen = () => this.current?.audio.toggleDeafen();
   selectAudio = (kind: "audioinput" | "audiooutput", id: string) => this.current?.audio.select(kind, id);
+
+  setVolume = (kind: keyof VolumeLevels, value: number) => {
+    if (!Number.isInteger(value) || value < 0 || value > 100) return;
+    this.volumes = { ...this.volumes, [kind]: value };
+    try {
+      localStorage.setItem(volumeStorageKey, JSON.stringify(this.volumes));
+      this.volumeStorageError = false;
+    } catch {
+      this.volumeStorageError = true;
+    }
+    this.current?.audio.setVolumes(this.volumes);
+    this.update(this.view);
+  };
 
   selectNoiseSuppression = (mode: NoiseSuppressionMode) => {
     if (this.view.phase !== "idle" && this.view.phase !== "connected") return;
@@ -203,6 +236,8 @@ export class VoiceCall {
       ...view,
       noiseSuppression: this.noiseSuppression,
       noiseSuppressionStorageError: this.noiseSuppressionStorageError,
+      volumes: this.volumes,
+      volumeStorageError: this.volumeStorageError,
     };
     for (const listener of this.listeners) listener();
   }

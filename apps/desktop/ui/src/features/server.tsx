@@ -1,5 +1,5 @@
 import { ArrowRight, ChevronDown, Hash, KeyRound, LogOut, Minimize2, Plus, Search, Server, Settings, Users } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
 import serverMark from "../assets/xeoncraft-mark.svg?no-inline";
 import { Button } from "../components/ui/button";
@@ -17,14 +17,19 @@ import { EditChannelDialog } from "./edit-channel-dialog";
 import { useMemberDirectory } from "./member-directory";
 import { MembersPanel } from "./members-panel";
 import { ProfileDialog } from "./profile-dialog";
+import type { OpenProfile } from "./profile-dialog";
 import { ProfileFields } from "./profile-fields";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
+import { SettingsDialog } from "./settings-dialog";
 import { TextChannel } from "./text-channel";
 import { useVoiceRooms, VoiceCallStatus, VoiceChannels, VoiceQuickControls } from "./voice/channels";
 
 const informationSlugs = new Set(["rules", "announcements"]);
 const activityModes: ActivityMode[] = ["online", "invisible", "do_not_disturb"];
+const deafenUsesMeta = navigator.userAgent.includes("Macintosh");
+const deafenShortcut = deafenUsesMeta ? "⌘⇧D" : "Ctrl+Shift+D";
+const themeKey = "xeoncraft.theme";
 
 function SignIn() {
   const { desktop, busy, error, notice, signIn } = useSession();
@@ -65,18 +70,24 @@ function SignIn() {
   const disabled = busy || switching || preparingAvatar;
   return (
     <main className="dialog-page">
-      <section className="dialog-card" aria-labelledby="access-title">
-        <div className="dialog-icon"><KeyRound size={23} aria-hidden="true" /></div>
-        <h1 id="access-title">Вход на сервер</h1>
-        <p className="break-all">{desktop?.profile.origin}</p>
-        <div className="mt-6 grid grid-cols-2 gap-2" role="group" aria-label="Назначение кода">
+      <section className="dialog-card access-card" aria-labelledby="access-title">
+        <header className="access-header">
+          <div className="dialog-icon"><KeyRound size={19} aria-hidden="true" /></div>
+          {desktop?.can_change_server && (
+            <Button className="access-action" variant="ghost" aria-label="Выбор сервера" title="Выбор сервера"
+              onClick={change} disabled={disabled}><Settings size={17} aria-hidden="true" /></Button>
+          )}
+          <h1 id="access-title">Вход на сервер</h1>
+        </header>
+        <div className="access-body">
+        <div className="settings-option-row" role="group" aria-label="Назначение кода">
           <Button
-            variant={purpose === "registration" ? "primary" : "ghost"}
+            variant="ghost"
             aria-pressed={purpose === "registration"} disabled={disabled}
             onClick={() => { setPurpose("registration"); setCode(""); }}
           >Регистрация</Button>
           <Button
-            variant={purpose === "device_login" ? "primary" : "ghost"}
+            variant="ghost"
             aria-pressed={purpose === "device_login"} disabled={disabled}
             onClick={() => { setPurpose("device_login"); setCode(""); }}
           >Есть аккаунт</Button>
@@ -100,10 +111,15 @@ function SignIn() {
                 />
                 <span id="nickname-hint" className="field-hint">3–32 латинские буквы, цифры или знак подчёркивания. Сменить ник после регистрации нельзя.</span>
               </label>
-              <ProfileFields
-                nickname={nickname.trim().toLowerCase()} value={details} onChange={setDetails}
-                onPending={setPreparingAvatar} disabled={disabled}
-              />
+              <details className="registration-profile">
+                <summary>Добавить данные профиля</summary>
+                <div className="mt-3 space-y-3">
+                  <ProfileFields
+                    nickname={nickname.trim().toLowerCase()} value={details} onChange={setDetails}
+                    onPending={setPreparingAvatar} disabled={disabled}
+                  />
+                </div>
+              </details>
             </>
           )}
           {(error || switchError) && <p className="error" role="alert">{switchError || error}</p>}
@@ -115,11 +131,7 @@ function SignIn() {
             {busy ? "Входим…" : purpose === "registration" ? "Создать аккаунт" : "Войти"}<ArrowRight size={17} aria-hidden="true" />
           </Button>
         </form>
-        {desktop?.can_change_server && (
-          <Button variant="ghost" className="mt-3 w-full" onClick={change} disabled={disabled}>
-            Сменить сервер
-          </Button>
-        )}
+        </div>
       </section>
     </main>
   );
@@ -151,7 +163,7 @@ function TextChannels({ title, channels, activeId, select, disabled, onCreate, o
         <ul className="channel-list">
           {channels.map((channel) => (
             <li key={channel.id}>
-              <div className="channel-row">
+              <div className="channel-row" data-active={channel.id === activeId ? "true" : undefined}>
                 <button
                   type="button" className="channel-item" aria-pressed={channel.id === activeId}
                   onClick={() => select(channel.id)}
@@ -175,7 +187,7 @@ function TextChannels({ title, channels, activeId, select, disabled, onCreate, o
   );
 }
 
-function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvailable, hide, signOut }: {
+function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvailable, hide, signOut, contrast, setContrast }: {
   data: Bootstrap;
   profile: ServerProfile;
   token: string;
@@ -184,6 +196,8 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
   trayAvailable?: boolean;
   hide: () => void;
   signOut: () => void;
+  contrast: boolean;
+  setContrast: (contrast: boolean) => void;
 }) {
   const expireSession = useSession((state) => state.expireSession);
   const syncUser = useSession((state) => state.syncUser);
@@ -199,7 +213,12 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
     return initial ? [initial.id] : [];
   });
   const [membersOpen, setMembersOpen] = useState(() => window.matchMedia("(min-width: 1150px)").matches);
-  const [profileId, setProfileId] = useState<string>();
+  const [profileCard, setProfileCard] = useState<{ id: string; anchor: HTMLButtonElement }>();
+  const [settingsAnchor, setSettingsAnchor] = useState<HTMLButtonElement>();
+  const closeProfile = useCallback(() => setProfileCard(undefined), []);
+  const openProfile: OpenProfile = (id, anchor) => {
+    setProfileCard((previous) => previous?.anchor === anchor ? undefined : { id, anchor });
+  };
   const [createKind, setCreateKind] = useState<ChannelKind>();
   const [editingChannelId, setEditingChannelId] = useState<string>();
   const membersToggle = useRef<HTMLButtonElement>(null);
@@ -255,6 +274,7 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
     };
   }, [connection, data.user.id, expireSession, profile, syncUser, token]);
   function select(id: string) {
+    closeProfile();
     setActiveId(id);
     setOpenedIds((opened) => opened.includes(id) ? opened : [...opened, id]);
   }
@@ -269,6 +289,7 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
   }
 
   function closeMembers() {
+    closeProfile();
     setMembersOpen(false);
     membersToggle.current?.focus();
   }
@@ -292,6 +313,11 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
       className={membersOpen ? "chat-workspace members-open" : "chat-workspace"}
       onKeyDown={(event) => {
         if (event.key === "Escape" && membersOpen && !event.nativeEvent.isComposing) closeMembers();
+        if (voice.callView.audio && event.code === "KeyD" && event.shiftKey && !event.altKey
+          && (deafenUsesMeta ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) {
+          event.preventDefault();
+          if (!event.repeat) voice.call.toggleDeafen();
+        }
       }}
     >
       <header className="server-brand">
@@ -339,11 +365,19 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
           />
         </nav>
         <footer className="sidebar-footer">
-          <VoiceCallStatus voice={voice} channels={voiceChannels} disabled={disabled} shortcut={shortcut} />
+          <VoiceCallStatus voice={voice} channels={voiceChannels} disabled={disabled} />
           <div className="server-profile">
-            <ServerAvatar user={self} activity={activity} />
+            <button type="button" className="profile-avatar-button" aria-label="Открыть свой профиль"
+              aria-haspopup="dialog" disabled={disabled} onClick={(event) => openProfile(self.id, event.currentTarget)}>
+              <ServerAvatar user={self} activity={activity} />
+            </button>
             <div className="profile-identity">
-              <strong title={self.display_name}>{self.display_name}</strong>
+              <strong>
+                <button type="button" className="profile-name-button" title={self.display_name} aria-haspopup="dialog"
+                  disabled={disabled} onClick={(event) => openProfile(self.id, event.currentTarget)}>
+                  {self.display_name}
+                </button>
+              </strong>
               <select
                 className="activity-select" aria-label="Статус активности" title={activityLabels[activity]}
                 data-activity={activity} value={activity} disabled={disabled || !presence?.ownMode}
@@ -360,12 +394,6 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
             </div>
             <div className="profile-actions">
               <VoiceQuickControls voice={voice} />
-              <Button
-                variant="ghost" className="profile-action" aria-label="Настройки профиля" title="Настройки профиля"
-                disabled={disabled} onClick={() => setProfileId(data.user.id)}
-              >
-                <Settings size={15} aria-hidden="true" />
-              </Button>
             </div>
           </div>
         </footer>
@@ -384,7 +412,7 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
           members={members}
           active={channel.id === effectiveActiveId} disabled={disabled} connection={connection} notifications={notifications}
           toolbar={channel.id === effectiveActiveId ? toolbar : null}
-          openProfile={setProfileId}
+          openProfile={openProfile}
         />
       ))}
       {membersOpen && (
@@ -392,14 +420,29 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
           <button type="button" className="members-scrim" tabIndex={-1} aria-label="Закрыть панель участников" onClick={closeMembers} />
           <MembersPanel
             self={self} roster={members} loadFailed={loadFailed} connection={connection} snapshot={voice.snapshot}
-            stale={voice.stale} close={closeMembers} openProfile={setProfileId}
+            stale={voice.stale} close={closeMembers} openProfile={openProfile} selectedId={profileCard?.id}
           />
         </>
       )}
-      {profileId && (
+      {profileCard && (
         <ProfileDialog
-          key={profileId} id={profileId} selfId={data.user.id} profile={profile} token={token} connection={connection}
-          close={() => setProfileId(undefined)}
+          key={profileCard.id} id={profileCard.id} anchor={profileCard.anchor}
+          activity={profileCard.id === self.id ? activity : presence?.activity.get(profileCard.id) ?? "offline"}
+          profile={profile} token={token} connection={connection} close={closeProfile}
+          settings={profileCard.id === self.id && !disabled ? () => {
+            setSettingsAnchor(profileCard.anchor);
+            closeProfile();
+          } : undefined}
+        />
+      )}
+      {settingsAnchor && (
+        <SettingsDialog
+          user={data.user} call={voice.call} view={voice.callView} shortcut={shortcut}
+          deafenShortcut={deafenShortcut} contrast={contrast} setContrast={setContrast}
+          close={() => {
+            setSettingsAnchor(undefined);
+            settingsAnchor.focus();
+          }}
         />
       )}
       {createKind && isAdmin && (
@@ -423,6 +466,15 @@ export function ServerScreen() {
   const { desktop, data, token, busy, error, notice, initialize, openServer, signOut } = useSession();
   const [background, setBackground] = useState<BackgroundInfo>();
   const [trayError, setTrayError] = useState("");
+  const [contrast, setContrast] = useState(() => {
+    try { return localStorage.getItem(themeKey) === "contrast"; }
+    catch { return false; }
+  });
+  function chooseTheme(next: boolean) {
+    setContrast(next);
+    try { localStorage.setItem(themeKey, next ? "contrast" : "forest"); }
+    catch { /* The theme is still applied for this session. */ }
+  }
   useEffect(() => { void initialize(); }, [initialize]);
   useEffect(() => {
     void backgroundInfo().then(setBackground).catch(() => undefined);
@@ -457,12 +509,13 @@ export function ServerScreen() {
   if (!data || !token) return <SignIn />;
 
   return (
-    <main className="server-page">
+    <main className="server-page" data-theme={contrast ? "contrast" : undefined}>
       {notice && <p className="notice server-notice" role="status">{notice}</p>}
       {trayError && <p className="error server-notice" role="alert">{trayError}</p>}
       <ChannelWorkspace
         data={data} profile={desktop.profile} token={token} disabled={busy}
         shortcut={background?.mute_shortcut ?? null} trayAvailable={background?.tray_available} hide={hide} signOut={signOut}
+        contrast={contrast} setContrast={chooseTheme}
       />
     </main>
   );

@@ -1,7 +1,7 @@
 {
   "identifier": "main",
   "description": "Access the active profile and its session",
-  "windows": ["main"],
+  "webviews": ["main"],
   "permissions": [
     "allow-desktop-bootstrap",
     "allow-remember-session",
