@@ -5,6 +5,7 @@ use axum::{
 };
 use protocol::{
     auth::{AccountProfile, MemberSummary},
+    channels::Channel,
     messages::Message as ChatMessage,
     realtime::{ClientFrame, HEARTBEAT_SECONDS, PROTOCOL_CLOSED, SESSION_CLOSED, ServerFrame},
     voice::VoiceSnapshot,
@@ -76,6 +77,29 @@ impl Realtime {
 
     pub(crate) fn message_created(&self, message: ChatMessage) {
         self.publish(ServerFrame::MessageCreated { message });
+    }
+
+    pub(crate) fn message_updated(&self, message: ChatMessage) {
+        self.publish(ServerFrame::MessageUpdated { message });
+    }
+
+    pub(crate) fn message_deleted(&self, channel_id: Uuid, message_id: Uuid) {
+        self.publish(ServerFrame::MessageDeleted {
+            channel_id,
+            message_id,
+        });
+    }
+
+    pub(crate) fn channel_created(&self, channel: Channel) {
+        self.publish(ServerFrame::ChannelCreated { channel });
+    }
+
+    pub(crate) fn channel_updated(&self, channel: Channel) {
+        self.publish(ServerFrame::ChannelUpdated { channel });
+    }
+
+    pub(crate) fn channel_deleted(&self, channel_id: Uuid) {
+        self.publish(ServerFrame::ChannelDeleted { channel_id });
     }
 
     pub(crate) async fn observe_profiles(&self, pool: SqlitePool) -> anyhow::Result<()> {

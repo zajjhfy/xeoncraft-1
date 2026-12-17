@@ -1,12 +1,18 @@
 import type {
-  AccountProfile, ApiError, Bootstrap, MemberSummary, Message, MessagePage, MessagePageQuery, RedeemRequest,
-  SendMessageRequest, ServerProfile, SessionGrant, UpdateProfileRequest, User, VoiceToken,
+  AccountProfile, ApiError, Bootstrap, Channel, CreateChannelRequest, MemberSummary, Message, MessagePage,
+  MessagePageQuery, MessageReply, RedeemRequest, SendMessageRequest, ServerProfile, SessionGrant,
+  UpdateChannelRequest, UpdateMessageRequest, UpdateProfileRequest, User, VoiceToken,
 } from "../generated/protocol";
 
+type ChannelRoute = `/api/v1/channels/${string}`;
 type MessageRoute = `/api/v1/channels/${string}/messages`;
+type MessageItemRoute = `/api/v1/channels/${string}/messages/${string}`;
+type MessagePinRoute = `/api/v1/channels/${string}/messages/${string}/pin`;
+type ChannelPinsRoute = `/api/v1/channels/${string}/pins`;
 type VoiceRoute = `/api/v1/channels/${string}/voice-token`;
 type Route = "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap" | "/api/v1/profile"
-  | "/api/v1/users" | `/api/v1/users/${string}` | `/api/v1/avatars/${string}` | MessageRoute | VoiceRoute;
+  | "/api/v1/users" | `/api/v1/users/${string}` | `/api/v1/avatars/${string}` | "/api/v1/channels"
+  | ChannelRoute | MessageRoute | MessageItemRoute | MessagePinRoute | ChannelPinsRoute | VoiceRoute;
 
 export class HttpError extends Error {
   constructor(
@@ -23,8 +29,9 @@ async function request(
   route: Route,
   options: {
     token?: string;
-    body?: RedeemRequest | SendMessageRequest | UpdateProfileRequest;
-    method?: "GET" | "POST";
+    body?: RedeemRequest | SendMessageRequest | UpdateMessageRequest | UpdateProfileRequest
+      | CreateChannelRequest | UpdateChannelRequest;
+    method?: "GET" | "POST" | "PATCH" | "DELETE";
     query?: URLSearchParams;
     signal?: AbortSignal;
   } = {},
@@ -62,18 +69,59 @@ export async function redeem(profile: ServerProfile, body: RedeemRequest): Promi
   return { token: value.token, expires_at: value.expires_at };
 }
 
+export function isChannel(value: unknown): value is Channel {
+  if (!value || typeof value !== "object") return false;
+  const channel = value as Partial<Channel>;
+  return typeof channel.id === "string" && typeof channel.slug === "string"
+    && typeof channel.name === "string"
+    && (channel.kind === "text" || channel.kind === "voice")
+    && typeof channel.position === "number" && Number.isInteger(channel.position);
+}
+
 export async function bootstrap(profile: ServerProfile, token: string): Promise<Bootstrap> {
   const response = await request(profile, "/api/v1/bootstrap", { token });
   const value = (await response.json()) as Bootstrap | null;
-  if (
-    !value || !isAccountProfile(value.user) || !Array.isArray(value.channels)
-    || value.channels.some((channel) =>
-      !channel || typeof channel.id !== "string" || typeof channel.name !== "string"
-      || (channel.kind !== "text" && channel.kind !== "voice"))
-  ) {
+  if (!value || !isAccountProfile(value.user) || !Array.isArray(value.channels) || !value.channels.every(isChannel)) {
     throw new Error("Сервер вернул некорректный список каналов.");
   }
   return value;
+}
+
+export async function listChannels(profile: ServerProfile, token: string, signal: AbortSignal): Promise<Channel[]> {
+  const response = await request(profile, "/api/v1/channels", { token, signal });
+  const value: unknown = await response.json();
+  if (!Array.isArray(value) || !value.every(isChannel)) {
+    throw new Error("Сервер вернул некорректный список каналов.");
+  }
+  return value;
+}
+
+export async function createChannel(
+  profile: ServerProfile, token: string, body: CreateChannelRequest,
+): Promise<Channel> {
+  const response = await request(profile, "/api/v1/channels", { token, method: "POST", body });
+  const value: unknown = await response.json();
+  if (!isChannel(value)) {
+    throw new Error("Сервер вернул некорректный канал.");
+  }
+  return value;
+}
+
+export async function updateChannel(
+  profile: ServerProfile, token: string, channelId: string, body: UpdateChannelRequest,
+): Promise<Channel> {
+  const response = await request(profile, `/api/v1/channels/${encodeURIComponent(channelId)}`, {
+    token, method: "PATCH", body,
+  });
+  const value: unknown = await response.json();
+  if (!isChannel(value)) {
+    throw new Error("Сервер вернул некорректный канал.");
+  }
+  return value;
+}
+
+export async function deleteChannel(profile: ServerProfile, token: string, channelId: string): Promise<void> {
+  await request(profile, `/api/v1/channels/${encodeURIComponent(channelId)}`, { token, method: "DELETE" });
 }
 
 export function isUser(value: unknown): value is User {
@@ -151,19 +199,52 @@ function messageRoute(channelId: string): MessageRoute {
   return `/api/v1/channels/${encodeURIComponent(channelId)}/messages`;
 }
 
+function messageItemRoute(channelId: string, messageId: string): MessageItemRoute {
+  return `/api/v1/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`;
+}
+
+function messagePinRoute(channelId: string, messageId: string): MessagePinRoute {
+  return `/api/v1/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/pin`;
+}
+
+function channelPinsRoute(channelId: string): ChannelPinsRoute {
+  return `/api/v1/channels/${encodeURIComponent(channelId)}/pins`;
+}
+
 function isCursor(value: unknown): value is string {
   return typeof value === "string" && /^(0|[1-9][0-9]{0,18})$/.test(value)
     && BigInt(value) <= 9223372036854775807n;
 }
 
+function isIsoTime(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+function isMessageReply(value: unknown): value is MessageReply {
+  if (!value || typeof value !== "object") return false;
+  const reply = value as Partial<MessageReply>;
+  if (typeof reply.id !== "string" || reply.id.length === 0) return false;
+  if (reply.status === "deleted") return true;
+  if (reply.status === "available") {
+    return isUser(reply.author) && typeof reply.body === "string";
+  }
+  return false;
+}
+
 export function isMessage(value: unknown, channelId?: string): value is Message {
   if (!value || typeof value !== "object") return false;
   const message = value as Partial<Message>;
+  const hasPinnedAt = message.pinned_at !== undefined;
+  const hasPinnedBy = message.pinned_by !== undefined;
   return typeof message.channel_id === "string"
     && (channelId === undefined || message.channel_id === channelId) && typeof message.id === "string"
     && typeof message.client_message_id === "string" && isCursor(message.seq)
     && message.seq !== "0" && typeof message.body === "string"
-    && typeof message.created_at === "string" && Number.isFinite(Date.parse(message.created_at))
+    && isIsoTime(message.created_at)
+    && (message.edited_at === undefined || isIsoTime(message.edited_at))
+    && hasPinnedAt === hasPinnedBy
+    && (!hasPinnedAt || (isIsoTime(message.pinned_at) && isUser(message.pinned_by)))
+    && (message.reply_to === undefined || isMessageReply(message.reply_to))
     && isUser(message.author);
 }
 
@@ -198,8 +279,66 @@ export async function sendMessage(
   const response = await request(profile, messageRoute(channelId), { token, method: "POST", body, signal });
   const message: unknown = await response.json();
   if (!isMessage(message, channelId) || message.client_message_id !== body.client_message_id
-    || message.body !== body.body) {
+    || message.body !== body.body
+    || (body.reply_to_id !== undefined && message.reply_to?.id !== body.reply_to_id)) {
     throw new Error("Сервер вернул некорректное подтверждение отправки.");
+  }
+  return message;
+}
+
+export async function updateMessage(
+  profile: ServerProfile, token: string, channelId: string, messageId: string,
+  body: UpdateMessageRequest, signal?: AbortSignal,
+): Promise<Message> {
+  const response = await request(profile, messageItemRoute(channelId, messageId), {
+    token, method: "PATCH", body, signal,
+  });
+  const message: unknown = await response.json();
+  if (!isMessage(message, channelId) || message.id !== messageId || message.body !== body.body) {
+    throw new Error("Сервер вернул некорректное обновление сообщения.");
+  }
+  return message;
+}
+
+export async function deleteMessage(
+  profile: ServerProfile, token: string, channelId: string, messageId: string, signal?: AbortSignal,
+): Promise<void> {
+  await request(profile, messageItemRoute(channelId, messageId), { token, method: "DELETE", signal });
+}
+
+export async function listPins(
+  profile: ServerProfile, token: string, channelId: string, signal?: AbortSignal,
+): Promise<Message[]> {
+  const response = await request(profile, channelPinsRoute(channelId), { token, signal });
+  const value: unknown = await response.json();
+  if (!Array.isArray(value) || !value.every((message) => isMessage(message, channelId) && message.pinned_at !== undefined)) {
+    throw new Error("Сервер вернул некорректный список закреплённых сообщений.");
+  }
+  return value;
+}
+
+export async function pinMessage(
+  profile: ServerProfile, token: string, channelId: string, messageId: string, signal?: AbortSignal,
+): Promise<Message> {
+  const response = await request(profile, messagePinRoute(channelId, messageId), {
+    token, method: "POST", signal,
+  });
+  const message: unknown = await response.json();
+  if (!isMessage(message, channelId) || message.id !== messageId || message.pinned_at === undefined) {
+    throw new Error("Сервер вернул некорректное закрепление сообщения.");
+  }
+  return message;
+}
+
+export async function unpinMessage(
+  profile: ServerProfile, token: string, channelId: string, messageId: string, signal?: AbortSignal,
+): Promise<Message> {
+  const response = await request(profile, messagePinRoute(channelId, messageId), {
+    token, method: "DELETE", signal,
+  });
+  const message: unknown = await response.json();
+  if (!isMessage(message, channelId) || message.id !== messageId || message.pinned_at !== undefined) {
+    throw new Error("Сервер вернул некорректное открепление сообщения.");
   }
   return message;
 }

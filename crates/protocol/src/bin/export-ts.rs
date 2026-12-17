@@ -3,9 +3,13 @@ use protocol::auth::{
     MAX_STATUS_LENGTH, MemberSummary, RedeemRequest, Role, SessionGrant, UpdateProfileRequest,
     User,
 };
-use protocol::channels::{Bootstrap, Channel, ChannelKind};
+use protocol::channels::{
+    Bootstrap, Channel, ChannelKind, CreateChannelRequest, MAX_CHANNEL_NAME_LENGTH,
+    UpdateChannelRequest,
+};
 use protocol::messages::{
-    MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, SendMessageRequest,
+    MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, MessageReply,
+    SendMessageRequest, UpdateMessageRequest,
 };
 use protocol::native::{
     BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, ServerProfile, SetupInfo,
@@ -49,12 +53,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!("export const MAX_DISPLAY_NAME_LENGTH = {MAX_DISPLAY_NAME_LENGTH};"),
         format!("export const MAX_STATUS_LENGTH = {MAX_STATUS_LENGTH};"),
         format!("export const MAX_BIO_LENGTH = {MAX_BIO_LENGTH};"),
+        format!("export const MAX_CHANNEL_NAME_LENGTH = {MAX_CHANNEL_NAME_LENGTH};"),
         declaration::<ChannelKind>(),
         declaration::<Channel>(),
+        declaration::<CreateChannelRequest>(),
+        declaration::<UpdateChannelRequest>(),
         declaration::<Bootstrap>(),
         format!("export const MAX_MESSAGE_BODY_BYTES = {MAX_MESSAGE_BODY_BYTES};"),
         declaration::<MessagePageQuery>(),
         declaration::<SendMessageRequest>(),
+        declaration::<UpdateMessageRequest>(),
+        declaration::<MessageReply>(),
         declaration::<Message>(),
         declaration::<MessagePage>(),
         declaration::<VoiceToken>(),

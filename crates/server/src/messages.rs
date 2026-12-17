@@ -1,14 +1,28 @@
 use crate::{auth, now_ms, utc_iso};
 use anyhow::Context;
-use protocol::messages::{
-    MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, SendMessageRequest,
+use protocol::{
+    auth::Role,
+    messages::{
+        MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, MessageReply,
+        SendMessageRequest, UpdateMessageRequest,
+    },
 };
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
 const SELECT_MESSAGES: &str =
-    "SELECT m.id, m.author_id, u.display_name, u.avatar_id, m.client_message_id, m.seq, m.body, m.created_at
-     FROM messages AS m JOIN users AS u ON u.id = m.author_id WHERE m.channel_id = ";
+    "SELECT m.id, m.author_id, u.display_name, u.avatar_id, m.client_message_id, m.seq, m.body,
+            m.created_at, m.edited_at, m.pinned_at, m.pinned_by,
+            pu.display_name AS pinned_by_display_name, pu.avatar_id AS pinned_by_avatar_id,
+            m.reply_to_id, r.author_id AS reply_author_id,
+            ru.display_name AS reply_author_display_name, ru.avatar_id AS reply_author_avatar_id,
+            r.body AS reply_body
+     FROM messages AS m
+     JOIN users AS u ON u.id = m.author_id
+     LEFT JOIN users AS pu ON pu.id = m.pinned_by
+     LEFT JOIN messages AS r ON r.id = m.reply_to_id AND r.channel_id = m.channel_id
+     LEFT JOIN users AS ru ON ru.id = r.author_id
+     WHERE m.channel_id = ";
 
 #[derive(Debug, thiserror::Error)]
 pub enum MessageError {
@@ -20,6 +34,10 @@ pub enum MessageError {
     ChannelNotFound,
     #[error("channel is not a text channel")]
     ChannelNotText,
+    #[error("message not found")]
+    MessageNotFound,
+    #[error("message action forbidden")]
+    Forbidden,
     #[error("client message ID already exists with different body")]
     Conflict,
     #[error(transparent)]
@@ -42,10 +60,49 @@ struct MessageRow {
     seq: i64,
     body: String,
     created_at: i64,
+    edited_at: Option<i64>,
+    pinned_at: Option<i64>,
+    pinned_by: Option<String>,
+    pinned_by_display_name: Option<String>,
+    pinned_by_avatar_id: Option<String>,
+    reply_to_id: Option<String>,
+    reply_author_id: Option<String>,
+    reply_author_display_name: Option<String>,
+    reply_author_avatar_id: Option<String>,
+    reply_body: Option<String>,
 }
 
 impl MessageRow {
     fn into_message(self, channel_id: Uuid) -> anyhow::Result<Message> {
+        let pinned_by = match (self.pinned_by, self.pinned_by_display_name) {
+            (Some(id), Some(name)) => Some(auth::to_user(id, name, self.pinned_by_avatar_id)?),
+            (None, None) => None,
+            _ => anyhow::bail!("inconsistent pinned_by user join in database"),
+        };
+        let reply_to = match self.reply_to_id {
+            None => None,
+            Some(reply_id) => {
+                let id = Uuid::parse_str(&reply_id)?;
+                match (
+                    self.reply_author_id,
+                    self.reply_author_display_name,
+                    self.reply_body,
+                ) {
+                    (Some(author_id), Some(display_name), Some(body)) => {
+                        Some(MessageReply::Available {
+                            id,
+                            author: auth::to_user(
+                                author_id,
+                                display_name,
+                                self.reply_author_avatar_id,
+                            )?,
+                            body,
+                        })
+                    }
+                    _ => Some(MessageReply::Deleted { id }),
+                }
+            }
+        };
         Ok(Message {
             id: Uuid::parse_str(&self.id)?,
             channel_id,
@@ -54,6 +111,10 @@ impl MessageRow {
             seq: self.seq.to_string(),
             body: self.body,
             created_at: utc_iso(self.created_at)?,
+            edited_at: self.edited_at.map(utc_iso).transpose()?,
+            pinned_at: self.pinned_at.map(utc_iso).transpose()?,
+            pinned_by,
+            reply_to,
         })
     }
 }
@@ -101,6 +162,13 @@ fn parse_cursor(value: &str) -> Result<i64, MessageError> {
     value.parse().map_err(|_| MessageError::InvalidRequest)
 }
 
+fn validate_body(body: &str) -> Result<(), MessageError> {
+    if body.len() > MAX_MESSAGE_BODY_BYTES || body.trim().is_empty() {
+        return Err(MessageError::InvalidRequest);
+    }
+    Ok(())
+}
+
 async fn require_text_channel(
     connection: &mut SqliteConnection,
     channel_id: Uuid,
@@ -115,6 +183,22 @@ async fn require_text_channel(
         return Err(MessageError::ChannelNotText);
     }
     Ok(head)
+}
+
+async fn fetch_message(
+    connection: &mut SqliteConnection,
+    channel_id: Uuid,
+    message_id: Uuid,
+) -> Result<Option<MessageRow>, sqlx::Error> {
+    let mut query = QueryBuilder::<Sqlite>::new(SELECT_MESSAGES);
+    query
+        .push_bind(channel_id.to_string())
+        .push(" AND m.id = ")
+        .push_bind(message_id.to_string());
+    query
+        .build_query_as::<MessageRow>()
+        .fetch_optional(connection)
+        .await
 }
 
 pub async fn page(
@@ -178,9 +262,40 @@ pub async fn page(
     })
 }
 
+pub async fn pins(
+    pool: &SqlitePool,
+    token: &str,
+    channel_id: Uuid,
+) -> Result<Vec<Message>, MessageError> {
+    let mut transaction = pool.begin().await?;
+    auth::session_user(&mut *transaction, token)
+        .await?
+        .ok_or(MessageError::InvalidSession)?;
+    require_text_channel(&mut transaction, channel_id).await?;
+
+    let mut query = QueryBuilder::<Sqlite>::new(SELECT_MESSAGES);
+    query
+        .push_bind(channel_id.to_string())
+        .push(" AND m.pinned_at IS NOT NULL ORDER BY m.pinned_at DESC, m.seq DESC");
+    let rows = query
+        .build_query_as::<MessageRow>()
+        .fetch_all(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    rows.into_iter()
+        .map(|row| row.into_message(channel_id))
+        .collect::<Result<_, _>>()
+        .map_err(MessageError::Internal)
+}
+
 pub enum SendOutcome {
     Created(Message),
     Existing(Message),
+}
+
+pub enum UpdateOutcome {
+    Updated(Message),
+    Unchanged(Message),
 }
 
 pub async fn send(
@@ -189,9 +304,7 @@ pub async fn send(
     channel_id: Uuid,
     request: SendMessageRequest,
 ) -> Result<SendOutcome, MessageError> {
-    if request.body.len() > MAX_MESSAGE_BODY_BYTES || request.body.trim().is_empty() {
-        return Err(MessageError::InvalidRequest);
-    }
+    validate_body(&request.body)?;
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
     let author = auth::session_user(&mut *transaction, token)
         .await?
@@ -210,12 +323,41 @@ pub async fn send(
         .fetch_optional(&mut *transaction)
         .await?;
     if let Some(row) = existing {
-        if row.body != request.body {
+        let existing_reply = row
+            .reply_to_id
+            .as_deref()
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(anyhow::Error::from)?;
+        if row.body != request.body || existing_reply != request.reply_to_id {
             return Err(MessageError::Conflict);
         }
         transaction.commit().await?;
         return Ok(SendOutcome::Existing(row.into_message(channel_id)?));
     }
+
+    let reply_to = match request.reply_to_id {
+        None => None,
+        Some(target_id) => {
+            let target: Option<(String, String, Option<String>, String)> = sqlx::query_as(
+                "SELECT m.author_id, u.display_name, u.avatar_id, m.body
+                 FROM messages AS m
+                 JOIN users AS u ON u.id = m.author_id
+                 WHERE m.id = ? AND m.channel_id = ?",
+            )
+            .bind(target_id.to_string())
+            .bind(channel_id.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            let (reply_author_id, reply_author_name, reply_author_avatar, reply_body) =
+                target.ok_or(MessageError::MessageNotFound)?;
+            Some(MessageReply::Available {
+                id: target_id,
+                author: auth::to_user(reply_author_id, reply_author_name, reply_author_avatar)?,
+                body: reply_body,
+            })
+        }
+    };
 
     let seq = head.checked_add(1).context("channel sequence exhausted")?;
     let id = Uuid::new_v4();
@@ -227,8 +369,8 @@ pub async fn send(
         .execute(&mut *transaction)
         .await?;
     sqlx::query(
-        "INSERT INTO messages (id, channel_id, author_id, client_message_id, seq, body, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO messages (id, channel_id, author_id, client_message_id, seq, body, created_at, reply_to_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id.to_string())
     .bind(channel_id.to_string())
@@ -237,6 +379,7 @@ pub async fn send(
     .bind(seq)
     .bind(&request.body)
     .bind(created_at)
+    .bind(request.reply_to_id.map(|reply_id| reply_id.to_string()))
     .execute(&mut *transaction)
     .await?;
     transaction.commit().await?;
@@ -249,5 +392,147 @@ pub async fn send(
         seq: seq.to_string(),
         body: request.body,
         created_at: timestamp,
+        edited_at: None,
+        pinned_at: None,
+        pinned_by: None,
+        reply_to,
     }))
+}
+
+pub async fn update(
+    pool: &SqlitePool,
+    token: &str,
+    channel_id: Uuid,
+    message_id: Uuid,
+    request: UpdateMessageRequest,
+) -> Result<UpdateOutcome, MessageError> {
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let user = auth::session_user(&mut *transaction, token)
+        .await?
+        .ok_or(MessageError::InvalidSession)?;
+    require_text_channel(&mut transaction, channel_id).await?;
+    let row = fetch_message(&mut transaction, channel_id, message_id)
+        .await?
+        .ok_or(MessageError::MessageNotFound)?;
+    if row.author_id != user.id.to_string() {
+        return Err(MessageError::Forbidden);
+    }
+    validate_body(&request.body)?;
+    if row.body == request.body {
+        transaction.commit().await?;
+        return Ok(UpdateOutcome::Unchanged(row.into_message(channel_id)?));
+    }
+    let edited_at = now_ms();
+    sqlx::query("UPDATE messages SET body = ?, edited_at = ? WHERE id = ? AND channel_id = ?")
+        .bind(&request.body)
+        .bind(edited_at)
+        .bind(message_id.to_string())
+        .bind(channel_id.to_string())
+        .execute(&mut *transaction)
+        .await?;
+    let updated = fetch_message(&mut transaction, channel_id, message_id)
+        .await?
+        .ok_or(MessageError::MessageNotFound)?
+        .into_message(channel_id)?;
+    transaction.commit().await?;
+    Ok(UpdateOutcome::Updated(updated))
+}
+
+pub async fn delete(
+    pool: &SqlitePool,
+    token: &str,
+    channel_id: Uuid,
+    message_id: Uuid,
+) -> Result<(), MessageError> {
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let (user, role) = auth::session_identity(&mut *transaction, token)
+        .await?
+        .ok_or(MessageError::InvalidSession)?;
+    require_text_channel(&mut transaction, channel_id).await?;
+    let author_id: String =
+        sqlx::query_scalar("SELECT author_id FROM messages WHERE id = ? AND channel_id = ?")
+            .bind(message_id.to_string())
+            .bind(channel_id.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?
+            .ok_or(MessageError::MessageNotFound)?;
+    if author_id != user.id.to_string() && role != Role::Admin {
+        return Err(MessageError::Forbidden);
+    }
+    sqlx::query("DELETE FROM messages WHERE id = ? AND channel_id = ?")
+        .bind(message_id.to_string())
+        .bind(channel_id.to_string())
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+pub async fn pin(
+    pool: &SqlitePool,
+    token: &str,
+    channel_id: Uuid,
+    message_id: Uuid,
+) -> Result<UpdateOutcome, MessageError> {
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let user = auth::session_user(&mut *transaction, token)
+        .await?
+        .ok_or(MessageError::InvalidSession)?;
+    require_text_channel(&mut transaction, channel_id).await?;
+    let row = fetch_message(&mut transaction, channel_id, message_id)
+        .await?
+        .ok_or(MessageError::MessageNotFound)?;
+    if row.pinned_at.is_some() {
+        transaction.commit().await?;
+        return Ok(UpdateOutcome::Unchanged(row.into_message(channel_id)?));
+    }
+    let pinned_at = now_ms();
+    sqlx::query(
+        "UPDATE messages SET pinned_at = ?, pinned_by = ? WHERE id = ? AND channel_id = ?",
+    )
+    .bind(pinned_at)
+    .bind(user.id.to_string())
+    .bind(message_id.to_string())
+    .bind(channel_id.to_string())
+    .execute(&mut *transaction)
+    .await?;
+    let updated = fetch_message(&mut transaction, channel_id, message_id)
+        .await?
+        .ok_or(MessageError::MessageNotFound)?
+        .into_message(channel_id)?;
+    transaction.commit().await?;
+    Ok(UpdateOutcome::Updated(updated))
+}
+
+pub async fn unpin(
+    pool: &SqlitePool,
+    token: &str,
+    channel_id: Uuid,
+    message_id: Uuid,
+) -> Result<UpdateOutcome, MessageError> {
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+    auth::session_user(&mut *transaction, token)
+        .await?
+        .ok_or(MessageError::InvalidSession)?;
+    require_text_channel(&mut transaction, channel_id).await?;
+    let row = fetch_message(&mut transaction, channel_id, message_id)
+        .await?
+        .ok_or(MessageError::MessageNotFound)?;
+    if row.pinned_at.is_none() {
+        transaction.commit().await?;
+        return Ok(UpdateOutcome::Unchanged(row.into_message(channel_id)?));
+    }
+    sqlx::query(
+        "UPDATE messages SET pinned_at = NULL, pinned_by = NULL WHERE id = ? AND channel_id = ?",
+    )
+    .bind(message_id.to_string())
+    .bind(channel_id.to_string())
+    .execute(&mut *transaction)
+    .await?;
+    let updated = fetch_message(&mut transaction, channel_id, message_id)
+        .await?
+        .ok_or(MessageError::MessageNotFound)?
+        .into_message(channel_id)?;
+    transaction.commit().await?;
+    Ok(UpdateOutcome::Updated(updated))
 }

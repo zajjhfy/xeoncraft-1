@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bootstrap, HttpError, redeem } from "./client";
+import { bootstrap, createChannel, deleteChannel, HttpError, listChannels, redeem, updateChannel } from "./client";
 
 const profile = {
   origin: "https://host.example.ts.net",
@@ -38,5 +38,42 @@ describe("app API calls", () => {
     expect(fetch).toHaveBeenCalledWith(new URL("/api/v1/bootstrap", profile.origin), expect.any(Object));
     const options = fetch.mock.calls[0] as unknown as [URL, RequestInit];
     expect(new Headers(options[1].headers).get("Authorization")).toBe("Bearer session-token");
+  });
+
+  it("creates, lists, updates and deletes channels and surfaces errors", async () => {
+    const channel = { id: "ch-1", slug: "text-1", name: "Новости", kind: "text", position: 30 };
+    const renamed = { ...channel, name: "Анонсы", position: 5 };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json(channel, { status: 201 }))
+      .mockResolvedValueOnce(Response.json([channel]))
+      .mockResolvedValueOnce(Response.json(renamed))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json({ code: "ADMIN_REQUIRED" }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ code: "CHANNEL_NOT_FOUND" }, { status: 404 }));
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(createChannel(profile, "admin-token", { name: "Новости", kind: "text" })).resolves.toEqual(channel);
+    expect(fetch).toHaveBeenNthCalledWith(
+      1,
+      new URL("/api/v1/channels", profile.origin),
+      expect.objectContaining({ method: "POST", credentials: "omit", redirect: "error" }),
+    );
+    await expect(listChannels(profile, "admin-token", new AbortController().signal)).resolves.toEqual([channel]);
+    await expect(updateChannel(profile, "admin-token", "ch-1", { name: "Анонсы", position: 5 })).resolves.toEqual(renamed);
+    expect(fetch).toHaveBeenNthCalledWith(
+      3,
+      new URL("/api/v1/channels/ch-1", profile.origin),
+      expect.objectContaining({ method: "PATCH", credentials: "omit", redirect: "error" }),
+    );
+    await expect(deleteChannel(profile, "admin-token", "ch-1")).resolves.toBeUndefined();
+    expect(fetch).toHaveBeenNthCalledWith(
+      4,
+      new URL("/api/v1/channels/ch-1", profile.origin),
+      expect.objectContaining({ method: "DELETE", credentials: "omit", redirect: "error" }),
+    );
+    await expect(createChannel(profile, "member-token", { name: "Голос", kind: "voice" }))
+      .rejects.toMatchObject({ status: 403, code: "ADMIN_REQUIRED" });
+    await expect(deleteChannel(profile, "admin-token", "missing"))
+      .rejects.toMatchObject({ status: 404, code: "CHANNEL_NOT_FOUND" });
   });
 });

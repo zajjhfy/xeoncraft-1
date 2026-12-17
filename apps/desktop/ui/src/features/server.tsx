@@ -3,10 +3,16 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
 import serverMark from "../assets/xeoncraft-mark.svg?no-inline";
 import { Button } from "../components/ui/button";
+import { HttpError, readProfile } from "../api/client";
 import { ChatConnection } from "../api/realtime";
-import type { BackgroundInfo, Bootstrap, Channel, RedeemRequest, ServerProfile, UpdateProfileRequest } from "../generated/protocol";
+import type {
+  BackgroundInfo, Bootstrap, Channel, ChannelKind, RedeemRequest, ServerProfile, UpdateProfileRequest,
+} from "../generated/protocol";
 import { backgroundInfo, hideToTray, nativeMessage, switchServer } from "../native/desktop";
+import { useChannelDirectory } from "./channel-directory";
 import { ChatNotifications } from "./chat-notifications";
+import { CreateChannelDialog } from "./create-channel-dialog";
+import { EditChannelDialog } from "./edit-channel-dialog";
 import { useMemberDirectory } from "./member-directory";
 import { MembersPanel } from "./members-panel";
 import { ProfileDialog } from "./profile-dialog";
@@ -117,22 +123,48 @@ function SignIn() {
   );
 }
 
-function TextChannels({ title, channels, activeId, select }: {
+function TextChannels({ title, channels, activeId, select, disabled, onCreate, onEdit }: {
   title: string;
   channels: Channel[];
   activeId?: string;
   select: (id: string) => void;
+  disabled?: boolean;
+  onCreate?: () => void;
+  onEdit?: (channel: Channel) => void;
 }) {
   return (
     <section className="channel-section" aria-label={title}>
-      <h2><ChevronDown size={12} aria-hidden="true" />{title}<Plus className="channel-add" size={12} aria-hidden="true" /></h2>
+      <div className="channel-section-heading">
+        <h2><ChevronDown size={12} aria-hidden="true" />{title}</h2>
+        {onCreate && (
+          <button
+            type="button" className="channel-add" aria-label="Создать текстовый канал"
+            title="Создать текстовый канал" disabled={disabled} onClick={onCreate}
+          >
+            <Plus size={12} aria-hidden="true" />
+          </button>
+        )}
+      </div>
       {channels.length ? (
         <ul className="channel-list">
-          {channels.map(({ id, name }) => (
-            <li key={id}>
-              <button type="button" aria-pressed={id === activeId} onClick={() => select(id)}>
-                <Hash size={16} aria-hidden="true" /><span className="channel-name">{name}</span>
-              </button>
+          {channels.map((channel) => (
+            <li key={channel.id}>
+              <div className="channel-row">
+                <button
+                  type="button" className="channel-item" aria-pressed={channel.id === activeId}
+                  onClick={() => select(channel.id)}
+                >
+                  <Hash size={16} aria-hidden="true" /><span className="channel-name">{channel.name}</span>
+                </button>
+                {onEdit && (
+                  <button
+                    type="button" className="channel-manage" aria-label={`Настроить канал ${channel.name}`}
+                    title="Настроить канал" disabled={disabled} onClick={() => onEdit(channel)}
+                  >
+                    <Settings size={13} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             </li>
           ))}
         </ul>
@@ -151,31 +183,85 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
   hide: () => void;
   signOut: () => void;
 }) {
-  const firstText = data.channels.find((channel) => channel.kind === "text");
   const expireSession = useSession((state) => state.expireSession);
+  const syncUser = useSession((state) => state.syncUser);
   const [connection] = useState(() => new ChatConnection(profile, token, expireSession));
+  const { channels, upsertChannel, removeChannelById } = useChannelDirectory(data.channels, profile, token, connection);
+  const firstText = channels.find((channel) => channel.kind === "text");
   const [notifications] = useState(() => new ChatNotifications(data.user.id, data.channels));
   const status = useSyncExternalStore(connection.subscribeStatus, connection.getStatus);
-  const [activeId, setActiveId] = useState(firstText?.id);
-  const [openedIds, setOpenedIds] = useState(firstText ? [firstText.id] : []);
+  const [activeId, setActiveId] = useState(() => data.channels.find((channel) => channel.kind === "text")?.id);
+  const [openedIds, setOpenedIds] = useState(() => {
+    const initial = data.channels.find((channel) => channel.kind === "text");
+    return initial ? [initial.id] : [];
+  });
   const [membersOpen, setMembersOpen] = useState(() => window.matchMedia("(min-width: 1150px)").matches);
   const [profileId, setProfileId] = useState<string>();
+  const [createKind, setCreateKind] = useState<ChannelKind>();
+  const [editingChannelId, setEditingChannelId] = useState<string>();
   const membersToggle = useRef<HTMLButtonElement>(null);
-  const textChannels = data.channels.filter((channel) => channel.kind === "text");
+  const textChannels = channels.filter((channel) => channel.kind === "text");
   const informationChannels = textChannels.filter((channel) => informationSlugs.has(channel.slug));
-  const voiceChannels = data.channels.filter((channel) => channel.kind === "voice");
+  const voiceChannels = channels.filter((channel) => channel.kind === "voice");
+  const effectiveActiveId = textChannels.some((channel) => channel.id === activeId) ? activeId : firstText?.id;
+  const effectiveOpenedIds = effectiveActiveId && !openedIds.includes(effectiveActiveId)
+    ? [...openedIds, effectiveActiveId]
+    : openedIds;
+  const isAdmin = data.user.role === "admin";
+  const editingChannel = isAdmin ? channels.find((channel) => channel.id === editingChannelId) : undefined;
   const voice = useVoiceRooms(connection, profile, token);
   const { members, loadFailed } = useMemberDirectory(profile, token, connection);
   const self = members?.get(data.user.id) ?? { ...data.user, status: data.user.status ?? undefined };
+  useEffect(() => notifications.syncChannels(channels), [channels, notifications]);
+  useEffect(() => {
+    if (voice.callView.phase !== "idle" && voice.callView.channelId
+      && !voiceChannels.some((channel) => channel.id === voice.callView.channelId)) {
+      void voice.call.leave();
+    }
+  }, [voice.call, voice.callView.channelId, voice.callView.phase, voiceChannels]);
   useEffect(() => connection.start(), [connection]);
   useEffect(() => connection.subscribe((update) => {
-    if (update.type === "message.created" && update.message.channel_id !== activeId) {
+    if (update.type === "message.created" && update.message.channel_id !== effectiveActiveId) {
       notifications.observe(update.message, "live");
     }
-  }), [activeId, connection, notifications]);
+  }), [connection, effectiveActiveId, notifications]);
+  useEffect(() => {
+    let activeRead: AbortController | undefined;
+    const unsubscribe = connection.subscribe((update) => {
+      if (update.type === "member.updated" && update.member.id === data.user.id && update.profile) {
+        activeRead?.abort();
+        syncUser(update.profile);
+      } else if (update.type === "ready") {
+        activeRead?.abort();
+        const request = new AbortController();
+        activeRead = request;
+        void readProfile(profile, token, data.user.id, request.signal).then(
+          (record) => { if (!request.signal.aborted) syncUser(record); },
+          (failure: unknown) => {
+            if (!request.signal.aborted && failure instanceof HttpError && failure.status === 401) {
+              void expireSession(token);
+            }
+          },
+        );
+      }
+    });
+    return () => {
+      unsubscribe();
+      activeRead?.abort();
+    };
+  }, [connection, data.user.id, expireSession, profile, syncUser, token]);
   function select(id: string) {
     setActiveId(id);
     setOpenedIds((opened) => opened.includes(id) ? opened : [...opened, id]);
+  }
+  function handleCreatedChannel(channel: Channel) {
+    upsertChannel(channel);
+    if (channel.kind === "text") select(channel.id);
+  }
+  function handleDeletedChannel(channelId: string) {
+    removeChannelById(channelId);
+    setOpenedIds((opened) => opened.filter((id) => id !== channelId));
+    setActiveId((current) => (current === channelId ? undefined : current));
   }
 
   function closeMembers() {
@@ -237,13 +323,22 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
             "protocol-error": "Ошибка протокола чата",
           }[status]}</p>
           {informationChannels.length > 0 && (
-            <TextChannels title="Информация" channels={informationChannels} activeId={activeId} select={select} />
+            <TextChannels
+              title="Информация" channels={informationChannels} activeId={effectiveActiveId} select={select}
+              disabled={disabled} onEdit={isAdmin ? (channel) => setEditingChannelId(channel.id) : undefined}
+            />
           )}
           <TextChannels
             title="Текстовые каналы" channels={textChannels.filter((channel) => !informationSlugs.has(channel.slug))}
-            activeId={activeId} select={select}
+            activeId={effectiveActiveId} select={select} disabled={disabled}
+            onCreate={isAdmin ? () => setCreateKind("text") : undefined}
+            onEdit={isAdmin ? (channel) => setEditingChannelId(channel.id) : undefined}
           />
-          <VoiceChannels channels={voiceChannels} voice={voice} members={members} disabled={disabled} />
+          <VoiceChannels
+            channels={voiceChannels} voice={voice} members={members} disabled={disabled}
+            onCreate={isAdmin ? () => setCreateKind("voice") : undefined}
+            onEdit={isAdmin ? (channel) => setEditingChannelId(channel.id) : undefined}
+          />
         </nav>
         <footer className="sidebar-footer">
           <VoiceCallStatus voice={voice} channels={voiceChannels} disabled={disabled} shortcut={shortcut} />
@@ -275,12 +370,12 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
           </header>
         </section>
       )}
-      {textChannels.filter((channel) => openedIds.includes(channel.id)).map((channel) => (
+      {textChannels.filter((channel) => effectiveOpenedIds.includes(channel.id)).map((channel) => (
         <TextChannel
           key={channel.id} channel={channel} profile={profile} token={token}
           members={members}
-          active={channel.id === activeId} disabled={disabled} connection={connection} notifications={notifications}
-          toolbar={channel.id === activeId ? toolbar : null}
+          active={channel.id === effectiveActiveId} disabled={disabled} connection={connection} notifications={notifications}
+          toolbar={channel.id === effectiveActiveId ? toolbar : null}
           openProfile={setProfileId}
         />
       ))}
@@ -297,6 +392,19 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
         <ProfileDialog
           key={profileId} id={profileId} selfId={data.user.id} profile={profile} token={token} connection={connection}
           close={() => setProfileId(undefined)}
+        />
+      )}
+      {createKind && isAdmin && (
+        <CreateChannelDialog
+          key={createKind} initialKind={createKind} profile={profile} token={token}
+          onCreated={handleCreatedChannel} close={() => setCreateKind(undefined)}
+        />
+      )}
+      {editingChannel && (
+        <EditChannelDialog
+          key={editingChannel.id} channel={editingChannel} profile={profile} token={token}
+          onUpdated={upsertChannel} onDeleted={handleDeletedChannel}
+          close={() => setEditingChannelId(undefined)}
         />
       )}
     </div>

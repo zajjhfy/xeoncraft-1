@@ -1,4 +1,4 @@
-import { ChevronDown, Headphones, HeadphoneOff, Mic, MicOff, Plus, Volume2 } from "lucide-react";
+import { ChevronDown, Headphones, HeadphoneOff, Mic, MicOff, Plus, Settings, Volume2 } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { ChatConnection } from "../../api/realtime";
 import { Button } from "../../components/ui/button";
@@ -45,19 +45,30 @@ export function useVoiceRooms(connection: ChatConnection, profile: ServerProfile
 
 type VoiceRooms = ReturnType<typeof useVoiceRooms>;
 
-export function VoiceChannels({ channels, voice, members, disabled }: {
+export function VoiceChannels({ channels, voice, members, disabled, onCreate, onEdit }: {
   channels: Channel[];
   voice: VoiceRooms;
   members?: ReadonlyMap<string, MemberSummary>;
   disabled: boolean;
+  onCreate?: () => void;
+  onEdit?: (channel: Channel) => void;
 }) {
   const { call, callView, snapshot, stale } = voice;
   return (
     <section className="channel-section" aria-labelledby="channels-voice">
-      <h2 id="channels-voice">
-        <ChevronDown size={12} aria-hidden="true" />Голосовые каналы
-        <Plus className="channel-add" size={12} aria-hidden="true" />
-      </h2>
+      <div className="channel-section-heading">
+        <h2 id="channels-voice">
+          <ChevronDown size={12} aria-hidden="true" />Голосовые каналы
+        </h2>
+        {onCreate && (
+          <button
+            type="button" className="channel-add" aria-label="Создать голосовой канал"
+            title="Создать голосовой канал" disabled={disabled} onClick={onCreate}
+          >
+            <Plus size={12} aria-hidden="true" />
+          </button>
+        )}
+      </div>
       {channels.length > 0 ? (
         <>
           {stale && (
@@ -66,21 +77,32 @@ export function VoiceChannels({ channels, voice, members, disabled }: {
             </p>
           )}
           <ul className="channel-list">
-            {channels.map(({ id, name }) => {
+            {channels.map((channel) => {
+              const { id, name } = channel;
               const phase = callView.channelId === id ? callView.phase : "idle";
               const participants = snapshot?.rooms.find((room) => room.channel_id === id)?.participants ?? [];
               return (
                 <li key={id}>
-                  <button
-                    type="button" aria-pressed={phase !== "idle"}
-                    aria-label={phase === "idle" ? `Войти в голосовой канал ${name}` : `Выйти из канала ${name}`}
-                    disabled={disabled || callView.phase === "leaving" || (phase === "idle" && callView.phase !== "idle")}
-                    onClick={() => { void (phase === "idle" ? call.join(id) : call.leave()); }}
-                  >
-                    <Volume2 size={16} aria-hidden="true" />
-                    <span className="channel-name">{name}</span>
-                    {participants.length > 0 && <span className="channel-count" aria-hidden="true">{participants.length}</span>}
-                  </button>
+                  <div className="channel-row">
+                    <button
+                      type="button" className="channel-item" aria-pressed={phase !== "idle"}
+                      aria-label={phase === "idle" ? `Войти в голосовой канал ${name}` : `Выйти из канала ${name}`}
+                      disabled={disabled || callView.phase === "leaving" || (phase === "idle" && callView.phase !== "idle")}
+                      onClick={() => { void (phase === "idle" ? call.join(id) : call.leave()); }}
+                    >
+                      <Volume2 size={16} aria-hidden="true" />
+                      <span className="channel-name">{name}</span>
+                      {participants.length > 0 && <span className="channel-count" aria-hidden="true">{participants.length}</span>}
+                    </button>
+                    {onEdit && (
+                      <button
+                        type="button" className="channel-manage" aria-label={`Настроить канал ${name}`}
+                        title="Настроить канал" disabled={disabled} onClick={() => onEdit(channel)}
+                      >
+                        <Settings size={13} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                   {callView.channelId === id && callView.error && (
                     <p className="error voice-error" role="alert">{callView.error}</p>
                   )}

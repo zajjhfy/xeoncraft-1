@@ -192,6 +192,87 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
         assert fresh["snapshot"]["rooms"] == [{"channel_id": voice_id, "participants": []}]
         created, _ = request("POST", channel, 201, headers=bearer, body=first_message)
         assert receive(stream, "message.created")["message"] == created
+
+    request("GET", "/api/v1/channels", 401, headers={"Origin": ORIGIN})
+    denied_channel, _ = request("POST", "/api/v1/channels", 403, headers=reader_bearer, body={
+        "name": "От участника", "kind": "text",
+    })
+    assert denied_channel["code"] == "ADMIN_REQUIRED"
+    with subscribed(reader["token"]) as crud_stream:
+        admin_text, _ = request("POST", "/api/v1/channels", 201, headers=bearer, body={
+            "name": "Новости", "kind": "text",
+        })
+        assert receive(crud_stream, "channel.created",
+                       lambda frame: frame["channel"]["id"] == admin_text["id"])["channel"] == admin_text
+        admin_voice, _ = request("POST", "/api/v1/channels", 201, headers=bearer, body={
+            "name": "Игровая", "kind": "voice",
+        })
+        assert receive(crud_stream, "channel.created",
+                       lambda frame: frame["channel"]["id"] == admin_voice["id"])["channel"] == admin_voice
+        channels_list, _ = request("GET", "/api/v1/channels", 200, headers=reader_bearer)
+        assert admin_text in channels_list and admin_voice in channels_list
+        member_msg, _ = request("POST", f"/api/v1/channels/{admin_text['id']}/messages", 201,
+                                headers=reader_bearer, body={
+                                    "client_message_id": str(uuid.uuid4()), "body": "в новом текстовом",
+                                })
+        assert member_msg["seq"] == "1"
+        assert receive(crud_stream, "message.created",
+                       lambda frame: frame["message"]["id"] == member_msg["id"])["message"] == member_msg
+    new_voice_grant, _ = request("POST", f"/api/v1/channels/{admin_voice['id']}/voice-token",
+                                 200, headers=reader_bearer)
+    new_voice_query = "?" + urllib.parse.urlencode({"access_token": new_voice_grant["token"], "protocol": 15})
+    new_voice_ok, _ = request("GET", "/rtc/validate" + new_voice_query, 200, headers={"Origin": ORIGIN})
+    assert new_voice_ok == b"success"
+    with socket(ORIGIN, "/rtc" + new_voice_query) as new_signal:
+        assert new_signal.recv(timeout=5)
+    with subscribed(reader["token"]) as voice_stream:
+        updated_voice = receive(
+            voice_stream, "voice.snapshot",
+            lambda frame: not frame["snapshot"]["stale"]
+            and any(room["channel_id"] == admin_voice["id"] for room in frame["snapshot"]["rooms"]),
+            timeout=15,
+        )
+        assert any(room["channel_id"] == voice_id for room in updated_voice["snapshot"]["rooms"])
+
+    # Verify CORS preflight, update, and delete on admin-created channels.
+    for method in ("PATCH", "DELETE"):
+        _, cors_ch = request("OPTIONS", f"/api/v1/channels/{admin_text['id']}", 200, headers={
+            "Origin": ORIGIN,
+            "Access-Control-Request-Method": method,
+            "Access-Control-Request-Headers": "authorization,content-type",
+        })
+        assert cors_ch["Access-Control-Allow-Origin"] == ORIGIN
+    denied_patch, _ = request("PATCH", f"/api/v1/channels/{admin_text['id']}", 403,
+                              headers=reader_bearer, body={"name": "Запрещено"})
+    assert denied_patch["code"] == "ADMIN_REQUIRED"
+    denied_delete, _ = request("DELETE", f"/api/v1/channels/{admin_text['id']}", 403,
+                               headers=reader_bearer)
+    assert denied_delete["code"] == "ADMIN_REQUIRED"
+    with subscribed(reader["token"]) as crud_stream:
+        renamed_text, _ = request("PATCH", f"/api/v1/channels/{admin_text['id']}", 200,
+                                  headers=bearer, body={"name": "Анонсы", "position": 5})
+        assert receive(crud_stream, "channel.updated",
+                       lambda frame: frame["channel"]["id"] == admin_text["id"])["channel"] == renamed_text
+        renamed_voice, _ = request("PATCH", f"/api/v1/channels/{admin_voice['id']}", 200,
+                                   headers=bearer, body={"name": "Комната 2"})
+        assert receive(crud_stream, "channel.updated",
+                       lambda frame: frame["channel"]["id"] == admin_voice["id"])["channel"] == renamed_voice
+        request("DELETE", f"/api/v1/channels/{admin_text['id']}", 204, headers=bearer)
+        assert receive(crud_stream, "channel.deleted",
+                       lambda frame: frame["channel_id"] == admin_text["id"])["channel_id"] == admin_text["id"]
+        request("DELETE", f"/api/v1/channels/{admin_voice['id']}", 204, headers=bearer)
+        assert receive(crud_stream, "channel.deleted",
+                       lambda frame: frame["channel_id"] == admin_voice["id"])["channel_id"] == admin_voice["id"]
+    request("GET", f"/api/v1/channels/{admin_text['id']}/messages", 404, headers=reader_bearer)
+    request("POST", f"/api/v1/channels/{admin_voice['id']}/voice-token", 404, headers=reader_bearer)
+    with subscribed(reader["token"]) as voice_after_delete:
+        cleaned_voice = receive(
+            voice_after_delete, "voice.snapshot",
+            lambda frame: not frame["snapshot"]["stale"]
+            and all(room["channel_id"] != admin_voice["id"] for room in frame["snapshot"]["rooms"]),
+            timeout=15,
+        )
+        assert any(room["channel_id"] == voice_id for room in cleaned_voice["snapshot"]["rooms"])
     assert created["seq"] == "1"
     assert created["author"]["id"] == user_id
     replay, _ = request("POST", channel, 200, headers=bearer, body=first_message)

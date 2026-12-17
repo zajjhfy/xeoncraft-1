@@ -149,6 +149,95 @@ async fn voice_token_for_an_active_session_grants_only_its_room_and_microphone_f
     );
 }
 
+#[tokio::test]
+async fn voice_token_works_for_an_admin_created_voice_channel() {
+    let directory = TempDir::new().unwrap();
+    let (config, database) = database(&directory).await;
+    let pool = database.pool.clone();
+    let (token, session, user) = user(&pool).await;
+    assert!(
+        auth::set_role(&pool, user.id, protocol::auth::Role::Admin)
+            .await
+            .unwrap()
+    );
+    let service = Voice::new("http://127.0.0.1:1", KEY.into(), SECRET.into()).unwrap();
+    let app = http::router_with_voice(database, &config, service)
+        .await
+        .unwrap();
+
+    let created_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/channels")
+                .header("origin", "https://tauri.localhost")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"name": "Игровая", "kind": "voice"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created_response.status(), StatusCode::CREATED);
+    let created: protocol::channels::Channel =
+        serde_json::from_slice(&to_bytes(created_response.into_body(), 4096).await.unwrap())
+            .unwrap();
+    assert_eq!(created.kind, ChannelKind::Voice);
+
+    let token_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/channels/{}/voice-token", created.id))
+                .header("origin", "https://tauri.localhost")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(token_response.status(), StatusCode::OK);
+    let grant: VoiceToken =
+        serde_json::from_slice(&to_bytes(token_response.into_body(), 4096).await.unwrap()).unwrap();
+    let claims = verified(&grant.token);
+    assert_eq!(claims["sub"], json!(session));
+    assert_eq!(claims["video"]["room"], json!(created.id));
+
+    let deleted_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/channels/{}", created.id))
+                .header("origin", "https://tauri.localhost")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(deleted_response.status(), StatusCode::NO_CONTENT);
+
+    let after_delete = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/channels/{}/voice-token", created.id))
+                .header("origin", "https://tauri.localhost")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(after_delete.status(), StatusCode::NOT_FOUND);
+}
+
 struct FakeRoomService {
     channel: Uuid,
     sessions: [Uuid; 2],

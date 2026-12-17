@@ -1,10 +1,13 @@
 import { HEARTBEAT_SECONDS, PROTOCOL_CLOSED, SESSION_CLOSED } from "../generated/protocol";
 import type { ClientFrame, ServerFrame, ServerProfile, VoiceSnapshot } from "../generated/protocol";
-import { isAccountProfile, isMemberSummary, isMessage, isUser } from "./client";
+import { isAccountProfile, isChannel, isMemberSummary, isMessage, isUser } from "./client";
 
 type Status = "connecting" | "ready" | "reconnecting" | "protocol-error";
-type Update = Extract<ServerFrame, { type: "ready" | "message.created" | "member.updated" | "voice.snapshot" }>
-  | { type: "wake" };
+type Update = Extract<ServerFrame, {
+  type: "ready" | "message.created" | "message.updated" | "message.deleted"
+    | "channel.created" | "channel.updated" | "channel.deleted"
+    | "member.updated" | "voice.snapshot";
+}> | { type: "wake" };
 const READY_TIMEOUT = 12_000;
 const HEARTBEAT_TIMEOUT = (HEARTBEAT_SECONDS * 2 + 5) * 1000;
 
@@ -31,7 +34,23 @@ export function parseServerFrame(data: unknown): ServerFrame | undefined {
     case "ready":
       return { type: "ready" };
     case "message.created":
+    case "message.updated":
       if ("message" in frame && isMessage(frame.message)) return { type: frame.type, message: frame.message };
+      break;
+    case "message.deleted":
+      if ("channel_id" in frame && typeof frame.channel_id === "string" && frame.channel_id.length > 0
+        && "message_id" in frame && typeof frame.message_id === "string" && frame.message_id.length > 0) {
+        return { type: frame.type, channel_id: frame.channel_id, message_id: frame.message_id };
+      }
+      break;
+    case "channel.created":
+    case "channel.updated":
+      if ("channel" in frame && isChannel(frame.channel)) return { type: frame.type, channel: frame.channel };
+      break;
+    case "channel.deleted":
+      if ("channel_id" in frame && typeof frame.channel_id === "string" && frame.channel_id.length > 0) {
+        return { type: frame.type, channel_id: frame.channel_id };
+      }
       break;
     case "member.updated":
       if ("member" in frame && isMemberSummary(frame.member)) {

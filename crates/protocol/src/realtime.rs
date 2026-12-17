@@ -1,4 +1,5 @@
 use crate::auth::{AccountProfile, MemberSummary};
+use crate::channels::Channel;
 use crate::messages::Message;
 use crate::voice::VoiceSnapshot;
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,16 @@ pub enum ServerFrame {
     Ready,
     #[serde(rename = "message.created")]
     MessageCreated { message: Message },
+    #[serde(rename = "message.updated")]
+    MessageUpdated { message: Message },
+    #[serde(rename = "message.deleted")]
+    MessageDeleted { channel_id: Uuid, message_id: Uuid },
+    #[serde(rename = "channel.created")]
+    ChannelCreated { channel: Channel },
+    #[serde(rename = "channel.updated")]
+    ChannelUpdated { channel: Channel },
+    #[serde(rename = "channel.deleted")]
+    ChannelDeleted { channel_id: Uuid },
     #[serde(rename = "member.updated")]
     MemberUpdated {
         member: MemberSummary,
@@ -61,6 +72,72 @@ mod tests {
             })
             .unwrap(),
             json!({"type": "presence.snapshot", "online_user_ids": ["00000000-0000-0000-0000-000000000000"]})
+        );
+        assert_eq!(
+            to_value(ServerFrame::ChannelCreated {
+                channel: Channel {
+                    id: Uuid::nil(),
+                    slug: "text-00000000000000000000000000000000".into(),
+                    name: "Новости".into(),
+                    kind: crate::channels::ChannelKind::Text,
+                    position: 30,
+                }
+            })
+            .unwrap(),
+            json!({
+                "type": "channel.created",
+                "channel": {
+                    "id": "00000000-0000-0000-0000-000000000000",
+                    "slug": "text-00000000000000000000000000000000",
+                    "name": "Новости",
+                    "kind": "text",
+                    "position": 30
+                }
+            })
+        );
+        assert_eq!(
+            to_value(ServerFrame::ChannelUpdated {
+                channel: Channel {
+                    id: Uuid::nil(),
+                    slug: "text-00000000000000000000000000000000".into(),
+                    name: "Новое".into(),
+                    kind: crate::channels::ChannelKind::Text,
+                    position: 5,
+                }
+            })
+            .unwrap(),
+            json!({
+                "type": "channel.updated",
+                "channel": {
+                    "id": "00000000-0000-0000-0000-000000000000",
+                    "slug": "text-00000000000000000000000000000000",
+                    "name": "Новое",
+                    "kind": "text",
+                    "position": 5
+                }
+            })
+        );
+        assert_eq!(
+            to_value(ServerFrame::ChannelDeleted {
+                channel_id: Uuid::nil()
+            })
+            .unwrap(),
+            json!({
+                "type": "channel.deleted",
+                "channel_id": "00000000-0000-0000-0000-000000000000"
+            })
+        );
+        assert_eq!(
+            to_value(ServerFrame::MessageDeleted {
+                channel_id: Uuid::nil(),
+                message_id: Uuid::nil(),
+            })
+            .unwrap(),
+            json!({
+                "type": "message.deleted",
+                "channel_id": "00000000-0000-0000-0000-000000000000",
+                "message_id": "00000000-0000-0000-0000-000000000000"
+            })
         );
         assert!(matches!(
             from_value::<ClientFrame>(json!({"type": "auth", "token": "test"})).unwrap(),

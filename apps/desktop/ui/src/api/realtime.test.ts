@@ -139,6 +139,28 @@ describe("application WebSocket", () => {
     expect(() => parseServerFrame(JSON.stringify({ ...cleared, profile: { ...profile, id: "other" } }))).toThrow();
   });
 
+  it("emits channel CRUD updates and rejects malformed channel payloads", () => {
+    const { socket, updates } = start();
+    socket.receive({ type: "ready" });
+    const channel = { id: "ch-1", slug: "voice-1", name: "Игровая", kind: "voice", position: 30 };
+    const updated = { ...channel, name: "Игровая 2", position: 5 };
+    socket.receive({ type: "channel.created", channel });
+    expect(updates).toHaveBeenLastCalledWith({ type: "channel.created", channel });
+    socket.receive({ type: "channel.updated", channel: updated });
+    expect(updates).toHaveBeenLastCalledWith({ type: "channel.updated", channel: updated });
+    socket.receive({ type: "channel.deleted", channel_id: "ch-1" });
+    expect(updates).toHaveBeenLastCalledWith({ type: "channel.deleted", channel_id: "ch-1" });
+    expect(() => parseServerFrame(JSON.stringify({
+      type: "channel.created", channel: { ...channel, kind: "stage" },
+    }))).toThrow();
+    expect(() => parseServerFrame(JSON.stringify({
+      type: "channel.updated", channel: { ...channel, position: 1.5 },
+    }))).toThrow();
+    expect(() => parseServerFrame(JSON.stringify({
+      type: "channel.deleted", channel_id: "",
+    }))).toThrow();
+  });
+
   it("rechecks the active channel and reconnects a stale socket after sleep", () => {
     const { connection, socket, updates } = start();
     socket.receive({ type: "ready" });

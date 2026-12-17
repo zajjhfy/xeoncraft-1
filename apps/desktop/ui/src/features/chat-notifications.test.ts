@@ -38,4 +38,16 @@ describe("chat notifications", () => {
     gate.observe(message(105, "peer", "other"), "live");
     expect(notify.mock.calls).toEqual([["общий"], ["другой"]]);
   });
+
+  it("delivers notifications for newly synced text channels and ignores voice channels", () => {
+    const { gate, notify } = fixture();
+    gate.syncChannels([
+      { id: "text", slug: "general", name: "общий", kind: "text", position: 0 },
+      { id: "fresh-text", slug: "text-fresh", name: "новости", kind: "text", position: 30 },
+      { id: "fresh-voice", slug: "voice-fresh", name: "Игровая", kind: "voice", position: 40 },
+    ]);
+    gate.observe(message(1, "peer", "fresh-text"), "live");
+    gate.observe(message(1, "peer", "fresh-voice"), "live");
+    expect(notify).toHaveBeenCalledExactlyOnceWith("новости");
+  });
 });

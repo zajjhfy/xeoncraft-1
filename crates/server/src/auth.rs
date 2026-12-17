@@ -199,6 +199,40 @@ pub async fn session_user<'e>(
     Ok(active_session(executor, token).await?.map(|(_, user)| user))
 }
 
+pub(crate) async fn session_role<'e>(
+    executor: impl Executor<'e, Database = Sqlite>,
+    token: &str,
+) -> Result<Option<Role>> {
+    Ok(session_identity(executor, token)
+        .await?
+        .map(|(_, role)| role))
+}
+
+pub(crate) async fn session_identity<'e>(
+    executor: impl Executor<'e, Database = Sqlite>,
+    token: &str,
+) -> Result<Option<(User, Role)>> {
+    let Some(token_hash) = Secret::hash_input(token) else {
+        return Ok(None);
+    };
+    let row: Option<(String, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT users.id, users.display_name, users.avatar_id, users.role FROM sessions
+         INNER JOIN users ON sessions.user_id = users.id
+         WHERE token_hash = ? AND expires_at > ? AND revoked_at IS NULL",
+    )
+    .bind(token_hash.as_slice())
+    .bind(now_ms())
+    .fetch_optional(executor)
+    .await?;
+    row.map(|(id, display_name, avatar_id, role)| {
+        Ok((
+            to_user(id, display_name, avatar_id)?,
+            role.parse().map_err(anyhow::Error::msg)?,
+        ))
+    })
+    .transpose()
+}
+
 pub(crate) async fn active_session<'e>(
     executor: impl Executor<'e, Database = Sqlite>,
     token: &str,

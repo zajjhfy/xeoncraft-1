@@ -421,6 +421,7 @@ async fn broadcasts_only_new_commits_and_recovers_a_commit_without_a_broadcast()
     let draft = SendMessageRequest {
         client_message_id: Uuid::new_v4(),
         body: "first".into(),
+        reply_to_id: None,
     };
     let (status, created) = server.request(&writer, "", Some(&draft)).await;
     assert_eq!(status, StatusCode::CREATED);
@@ -451,6 +452,7 @@ async fn broadcasts_only_new_commits_and_recovers_a_commit_without_a_broadcast()
     let skipped = SendMessageRequest {
         client_message_id: Uuid::new_v4(),
         body: "skipped".into(),
+        reply_to_id: None,
     };
     let outcome = messages::send(&server.pool, &writer, server.channel, skipped)
         .await
@@ -477,6 +479,7 @@ async fn a_lagging_subscription_closes_with_a_retryable_code() {
     let draft = SendMessageRequest {
         client_message_id: Uuid::new_v4(),
         body: "first".into(),
+        reply_to_id: None,
     };
     let (_, created) = server.request(&token, "", Some(&draft)).await;
     let message: Message = serde_json::from_value(created).unwrap();
@@ -486,4 +489,185 @@ async fn a_lagging_subscription_closes_with_a_retryable_code() {
         server.realtime.message_created(message.clone());
     }
     assert_close(&mut socket, 1013).await;
+}
+
+#[tokio::test]
+async fn channel_creation_broadcasts_to_connected_users_only_for_admins() {
+    let server = TestServer::start().await;
+    let (admin_token, _) = server.user("Admin").await;
+    let (member_token, _) = server.user("Member").await;
+    let admin_id = auth::session_user(&server.pool, &admin_token)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    assert!(
+        auth::set_role(&server.pool, admin_id, protocol::auth::Role::Admin)
+            .await
+            .unwrap()
+    );
+    let mut observer = server.ready_socket(&member_token).await;
+
+    // A member attempt is rejected and produces no broadcast.
+    let denied = server
+        .app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/channels")
+                .header(header::ORIGIN, ORIGIN)
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({"name": "Запрещено", "kind": "text"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert!(
+        timeout(
+            Duration::from_millis(100),
+            receive_without_member_events(&mut observer)
+        )
+        .await
+        .is_err()
+    );
+
+    // Admin creates a text channel and a voice channel; observer receives both over WebSocket.
+    for (name, kind) in [("Новости", "text"), ("Комната 2", "voice")] {
+        let response = server
+            .app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/channels")
+                    .header(header::ORIGIN, ORIGIN)
+                    .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"name": name, "kind": kind}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let created: Channel =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let WsMessage::Text(frame_text) = receive_without_member_events(&mut observer).await else {
+            panic!("expected channel.created event")
+        };
+        let ServerFrame::ChannelCreated { channel } = serde_json::from_str(&frame_text).unwrap()
+        else {
+            panic!("expected channel.created event")
+        };
+        assert_eq!(channel, created);
+
+        // Member PATCH / DELETE are rejected and emit no events.
+        let denied_patch = server
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PATCH)
+                    .uri(format!("/api/v1/channels/{}", created.id))
+                    .header(header::ORIGIN, ORIGIN)
+                    .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"name": "Запрещено"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied_patch.status(), StatusCode::FORBIDDEN);
+        let denied_delete = server
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(format!("/api/v1/channels/{}", created.id))
+                    .header(header::ORIGIN, ORIGIN)
+                    .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied_delete.status(), StatusCode::FORBIDDEN);
+        assert!(
+            timeout(
+                Duration::from_millis(100),
+                receive_without_member_events(&mut observer)
+            )
+            .await
+            .is_err()
+        );
+
+        // Admin updates channel and observer receives channel.updated.
+        let updated_response = server
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PATCH)
+                    .uri(format!("/api/v1/channels/{}", created.id))
+                    .header(header::ORIGIN, ORIGIN)
+                    .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"name": format!("{name} обновлён"), "position": 5})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated_response.status(), StatusCode::OK);
+        let updated: Channel = serde_json::from_slice(
+            &to_bytes(updated_response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let WsMessage::Text(update_frame) = receive_without_member_events(&mut observer).await
+        else {
+            panic!("expected channel.updated event")
+        };
+        let ServerFrame::ChannelUpdated { channel } = serde_json::from_str(&update_frame).unwrap()
+        else {
+            panic!("expected channel.updated event")
+        };
+        assert_eq!(channel, updated);
+
+        // Admin deletes channel and observer receives channel.deleted.
+        let deleted_response = server
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(format!("/api/v1/channels/{}", created.id))
+                    .header(header::ORIGIN, ORIGIN)
+                    .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(deleted_response.status(), StatusCode::NO_CONTENT);
+        let WsMessage::Text(delete_frame) = receive_without_member_events(&mut observer).await
+        else {
+            panic!("expected channel.deleted event")
+        };
+        let ServerFrame::ChannelDeleted { channel_id } =
+            serde_json::from_str(&delete_frame).unwrap()
+        else {
+            panic!("expected channel.deleted event")
+        };
+        assert_eq!(channel_id, created.id);
+    }
 }

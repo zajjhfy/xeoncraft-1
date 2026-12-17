@@ -2,7 +2,7 @@
 
 export type ServerInfo = { server_id: string, protocol_version: number, };
 
-export type ErrorCode = "INVALID_REQUEST" | "CODE_INVALID" | "NICKNAME_TAKEN" | "INVALID_AVATAR" | "PROFILE_NOT_FOUND" | "AVATAR_NOT_FOUND" | "SESSION_INVALID" | "ORIGIN_FORBIDDEN" | "CHANNEL_NOT_FOUND" | "CHANNEL_NOT_TEXT" | "CHANNEL_NOT_VOICE" | "MESSAGE_CONFLICT" | "RATE_LIMITED" | "UNAVAILABLE";
+export type ErrorCode = "INVALID_REQUEST" | "CODE_INVALID" | "NICKNAME_TAKEN" | "INVALID_AVATAR" | "PROFILE_NOT_FOUND" | "AVATAR_NOT_FOUND" | "SESSION_INVALID" | "ADMIN_REQUIRED" | "ORIGIN_FORBIDDEN" | "CHANNEL_NOT_FOUND" | "CHANNEL_NOT_TEXT" | "CHANNEL_NOT_VOICE" | "MESSAGE_NOT_FOUND" | "MESSAGE_FORBIDDEN" | "MESSAGE_CONFLICT" | "RATE_LIMITED" | "UNAVAILABLE";
 
 export type ApiError = { code: ErrorCode, };
 
@@ -30,9 +30,15 @@ export const MAX_STATUS_LENGTH = 80;
 
 export const MAX_BIO_LENGTH = 500;
 
+export const MAX_CHANNEL_NAME_LENGTH = 64;
+
 export type ChannelKind = "text" | "voice";
 
 export type Channel = { id: string, slug: string, name: string, kind: ChannelKind, position: number, };
+
+export type CreateChannelRequest = { name: string, kind: ChannelKind, };
+
+export type UpdateChannelRequest = { name?: string, position?: number, };
 
 export type Bootstrap = { user: AccountProfile, channels: Array<Channel>, };
 
@@ -40,9 +46,13 @@ export const MAX_MESSAGE_BODY_BYTES = 4000;
 
 export type MessagePageQuery = { before?: string, after?: string, until?: string, limit?: number, };
 
-export type SendMessageRequest = { client_message_id: string, body: string, };
+export type SendMessageRequest = { client_message_id: string, body: string, reply_to_id?: string, };
 
-export type Message = { id: string, channel_id: string, author: User, client_message_id: string, seq: string, body: string, created_at: string, };
+export type UpdateMessageRequest = { body: string, };
+
+export type MessageReply = { "status": "available", id: string, author: User, body: string, } | { "status": "deleted", id: string, };
+
+export type Message = { id: string, channel_id: string, author: User, client_message_id: string, seq: string, body: string, created_at: string, edited_at?: string, pinned_at?: string, pinned_by?: User, reply_to?: MessageReply, };
 
 export type MessagePage = { messages: Array<Message>, snapshot_seq: string, next_before: string | null, next_after: string | null, };
 
@@ -60,7 +70,7 @@ export const PROTOCOL_CLOSED = 1002;
 
 export type ClientFrame = { "type": "auth", token: string, } | { "type": "pong", id: string, };
 
-export type ServerFrame = { "type": "ready" } | { "type": "message.created", message: Message, } | { "type": "member.updated", member: MemberSummary, profile?: AccountProfile, } | { "type": "voice.snapshot", snapshot: VoiceSnapshot, } | { "type": "presence.snapshot", online_user_ids: Array<string>, } | { "type": "ping", id: string, };
+export type ServerFrame = { "type": "ready" } | { "type": "message.created", message: Message, } | { "type": "message.updated", message: Message, } | { "type": "message.deleted", channel_id: string, message_id: string, } | { "type": "channel.created", channel: Channel, } | { "type": "channel.updated", channel: Channel, } | { "type": "channel.deleted", channel_id: string, } | { "type": "member.updated", member: MemberSummary, profile?: AccountProfile, } | { "type": "voice.snapshot", snapshot: VoiceSnapshot, } | { "type": "presence.snapshot", online_user_ids: Array<string>, } | { "type": "ping", id: string, };
 
 export type ServerProfile = { origin: string, server_id: string, };
 

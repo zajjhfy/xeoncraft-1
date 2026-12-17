@@ -23,9 +23,31 @@ pub struct MessagePageQuery {
 pub struct SendMessageRequest {
     pub client_message_id: Uuid,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reply_to_id: Option<Uuid>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateMessageRequest {
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum MessageReply {
+    Available {
+        id: Uuid,
+        author: User,
+        body: String,
+    },
+    Deleted {
+        id: Uuid,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Message {
     pub id: Uuid,
     pub channel_id: Uuid,
@@ -34,6 +56,18 @@ pub struct Message {
     pub seq: String,
     pub body: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub edited_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned_by: Option<User>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reply_to: Option<MessageReply>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS)]
@@ -42,4 +76,64 @@ pub struct MessagePage {
     pub snapshot_seq: String,
     pub next_before: Option<String>,
     pub next_after: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn message_wire_shapes_match_the_contract() {
+        let user = User {
+            id: Uuid::nil(),
+            display_name: "Лена".into(),
+            avatar_id: None,
+        };
+        let plain = Message {
+            id: Uuid::nil(),
+            channel_id: Uuid::nil(),
+            author: user.clone(),
+            client_message_id: Uuid::nil(),
+            seq: "1".into(),
+            body: "Привет".into(),
+            created_at: "2026-12-17T00:00:00Z".into(),
+            edited_at: None,
+            pinned_at: None,
+            pinned_by: None,
+            reply_to: None,
+        };
+        assert_eq!(
+            to_value(&plain).unwrap(),
+            json!({
+                "id": "00000000-0000-0000-0000-000000000000",
+                "channel_id": "00000000-0000-0000-0000-000000000000",
+                "author": { "id": "00000000-0000-0000-0000-000000000000", "display_name": "Лена" },
+                "client_message_id": "00000000-0000-0000-0000-000000000000",
+                "seq": "1",
+                "body": "Привет",
+                "created_at": "2026-12-17T00:00:00Z"
+            })
+        );
+        let deleted_reply = Message {
+            edited_at: Some("2026-12-17T00:01:00Z".into()),
+            pinned_at: Some("2026-12-17T00:02:00Z".into()),
+            pinned_by: Some(user),
+            reply_to: Some(MessageReply::Deleted { id: Uuid::nil() }),
+            ..plain
+        };
+        assert_eq!(
+            to_value(&deleted_reply).unwrap()["reply_to"],
+            json!({ "status": "deleted", "id": "00000000-0000-0000-0000-000000000000" })
+        );
+        assert!(
+            from_value::<UpdateMessageRequest>(json!({ "body": "ok", "extra": true })).is_err()
+        );
+        let send: SendMessageRequest = from_value(json!({
+            "client_message_id": "00000000-0000-0000-0000-000000000000",
+            "body": "ok"
+        }))
+        .unwrap();
+        assert_eq!(send.reply_to_id, None);
+    }
 }

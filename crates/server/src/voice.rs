@@ -59,6 +59,15 @@ impl Voice {
         })
     }
 
+    pub(crate) fn close_room(&self, channel: Uuid) {
+        let livekit = self.livekit.clone();
+        tokio::spawn(async move {
+            if let Err(error) = livekit.delete_room(channel).await {
+                tracing::debug!(%channel, %error, "could not delete LiveKit room for removed voice channel");
+            }
+        });
+    }
+
     pub(crate) fn observe(&self, pool: SqlitePool) -> watch::Receiver<VoiceSnapshot> {
         let (output, snapshots) = watch::channel(VoiceSnapshot::unavailable());
         let voice = self.clone();

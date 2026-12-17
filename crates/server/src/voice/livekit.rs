@@ -128,6 +128,17 @@ impl LiveKit {
         streams.buffer_unordered(4).try_collect().await
     }
 
+    pub(super) async fn delete_room(&self, channel: Uuid) -> Result<()> {
+        let _: Value = self
+            .call(
+                "DeleteRoom",
+                &json!({ "room": channel }),
+                json!({ "roomCreate": true }),
+            )
+            .await?;
+        Ok(())
+    }
+
     async fn call<T: DeserializeOwned>(
         &self,
         method: &str,

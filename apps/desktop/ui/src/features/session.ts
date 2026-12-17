@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import { bootstrap, HttpError, logout, redeem, updateProfile } from "../api/client";
-import type { Bootstrap, DesktopBootstrap, RedeemRequest, UpdateProfileRequest } from "../generated/protocol";
+import type {
+  AccountProfile, Bootstrap, DesktopBootstrap, RedeemRequest, UpdateProfileRequest,
+} from "../generated/protocol";
 import { desktopBootstrap, forgetSession, nativeMessage, rememberSession } from "../native/desktop";
 
 type SessionState = {
@@ -15,6 +17,7 @@ type SessionState = {
   expireSession: (token: string) => Promise<void>;
   signIn: (request: RedeemRequest) => Promise<void>;
   saveProfile: (request: UpdateProfileRequest) => Promise<void>;
+  syncUser: (user: AccountProfile) => void;
   signOut: () => Promise<void>;
 };
 
@@ -110,11 +113,14 @@ export const useSession = create<SessionState>((set, get) => ({
     if (!desktop || !token || !data) return;
     try {
       const user = await updateProfile(desktop.profile, token, request);
-      if (get().token === token) set({ data: { ...data, user } });
+      if (get().token === token) set((state) => (state.data ? { data: { ...state.data, user } } : {}));
     } catch (failure) {
       if (failure instanceof HttpError && failure.status === 401) await get().expireSession(token);
       throw failure;
     }
+  },
+  syncUser: (user) => {
+    set((state) => (state.data && state.data.user.id === user.id ? { data: { ...state.data, user } } : {}));
   },
   signOut: async () => {
     const { desktop, token } = get();

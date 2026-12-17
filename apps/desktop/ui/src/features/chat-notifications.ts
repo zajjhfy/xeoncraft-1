@@ -10,7 +10,15 @@ export class ChatNotifications {
     channels: readonly Channel[],
     private readonly notify = notifyChatMessage,
   ) {
-    this.names = new Map(channels.filter(({ kind }) => kind === "text").map(({ id, name }) => [id, name]));
+    this.names = new Map();
+    this.syncChannels(channels);
+  }
+
+  syncChannels(channels: readonly Channel[]) {
+    this.names.clear();
+    for (const channel of channels) {
+      if (channel.kind === "text") this.names.set(channel.id, channel.name);
+    }
   }
 
   observe(message: Message, source: "live" | "history") {

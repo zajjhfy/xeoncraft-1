@@ -6,8 +6,8 @@ use axum::{
 };
 use protocol::{
     ApiError, ErrorCode,
-    auth::RedeemRequest,
-    channels::Bootstrap,
+    auth::{RedeemRequest, Role},
+    channels::{Bootstrap, Channel, ChannelKind, CreateChannelRequest, MAX_CHANNEL_NAME_LENGTH},
     messages::{MAX_MESSAGE_BODY_BYTES, Message, MessagePage, SendMessageRequest},
 };
 use serde::de::DeserializeOwned;
@@ -147,6 +147,7 @@ async fn send(app: &Router, channel: Uuid, token: &str, id: Uuid, body: &str) ->
             Some(SendMessageRequest {
                 client_message_id: id,
                 body: body.into(),
+                reply_to_id: None,
             }),
         ))
         .await
@@ -535,4 +536,532 @@ async fn the_largest_sqlite_sequence_keeps_its_decimal_representation() {
     .await;
     let retry = send(&test.app, test.text, &test.token, id, "last").await;
     assert_eq!(retry.status(), StatusCode::OK);
+}
+
+async fn create_channel_request(
+    app: &Router,
+    token: Option<&str>,
+    body: serde_json::Value,
+) -> Response {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri("/api/v1/channels")
+        .header("Origin", "https://tauri.localhost")
+        .header("Content-Type", "application/json");
+    if let Some(token) = token {
+        builder = builder.header("Authorization", format!("Bearer {token}"));
+    }
+    app.clone()
+        .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn only_admins_can_create_text_and_voice_channels_and_everyone_can_use_them() {
+    let test = TestServer::new().await;
+    let member_token = new_user(&test.pool, "Дима").await;
+    let admin_id = auth::session_user(&test.pool, &test.token)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+
+    // Unauthenticated requests are rejected.
+    assert_error(
+        test.app
+            .clone()
+            .oneshot(request("GET", "/api/v1/channels".into(), None, None))
+            .await
+            .unwrap(),
+        StatusCode::UNAUTHORIZED,
+        ErrorCode::SessionInvalid,
+    )
+    .await;
+    assert_error(
+        create_channel_request(
+            &test.app,
+            None,
+            serde_json::json!({"name": "Новости", "kind": "text"}),
+        )
+        .await,
+        StatusCode::UNAUTHORIZED,
+        ErrorCode::SessionInvalid,
+    )
+    .await;
+
+    // Members cannot create text or voice channels.
+    for payload in [
+        serde_json::json!({"name": "Новости", "kind": "text"}),
+        serde_json::json!({"name": "Игровая", "kind": "voice"}),
+        serde_json::json!({"name": "", "kind": "text"}),
+    ] {
+        assert_error(
+            create_channel_request(&test.app, Some(&member_token), payload).await,
+            StatusCode::FORBIDDEN,
+            ErrorCode::AdminRequired,
+        )
+        .await;
+    }
+
+    assert!(
+        auth::set_role(&test.pool, admin_id, Role::Admin)
+            .await
+            .unwrap()
+    );
+
+    // Admin validation rejects empty, control characters, overly long names, and unknown fields.
+    let too_long = "а".repeat(MAX_CHANNEL_NAME_LENGTH + 1);
+    for invalid in [
+        serde_json::json!({"name": "", "kind": "text"}),
+        serde_json::json!({"name": "   \t ", "kind": "voice"}),
+        serde_json::json!({"name": "строка1\nстрока2", "kind": "text"}),
+        serde_json::json!({"name": "\u{0007}bell", "kind": "text"}),
+        serde_json::json!({"name": too_long, "kind": "text"}),
+        serde_json::json!({"name": "Ок", "kind": "text", "slug": "rules"}),
+    ] {
+        assert_error(
+            create_channel_request(&test.app, Some(&test.token), invalid).await,
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+        )
+        .await;
+    }
+
+    // Admin creates a text channel and a voice channel (concurrently as well).
+    let max_name = "ж".repeat(MAX_CHANNEL_NAME_LENGTH);
+    let (text_res, voice_res) = tokio::join!(
+        create_channel_request(
+            &test.app,
+            Some(&test.token),
+            serde_json::json!({"name": format!("  {max_name}  "), "kind": "text"}),
+        ),
+        create_channel_request(
+            &test.app,
+            Some(&test.token),
+            serde_json::to_value(CreateChannelRequest {
+                name: "  Игровая 2 ".into(),
+                kind: ChannelKind::Voice,
+            })
+            .unwrap(),
+        ),
+    );
+    assert_eq!(text_res.status(), StatusCode::CREATED);
+    assert_eq!(voice_res.status(), StatusCode::CREATED);
+    let created_text: Channel = read_json(text_res).await;
+    let created_voice: Channel = read_json(voice_res).await;
+    assert_eq!(created_text.name, max_name);
+    assert_eq!(created_text.kind, ChannelKind::Text);
+    assert_eq!(created_voice.name, "Игровая 2");
+    assert_eq!(created_voice.kind, ChannelKind::Voice);
+    assert_ne!(created_text.id, created_voice.id);
+    assert_ne!(created_text.slug, created_voice.slug);
+    assert_ne!(created_text.position, created_voice.position);
+    assert!(created_text.position > 40 && created_voice.position > 40);
+
+    // Both channels appear in GET /api/v1/channels and survive database reopen.
+    let listed: Vec<Channel> = read_json(
+        test.app
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/channels".into(),
+                Some(&member_token),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(listed.contains(&created_text));
+    assert!(listed.contains(&created_voice));
+
+    // A regular member can send and read messages in the new text channel, not the voice channel.
+    let sent = send(
+        &test.app,
+        created_text.id,
+        &member_token,
+        Uuid::new_v4(),
+        "привет в новом канале",
+    )
+    .await;
+    assert_eq!(sent.status(), StatusCode::CREATED);
+    let msg: Message = read_json(sent).await;
+    assert_eq!(msg.seq, "1");
+    assert_eq!(msg.body, "привет в новом канале");
+    assert_error(
+        send(
+            &test.app,
+            created_voice.id,
+            &member_token,
+            Uuid::new_v4(),
+            "нельзя",
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        ErrorCode::ChannelNotText,
+    )
+    .await;
+
+    // Demoting the admin immediately revokes channel creation rights.
+    assert!(
+        auth::set_role(&test.pool, admin_id, Role::Member)
+            .await
+            .unwrap()
+    );
+    assert_error(
+        create_channel_request(
+            &test.app,
+            Some(&test.token),
+            serde_json::json!({"name": "После снятия", "kind": "text"}),
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        ErrorCode::AdminRequired,
+    )
+    .await;
+
+    // Newly created channels and their messages survive restart.
+    test.pool.close().await;
+    let reopened = http::router(Database::open(&test.config).await.unwrap(), &test.config)
+        .await
+        .unwrap();
+    let bootstrap: Bootstrap = read_json(
+        reopened
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/bootstrap".into(),
+                Some(&member_token),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(bootstrap.channels.contains(&created_text));
+    assert!(bootstrap.channels.contains(&created_voice));
+    let history = page(&reopened, created_text.id, &member_token, "").await;
+    assert_eq!(history.messages.len(), 1);
+    assert_eq!(history.messages[0].id, msg.id);
+}
+
+async fn channel_mutation_request(
+    app: &Router,
+    method: &str,
+    channel_id: &str,
+    token: Option<&str>,
+    body: Option<serde_json::Value>,
+) -> Response {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(format!("/api/v1/channels/{channel_id}"))
+        .header("Origin", "https://tauri.localhost");
+    if let Some(token) = token {
+        builder = builder.header("Authorization", format!("Bearer {token}"));
+    }
+    let body = match body {
+        Some(value) => {
+            builder = builder.header("Content-Type", "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    app.clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn admin_can_update_and_delete_channels_cleaning_messages_and_preserving_changes() {
+    let test = TestServer::new().await;
+    let member_token = new_user(&test.pool, "Дима").await;
+    let admin_id = auth::session_user(&test.pool, &test.token)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    assert!(
+        auth::set_role(&test.pool, admin_id, Role::Admin)
+            .await
+            .unwrap()
+    );
+
+    // CORS preflight allows PATCH and DELETE for the allowed WebView origin.
+    for method in ["PATCH", "DELETE"] {
+        let preflight = test
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri(format!("/api/v1/channels/{}", test.text))
+                    .header("Origin", "https://tauri.localhost")
+                    .header("Access-Control-Request-Method", method)
+                    .header(
+                        "Access-Control-Request-Headers",
+                        "authorization,content-type",
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(preflight.status(), StatusCode::OK);
+        assert_eq!(
+            preflight.headers()["access-control-allow-origin"],
+            "https://tauri.localhost"
+        );
+    }
+
+    let created_text: Channel = read_json(
+        create_channel_request(
+            &test.app,
+            Some(&test.token),
+            serde_json::json!({"name": "Временный чат", "kind": "text"}),
+        )
+        .await,
+    )
+    .await;
+    let created_voice: Channel = read_json(
+        create_channel_request(
+            &test.app,
+            Some(&test.token),
+            serde_json::json!({"name": "Временный голос", "kind": "voice"}),
+        )
+        .await,
+    )
+    .await;
+    let text_id = created_text.id.to_string();
+    let voice_id = created_voice.id.to_string();
+
+    // Write a message to verify delete cleans up FK-linked messages atomically.
+    assert_eq!(
+        send(
+            &test.app,
+            created_text.id,
+            &member_token,
+            Uuid::new_v4(),
+            "сообщение перед переименованием и удалением",
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+
+    // Auth & role checks on PATCH and DELETE.
+    assert_error(
+        channel_mutation_request(
+            &test.app,
+            "PATCH",
+            &text_id,
+            None,
+            Some(serde_json::json!({"name": "Без токена"})),
+        )
+        .await,
+        StatusCode::UNAUTHORIZED,
+        ErrorCode::SessionInvalid,
+    )
+    .await;
+    assert_error(
+        channel_mutation_request(&test.app, "DELETE", &text_id, None, None).await,
+        StatusCode::UNAUTHORIZED,
+        ErrorCode::SessionInvalid,
+    )
+    .await;
+    assert_error(
+        channel_mutation_request(
+            &test.app,
+            "PATCH",
+            &text_id,
+            Some(&member_token),
+            Some(serde_json::json!({"name": "От участника"})),
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        ErrorCode::AdminRequired,
+    )
+    .await;
+    assert_error(
+        channel_mutation_request(&test.app, "DELETE", &text_id, Some(&member_token), None).await,
+        StatusCode::FORBIDDEN,
+        ErrorCode::AdminRequired,
+    )
+    .await;
+
+    // Validation and 404 checks.
+    assert_error(
+        channel_mutation_request(
+            &test.app,
+            "PATCH",
+            "not-a-uuid",
+            Some(&test.token),
+            Some(serde_json::json!({"name": "Ок"})),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        ErrorCode::InvalidRequest,
+    )
+    .await;
+    let missing = Uuid::new_v4().to_string();
+    assert_error(
+        channel_mutation_request(
+            &test.app,
+            "PATCH",
+            &missing,
+            Some(&test.token),
+            Some(serde_json::json!({"name": "Нет"})),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        ErrorCode::ChannelNotFound,
+    )
+    .await;
+    assert_error(
+        channel_mutation_request(&test.app, "DELETE", &missing, Some(&test.token), None).await,
+        StatusCode::NOT_FOUND,
+        ErrorCode::ChannelNotFound,
+    )
+    .await;
+    for invalid in [
+        serde_json::json!({}),
+        serde_json::json!({"name": "   "}),
+        serde_json::json!({"name": "a\nb"}),
+        serde_json::json!({"name": "x".repeat(MAX_CHANNEL_NAME_LENGTH + 1)}),
+        serde_json::json!({"name": "Ок", "kind": "voice"}),
+    ] {
+        assert_error(
+            channel_mutation_request(
+                &test.app,
+                "PATCH",
+                &text_id,
+                Some(&test.token),
+                Some(invalid),
+            )
+            .await,
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+        )
+        .await;
+    }
+
+    // Rename & reposition text channel; rename voice channel.
+    let updated_text_res = channel_mutation_request(
+        &test.app,
+        "PATCH",
+        &text_id,
+        Some(&test.token),
+        Some(serde_json::json!({"name": "  Переименованный чат ", "position": 1})),
+    )
+    .await;
+    assert_eq!(updated_text_res.status(), StatusCode::OK);
+    let updated_text: Channel = read_json(updated_text_res).await;
+    assert_eq!(updated_text.id, created_text.id);
+    assert_eq!(updated_text.name, "Переименованный чат");
+    assert_eq!(updated_text.position, 1);
+    assert_eq!(updated_text.kind, ChannelKind::Text);
+
+    let updated_voice_res = channel_mutation_request(
+        &test.app,
+        "PATCH",
+        &voice_id,
+        Some(&test.token),
+        Some(serde_json::json!({"name": "Переименованный голос"})),
+    )
+    .await;
+    assert_eq!(updated_voice_res.status(), StatusCode::OK);
+    let updated_voice: Channel = read_json(updated_voice_res).await;
+    assert_eq!(updated_voice.name, "Переименованный голос");
+    assert_eq!(updated_voice.position, created_voice.position);
+
+    // Repositioned text channel now comes first in GET /api/v1/channels and keeps its history.
+    let listed: Vec<Channel> = read_json(
+        test.app
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/channels".into(),
+                Some(&member_token),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(listed[0], updated_text);
+    assert!(listed.contains(&updated_voice));
+    assert_eq!(
+        page(&test.app, created_text.id, &member_token, "")
+            .await
+            .messages
+            .len(),
+        1
+    );
+
+    // Delete text channel (with messages) and voice channel.
+    assert_eq!(
+        channel_mutation_request(&test.app, "DELETE", &text_id, Some(&test.token), None)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        channel_mutation_request(&test.app, "DELETE", &voice_id, Some(&test.token), None)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_error(
+        channel_mutation_request(&test.app, "DELETE", &text_id, Some(&test.token), None).await,
+        StatusCode::NOT_FOUND,
+        ErrorCode::ChannelNotFound,
+    )
+    .await;
+    assert_error(
+        read(&test.app, created_text.id, Some(&member_token), "").await,
+        StatusCode::NOT_FOUND,
+        ErrorCode::ChannelNotFound,
+    )
+    .await;
+
+    // Rename a surviving channel and verify deletion + rename persist across reopen.
+    let renamed_general: Channel = read_json(
+        channel_mutation_request(
+            &test.app,
+            "PATCH",
+            &test.text.to_string(),
+            Some(&test.token),
+            Some(serde_json::json!({"name": "Главный"})),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(renamed_general.name, "Главный");
+
+    test.pool.close().await;
+    let reopened = http::router(Database::open(&test.config).await.unwrap(), &test.config)
+        .await
+        .unwrap();
+    let bootstrap: Bootstrap = read_json(
+        reopened
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/bootstrap".into(),
+                Some(&member_token),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(!bootstrap.channels.iter().any(|ch| ch.id == created_text.id));
+    assert!(
+        !bootstrap
+            .channels
+            .iter()
+            .any(|ch| ch.id == created_voice.id)
+    );
+    assert!(bootstrap.channels.contains(&renamed_general));
 }

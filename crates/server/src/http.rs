@@ -11,16 +11,17 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, patch, post},
 };
 use protocol::{
     ApiError, ErrorCode, PROTOCOL_VERSION, ServerInfo,
     auth::{
         AccountProfile, MemberSummary, RedeemRequest, SessionGrant, UpdateProfileRequest, User,
     },
-    channels::{Bootstrap, ChannelKind},
+    channels::{Bootstrap, Channel, ChannelKind, CreateChannelRequest, UpdateChannelRequest},
     messages::{
         MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, SendMessageRequest,
+        UpdateMessageRequest,
     },
     voice::VoiceToken,
 };
@@ -105,6 +106,11 @@ async fn build_router(
         .route("/api/v1/users", get(list_members))
         .route("/api/v1/users/{id}", get(read_profile))
         .route("/api/v1/avatars/{id}", get(read_avatar))
+        .route("/api/v1/channels", get(list_channels).post(create_channel))
+        .route(
+            "/api/v1/channels/{channel_id}",
+            patch(update_channel).delete(delete_channel),
+        )
         .route("/api/v1/ws", get(upgrade_websocket))
         .route(
             "/api/v1/channels/{channel_id}/voice-token",
@@ -117,6 +123,18 @@ async fn build_router(
                     // JSON may encode each byte as a six-byte escape before decoding.
                     .layer(DefaultBodyLimit::max(MAX_MESSAGE_BODY_BYTES * 6 + 512)),
             ),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/messages/{message_id}",
+            delete(delete_message).merge(
+                patch(update_message)
+                    .layer(DefaultBodyLimit::max(MAX_MESSAGE_BODY_BYTES * 6 + 512)),
+            ),
+        )
+        .route("/api/v1/channels/{channel_id}/pins", get(list_pins))
+        .route(
+            "/api/v1/channels/{channel_id}/messages/{message_id}/pin",
+            post(pin_message).delete(unpin_message),
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), verify_origin));
     Ok(Router::new()
@@ -131,7 +149,7 @@ async fn build_router(
         .layer(
             CorsLayer::new()
                 .allow_origin(AllowOrigin::list(config.allowed_origins.clone()))
-                .allow_methods([Method::GET, Method::POST])
+                .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
                 .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
                 .expose_headers([header::RETRY_AFTER]),
         )
@@ -299,6 +317,64 @@ async fn read_avatar(
         .into_response())
 }
 
+async fn list_channels(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Channel>>, ApiFailure> {
+    require_user(&state, &headers).await?;
+    Ok(Json(
+        channels::list(&state.db.pool)
+            .await
+            .map_err(ApiFailure::internal)?,
+    ))
+}
+
+async fn create_channel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    payload: Result<Json<CreateChannelRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<Channel>), ApiFailure> {
+    let token = bearer(&headers)?;
+    require_user(&state, &headers).await?;
+    let Json(request) = payload.map_err(|_| ApiFailure::invalid_request())?;
+    let channel = channels::create(&state.db.pool, token, request).await?;
+    state.realtime.channel_created(channel.clone());
+    Ok((StatusCode::CREATED, Json(channel)))
+}
+
+async fn update_channel(
+    State(state): State<AppState>,
+    path: Result<Path<Uuid>, PathRejection>,
+    headers: HeaderMap,
+    payload: Result<Json<UpdateChannelRequest>, JsonRejection>,
+) -> Result<Json<Channel>, ApiFailure> {
+    let token = bearer(&headers)?;
+    require_user(&state, &headers).await?;
+    let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
+    let Json(request) = payload.map_err(|_| ApiFailure::invalid_request())?;
+    let channel = channels::update(&state.db.pool, token, channel_id, request).await?;
+    state.realtime.channel_updated(channel.clone());
+    Ok(Json(channel))
+}
+
+async fn delete_channel(
+    State(state): State<AppState>,
+    path: Result<Path<Uuid>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiFailure> {
+    let token = bearer(&headers)?;
+    require_user(&state, &headers).await?;
+    let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
+    let channel = channels::delete(&state.db.pool, token, channel_id).await?;
+    state.realtime.channel_deleted(channel.id);
+    if channel.kind == ChannelKind::Voice
+        && let Some(voice) = &state.voice
+    {
+        voice.close_room(channel.id);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn logout(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -374,6 +450,84 @@ async fn send_message(
         messages::SendOutcome::Existing(message) => (StatusCode::OK, Json(message)),
     };
     Ok(result)
+}
+
+async fn update_message(
+    State(state): State<AppState>,
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    headers: HeaderMap,
+    payload: Result<Json<UpdateMessageRequest>, JsonRejection>,
+) -> Result<Json<Message>, ApiFailure> {
+    let token = bearer(&headers)?;
+    let Path((channel_id, message_id)) = path.map_err(|_| ApiFailure::invalid_request())?;
+    let Json(request) = payload.map_err(|_| ApiFailure::invalid_request())?;
+    let message =
+        match messages::update(&state.db.pool, token, channel_id, message_id, request).await? {
+            messages::UpdateOutcome::Updated(message) => {
+                state.realtime.message_updated(message.clone());
+                message
+            }
+            messages::UpdateOutcome::Unchanged(message) => message,
+        };
+    Ok(Json(message))
+}
+
+async fn delete_message(
+    State(state): State<AppState>,
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiFailure> {
+    let token = bearer(&headers)?;
+    let Path((channel_id, message_id)) = path.map_err(|_| ApiFailure::invalid_request())?;
+    messages::delete(&state.db.pool, token, channel_id, message_id).await?;
+    state.realtime.message_deleted(channel_id, message_id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_pins(
+    State(state): State<AppState>,
+    path: Result<Path<Uuid>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Message>>, ApiFailure> {
+    let token = bearer(&headers)?;
+    let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
+    Ok(Json(
+        messages::pins(&state.db.pool, token, channel_id).await?,
+    ))
+}
+
+async fn pin_message(
+    State(state): State<AppState>,
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<Json<Message>, ApiFailure> {
+    let token = bearer(&headers)?;
+    let Path((channel_id, message_id)) = path.map_err(|_| ApiFailure::invalid_request())?;
+    let message = match messages::pin(&state.db.pool, token, channel_id, message_id).await? {
+        messages::UpdateOutcome::Updated(message) => {
+            state.realtime.message_updated(message.clone());
+            message
+        }
+        messages::UpdateOutcome::Unchanged(message) => message,
+    };
+    Ok(Json(message))
+}
+
+async fn unpin_message(
+    State(state): State<AppState>,
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<Json<Message>, ApiFailure> {
+    let token = bearer(&headers)?;
+    let Path((channel_id, message_id)) = path.map_err(|_| ApiFailure::invalid_request())?;
+    let message = match messages::unpin(&state.db.pool, token, channel_id, message_id).await? {
+        messages::UpdateOutcome::Updated(message) => {
+            state.realtime.message_updated(message.clone());
+            message
+        }
+        messages::UpdateOutcome::Unchanged(message) => message,
+    };
+    Ok(Json(message))
 }
 
 fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a HeaderValue> {
@@ -489,6 +643,23 @@ impl IntoResponse for ApiFailure {
     }
 }
 
+impl From<channels::ChannelError> for ApiFailure {
+    fn from(error: channels::ChannelError) -> Self {
+        use channels::ChannelError;
+        match error {
+            ChannelError::InvalidRequest => Self::invalid_request(),
+            ChannelError::InvalidSession => Self::session_invalid(),
+            ChannelError::AdminRequired => {
+                Self::new(StatusCode::FORBIDDEN, ErrorCode::AdminRequired)
+            }
+            ChannelError::ChannelNotFound => {
+                Self::new(StatusCode::NOT_FOUND, ErrorCode::ChannelNotFound)
+            }
+            ChannelError::Internal(error) => Self::internal(error),
+        }
+    }
+}
+
 impl From<messages::MessageError> for ApiFailure {
     fn from(error: messages::MessageError) -> Self {
         use messages::MessageError;
@@ -500,6 +671,12 @@ impl From<messages::MessageError> for ApiFailure {
             }
             MessageError::ChannelNotText => {
                 Self::new(StatusCode::FORBIDDEN, ErrorCode::ChannelNotText)
+            }
+            MessageError::MessageNotFound => {
+                Self::new(StatusCode::NOT_FOUND, ErrorCode::MessageNotFound)
+            }
+            MessageError::Forbidden => {
+                Self::new(StatusCode::FORBIDDEN, ErrorCode::MessageForbidden)
             }
             MessageError::Conflict => Self::new(StatusCode::CONFLICT, ErrorCode::MessageConflict),
             MessageError::Internal(error) => Self::internal(error),
