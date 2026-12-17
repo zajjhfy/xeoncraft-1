@@ -503,13 +503,12 @@ async fn pin_message(
 ) -> Result<Json<Message>, ApiFailure> {
     let token = bearer(&headers)?;
     let Path((channel_id, message_id)) = path.map_err(|_| ApiFailure::invalid_request())?;
-    let message = match messages::pin(&state.db.pool, token, channel_id, message_id).await? {
-        messages::UpdateOutcome::Updated(message) => {
-            state.realtime.message_updated(message.clone());
-            message
-        }
-        messages::UpdateOutcome::Unchanged(message) => message,
-    };
+    let messages::PinOutcome { message, notice } =
+        messages::pin(&state.db.pool, token, channel_id, message_id).await?;
+    if let Some(notice) = notice {
+        state.realtime.message_updated(message.clone());
+        state.realtime.message_created(notice);
+    }
     Ok(Json(message))
 }
 

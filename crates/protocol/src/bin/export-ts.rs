@@ -8,7 +8,7 @@ use protocol::channels::{
     UpdateChannelRequest,
 };
 use protocol::messages::{
-    MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, MessageReply,
+    MAX_MESSAGE_BODY_BYTES, Message, MessageKind, MessagePage, MessagePageQuery, MessageReply,
     SendMessageRequest, UpdateMessageRequest,
 };
 use protocol::native::{
@@ -64,6 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         declaration::<SendMessageRequest>(),
         declaration::<UpdateMessageRequest>(),
         declaration::<MessageReply>(),
+        declaration::<MessageKind>(),
         declaration::<Message>(),
         declaration::<MessagePage>(),
         declaration::<VoiceToken>(),

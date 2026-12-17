@@ -27,7 +27,7 @@ export class ChatNotifications {
     const seq = BigInt(message.seq);
     if (seq <= (this.head.get(message.channel_id) ?? 0n)) return;
     this.head.set(message.channel_id, seq);
-    if (source === "live" && message.author.id !== this.userId) {
+    if (source === "live" && message.kind !== "pin_notice" && message.author.id !== this.userId) {
       void this.notify(channel).catch(() => undefined);
     }
   }

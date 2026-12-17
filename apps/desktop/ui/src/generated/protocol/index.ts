@@ -52,7 +52,9 @@ export type UpdateMessageRequest = { body: string, };
 
 export type MessageReply = { "status": "available", id: string, author: User, body: string, } | { "status": "deleted", id: string, };
 
-export type Message = { id: string, channel_id: string, author: User, client_message_id: string, seq: string, body: string, created_at: string, edited_at?: string, pinned_at?: string, pinned_by?: User, reply_to?: MessageReply, };
+export type MessageKind = "pin_notice";
+
+export type Message = { id: string, channel_id: string, author: User, client_message_id: string, seq: string, body: string, created_at: string, kind?: MessageKind, edited_at?: string, pinned_at?: string, pinned_by?: User, reply_to?: MessageReply, };
 
 export type MessagePage = { messages: Array<Message>, snapshot_seq: string, next_before: string | null, next_after: string | null, };
 

@@ -8,7 +8,9 @@ use protocol::{
     ApiError, ErrorCode,
     auth::{RedeemRequest, Role},
     channels::{Bootstrap, Channel, ChannelKind, CreateChannelRequest, MAX_CHANNEL_NAME_LENGTH},
-    messages::{MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessageReply, SendMessageRequest},
+    messages::{
+        MAX_MESSAGE_BODY_BYTES, Message, MessageKind, MessagePage, MessageReply, SendMessageRequest,
+    },
 };
 use serde::de::DeserializeOwned;
 use server::{Database, auth, config::Config, http};
@@ -177,6 +179,87 @@ fn sequence(page: &MessagePage) -> Vec<i64> {
         .iter()
         .map(|message| message.seq.parse().unwrap())
         .collect()
+}
+
+#[tokio::test]
+async fn pin_notices_are_recorded_once_and_unpin_is_reserved_for_the_pinner_or_admin() {
+    let test = TestServer::new().await;
+    let pinner = new_user(&test.pool, "Миша").await;
+    let original: Message = read_json(
+        send(
+            &test.app,
+            test.text,
+            &test.token,
+            Uuid::new_v4(),
+            "Сообщение",
+        )
+        .await,
+    )
+    .await;
+    let item = path(test.text, &format!("/{}", original.id));
+    let pin = |method: &str, token: &str| {
+        test.app
+            .clone()
+            .oneshot(request(method, format!("{item}/pin"), Some(token), None))
+    };
+
+    let (first, retry) = tokio::join!(pin("POST", &pinner), pin("POST", &pinner));
+    let first = first.unwrap();
+    let retry = retry.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(retry.status(), StatusCode::OK);
+    let pinned: Message = read_json(first).await;
+    assert_eq!(read_json::<Message>(retry).await, pinned);
+    assert_error(
+        pin("DELETE", &test.token).await.unwrap(),
+        StatusCode::FORBIDDEN,
+        ErrorCode::MessageForbidden,
+    )
+    .await;
+    let history = page(&test.app, test.text, &test.token, "?after=0").await;
+    assert_eq!(sequence(&history), [1, 2]);
+    let notice = &history.messages[1];
+    assert_eq!(notice.kind, Some(MessageKind::PinNotice));
+    assert_eq!(Some(&notice.author), pinned.pinned_by.as_ref());
+    assert_eq!(notice.body, "Миша закрепляет сообщение");
+    assert!(matches!(
+        &notice.reply_to,
+        Some(MessageReply::Available { id, .. }) if *id == original.id
+    ));
+
+    let unpinned = pin("DELETE", &pinner).await.unwrap();
+    assert_eq!(unpinned.status(), StatusCode::OK);
+    assert!(read_json::<Message>(unpinned).await.pinned_by.is_none());
+    assert_eq!(pin("POST", &pinner).await.unwrap().status(), StatusCode::OK);
+    assert!(
+        auth::set_role(&test.pool, original.author.id, Role::Admin)
+            .await
+            .unwrap()
+    );
+    let unpinned = pin("DELETE", &test.token).await.unwrap();
+    assert_eq!(unpinned.status(), StatusCode::OK);
+    assert!(read_json::<Message>(unpinned).await.pinned_by.is_none());
+    let notice_item = path(test.text, &format!("/{}", notice.id));
+    let denied = test
+        .app
+        .clone()
+        .oneshot(request("DELETE", notice_item, Some(&test.token), None))
+        .await
+        .unwrap();
+    assert_error(denied, StatusCode::FORBIDDEN, ErrorCode::MessageForbidden).await;
+    let deleted = test
+        .app
+        .clone()
+        .oneshot(request("DELETE", item.clone(), Some(&test.token), None))
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    let history = page(&test.app, test.text, &test.token, "?after=0").await;
+    assert_eq!(sequence(&history), [2, 3]);
+    assert!(history.messages.iter().all(|message| {
+        message.kind == Some(MessageKind::PinNotice)
+            && message.reply_to == Some(MessageReply::Deleted { id: original.id })
+    }));
 }
 
 #[tokio::test]

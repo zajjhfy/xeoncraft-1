@@ -19,6 +19,11 @@ export function canDeleteMessage(message: Message, selfId?: string, selfRole?: R
   return selfId !== undefined && (message.author.id === selfId || selfRole === "admin");
 }
 
+export function canUnpinMessage(message: Message, selfId?: string, selfRole?: Role): boolean {
+  return selfId !== undefined && message.pinned_by !== undefined
+    && (message.pinned_by.id === selfId || selfRole === "admin");
+}
+
 export function messageAttempt(
   body: string,
   previous: SendMessageRequest | null,

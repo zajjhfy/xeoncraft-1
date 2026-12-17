@@ -1,4 +1,4 @@
-import { Check, Copy, CornerDownRight, Hash, LoaderCircle, Paperclip, Pencil, Pin, PinOff, Reply, Send, Smile, Trash2, X } from "lucide-react";
+import { Copy, CornerDownRight, Hash, LoaderCircle, Paperclip, Pencil, Pin, PinOff, Reply, Send, Smile, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { deleteMessage, HttpError, listPins, pinMessage, readMessages, sendMessage, unpinMessage, updateMessage } from "../api/client";
@@ -7,7 +7,7 @@ import { Button } from "../components/ui/button";
 import { MAX_MESSAGE_BODY_BYTES } from "../generated/protocol";
 import type { Channel, MemberSummary, Message, MessagePage, SendMessageRequest, ServerProfile } from "../generated/protocol";
 import { ChannelTimeline } from "./channel-timeline";
-import { applyMessageChange, applyPinChange, canDeleteMessage, canEditMessage, canSendMessage, mergeMessages, messageAttempt, messageBytes } from "./chat-model";
+import { applyMessageChange, applyPinChange, canDeleteMessage, canEditMessage, canSendMessage, canUnpinMessage, mergeMessages, messageAttempt, messageBytes } from "./chat-model";
 import type { MessageChange } from "./chat-model";
 import type { ChatNotifications } from "./chat-notifications";
 import { DeleteMessageDialog } from "./delete-message-dialog";
@@ -63,7 +63,6 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useTemporaryError();
   const [sending, setSending] = useState(false);
-  const [sent, setSent] = useState(false);
   const [previousAttempt, setPreviousAttempt] = useState<SendMessageRequest | null>(null);
   const [replyId, setReplyId] = useState<string>();
   const [editing, setEditing] = useState<{ id: string; body: string }>();
@@ -88,6 +87,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   const oldestCursor = useRef<string | null>(null);
   const scrollTarget = useRef<ScrollTarget | null>(null);
   const bytes = messageBytes(draft);
+  const tooLarge = bytes > MAX_MESSAGE_BODY_BYTES;
   const replyTarget = history?.messages.find((message) => message.id === replyId);
   const editingId = history?.messages.find((message) => message.id === editing?.id)?.id;
   const resolveAuthor = (author: Message["author"]) => members?.get(author.id) ?? (self?.id === author.id ? self : author);
@@ -376,6 +376,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   }
 
   function togglePin(message: Message, reportError = setActionError) {
+    if (message.pinned_at && !canUnpinMessage(message, self?.id, self?.role)) return;
     const operation = message.pinned_at ? unpinMessage : pinMessage;
     void mutateMessage(message, (signal) => operation(profile, token, channel.id, message.id, signal),
       message.pinned_at ? "Не удалось открепить сообщение." : "Не удалось закрепить сообщение.",
@@ -400,7 +401,6 @@ export function TextChannel({ channel, profile, token, members, active, disabled
     setPreviousAttempt(request);
     sendInFlight.current = true;
     setSending(true);
-    setSent(false);
     setSendError("");
     const signal = lifetime.current?.signal;
     try {
@@ -414,7 +414,6 @@ export function TextChannel({ channel, profile, token, members, active, disabled
       setPreviousAttempt(null);
       setDraft("");
       setReplyId(undefined);
-      setSent(true);
     } catch (error) {
       if (signal?.aborted) return;
       if (error instanceof HttpError && error.status === 401) {
@@ -490,9 +489,32 @@ export function TextChannel({ channel, profile, token, members, active, disabled
               const created = new Date(message.created_at);
               const day = date.format(created);
               const sameDay = index > 0 && date.format(new Date(messages[index - 1].created_at)) === day;
+              const dateLabel = !sameDay && <p className="chat-day">{day === today ? `Сегодня, ${dayAndMonth.format(created)}` : day}</p>;
+              if (message.kind === "pin_notice") {
+                return (
+                  <li key={message.id}>
+                    {dateLabel}
+                    <div className="chat-pin-notice">
+                      <Pin size={15} aria-hidden="true" />
+                      <p>
+                        <button type="button" className="profile-name-button" onClick={() => openProfile(author.id)}>
+                          {author.display_name}
+                        </button>
+                        {" закрепляет "}
+                        {reply?.status === "available" ? (
+                          <button type="button" className="chat-pin-notice-link" disabled={loadingEarlier} onClick={() => jumpToMessage(reply.id)}>
+                            сообщение
+                          </button>
+                        ) : "сообщение (удалено)"}
+                      </p>
+                      <time dateTime={message.created_at} title={day}>{time.format(created)}</time>
+                    </div>
+                  </li>
+                );
+              }
               return (
                 <li key={message.id}>
-                  {!sameDay && <p className="chat-day">{day === today ? `Сегодня, ${dayAndMonth.format(created)}` : day}</p>}
+                  {dateLabel}
                   <article id={`message-${message.id}`} className="chat-message" tabIndex={-1}>
                     <ServerAvatar user={author} />
                     <div>
@@ -559,15 +581,16 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                       <Button type="button" variant="ghost" aria-label="Ответить" title="Ответить" disabled={disabled || sending} onClick={() => {
                         setReplyId(message.id);
                         setSendError("");
-                        setSent(false);
                         composer.current?.focus();
                       }}><Reply size={15} aria-hidden="true" /></Button>
                       <Button type="button" variant="ghost" aria-label="Копировать текст" title="Копировать текст" onClick={() => void copyMessage(message)}>
                         <Copy size={15} aria-hidden="true" />
                       </Button>
-                      <Button type="button" variant="ghost" aria-label={pinLabel} title={pinLabel} disabled={disabled || busy} onClick={() => togglePin(message)}>
-                        {pinned ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />}
-                      </Button>
+                      {(!pinned || canUnpinMessage(message, self?.id, self?.role)) && (
+                        <Button type="button" variant="ghost" aria-label={pinLabel} title={pinLabel} disabled={disabled || busy} onClick={() => togglePin(message)}>
+                          {pinned ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />}
+                        </Button>
+                      )}
                       {canEditMessage(message, self?.id) && (
                         <Button type="button" variant="ghost" aria-label="Редактировать" title="Редактировать"
                           disabled={disabled || busy || editingId !== undefined} onClick={() => {
@@ -602,16 +625,11 @@ export function TextChannel({ channel, profile, token, members, active, disabled
         <form className="chat-composer" onSubmit={submit}>
           {actionError && <p className="error" role="alert">{actionError}</p>}
           {sendError && <p className="error" role="alert">{sendError}</p>}
-          <div className="chat-composer-status">
-            <p role="status">
-              {sending && <><LoaderCircle className="server-spinner" size={13} aria-hidden="true" />Отправляем…</>}
-              {sent && <><Check size={14} aria-hidden="true" />Сообщение отправлено</>}
-              {copied && <span>Текст скопирован</span>}
-            </p>
-            {draft && <span className={bytes > MAX_MESSAGE_BODY_BYTES ? "chat-limit-exceeded" : "chat-limit"}>
-              {bytes} / {MAX_MESSAGE_BODY_BYTES} байт
-            </span>}
-          </div>
+          <p className="chat-composer-status" role="status">
+            {sending && <><LoaderCircle className="server-spinner" size={13} aria-hidden="true" />Отправляем…</>}
+            {copied && <span>Текст скопирован</span>}
+          </p>
+          {tooLarge && <p id={`chat-size-error-${channel.id}`} className="error" role="alert">Сообщение слишком длинное.</p>}
           {replyId && (
             <div className="chat-composer-reply">
               <Reply size={15} aria-hidden="true" />
@@ -632,6 +650,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
             <textarea
               ref={composer} rows={1} value={draft} disabled={disabled} readOnly={sending}
               aria-label="Сообщение" placeholder={`Написать в #${channel.name}`}
+              aria-invalid={tooLarge} aria-describedby={tooLarge ? `chat-size-error-${channel.id}` : undefined}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
@@ -641,7 +660,6 @@ export function TextChannel({ channel, profile, token, members, active, disabled
               onChange={(event) => {
                 setDraft(event.target.value);
                 setSendError("");
-                setSent(false);
               }}
             />
             <Button variant="ghost" className="composer-emoji" aria-label="Эмодзи" title="Эмодзи" disabled>

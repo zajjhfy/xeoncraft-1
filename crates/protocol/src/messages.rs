@@ -48,6 +48,12 @@ pub enum MessageReply {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageKind {
+    PinNotice,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Message {
     pub id: Uuid,
     pub channel_id: Uuid,
@@ -56,6 +62,9 @@ pub struct Message {
     pub seq: String,
     pub body: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kind: Option<MessageKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub edited_at: Option<String>,
@@ -98,6 +107,7 @@ mod tests {
             seq: "1".into(),
             body: "Привет".into(),
             created_at: "2026-12-17T00:00:00Z".into(),
+            kind: None,
             edited_at: None,
             pinned_at: None,
             pinned_by: None,

@@ -2,6 +2,7 @@ import { ArrowUpRight, CornerDownRight, Pin, PinOff, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Button } from "../components/ui/button";
 import type { AccountProfile, MemberSummary, Message } from "../generated/protocol";
+import { canUnpinMessage } from "./chat-model";
 import { ServerAvatar } from "./server-avatar";
 
 const time = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
@@ -152,14 +153,14 @@ export function PinnedMessagesPopover({
                         >
                           <ArrowUpRight size={13} aria-hidden="true" />Перейти
                         </button>
-                        <button
+                        {canUnpinMessage(message, self?.id, self?.role) && <button
                           type="button"
                           className="pin-action-button is-danger"
                           disabled={disabled || isUnpinning}
                           onClick={() => onUnpin(message)}
                         >
                           <PinOff size={13} aria-hidden="true" />{isUnpinning ? "Открепляем…" : "Открепить"}
-                        </button>
+                        </button>}
                       </div>
                     </footer>
                   </li>

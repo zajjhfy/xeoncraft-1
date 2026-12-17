@@ -245,6 +245,7 @@ export function isMessage(value: unknown, channelId?: string): value is Message 
     && hasPinnedAt === hasPinnedBy
     && (!hasPinnedAt || (isIsoTime(message.pinned_at) && isUser(message.pinned_by)))
     && (message.reply_to === undefined || isMessageReply(message.reply_to))
+    && (message.kind === undefined || (message.kind === "pin_notice" && !!message.reply_to && !hasPinnedAt))
     && isUser(message.author);
 }
 

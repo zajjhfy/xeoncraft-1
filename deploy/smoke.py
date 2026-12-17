@@ -242,6 +242,13 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
         assert pinned["reply_to"]["body"] == edited["body"]
         assert receive(crud_stream, "message.updated",
                        lambda frame: frame["message"]["id"] == admin_msg["id"])["message"] == pinned
+        notice = receive(crud_stream, "message.created",
+                         lambda frame: frame["message"].get("kind") == "pin_notice")["message"]
+        assert notice["author"]["id"] == reader_id
+        assert notice["reply_to"]["id"] == admin_msg["id"]
+        assert notice["body"] == "CI Reader закрепляет сообщение"
+        replay, _ = request("POST", admin_item + "/pin", 200, headers=bearer)
+        assert replay == pinned
         pins, _ = request("GET", pins_route, 200, headers=bearer)
         assert pins == [pinned]
         unpinned, _ = request("DELETE", admin_item + "/pin", 200, headers=bearer)
@@ -255,7 +262,10 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
         pins, _ = request("GET", pins_route, 200, headers=bearer)
         assert pins == []
         history_after_delete, _ = request("GET", message_route + "?after=0", 200, headers=reader_bearer)
-        saved_reply, = history_after_delete["messages"]
+        saved_reply, = [message for message in history_after_delete["messages"] if "kind" not in message]
+        notices = [message for message in history_after_delete["messages"] if message.get("kind") == "pin_notice"]
+        assert [message["reply_to"]["id"] for message in notices] == [admin_msg["id"], edited["id"]]
+        assert notices[1]["reply_to"]["status"] == "deleted"
         assert saved_reply["body"] == admin_msg["body"]
         assert saved_reply["reply_to"] == {"status": "deleted", "id": edited["id"]}
         reader_msg, _ = request("POST", message_route, 201, headers=reader_bearer, body={
