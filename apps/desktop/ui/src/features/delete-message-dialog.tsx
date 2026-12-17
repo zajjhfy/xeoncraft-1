@@ -5,6 +5,7 @@ import { Button } from "../components/ui/button";
 import type { MemberSummary, Message, ServerProfile } from "../generated/protocol";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
+import { useTemporaryError } from "./use-temporary-error";
 
 const time = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
 
@@ -36,7 +37,7 @@ export function DeleteMessageDialog({
   const dialog = useRef<HTMLDialogElement>(null);
   const expireSession = useSession((state) => state.expireSession);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useTemporaryError();
 
   useEffect(() => {
     const element = dialog.current;

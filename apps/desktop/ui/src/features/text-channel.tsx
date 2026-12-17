@@ -14,6 +14,7 @@ import { DeleteMessageDialog } from "./delete-message-dialog";
 import { PinnedMessagesPopover } from "./pinned-messages-popover";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
+import { useTemporaryError } from "./use-temporary-error";
 
 type History = { messages: Message[]; nextBefore: string | null };
 type ScrollTarget = "bottom" | { height: number; top: number } | { messageId: string };
@@ -60,20 +61,21 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const [draft, setDraft] = useState("");
-  const [sendError, setSendError] = useState("");
+  const [sendError, setSendError] = useTemporaryError();
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
   const [previousAttempt, setPreviousAttempt] = useState<SendMessageRequest | null>(null);
   const [replyId, setReplyId] = useState<string>();
   const [editing, setEditing] = useState<{ id: string; body: string }>();
   const [deleting, setDeleting] = useState<Message>();
-  const [actionError, setActionError] = useState("");
+  const [actionError, setActionError] = useTemporaryError();
   const [copied, setCopied] = useState(false);
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(new Set());
   const [pinsOpen, setPinsOpen] = useState(false);
   const [pins, setPins] = useState<Message[]>([]);
   const [pinsLoading, setPinsLoading] = useState(false);
   const [pinsError, setPinsError] = useState("");
+  const [pinActionError, setPinActionError] = useTemporaryError();
   const [timeline] = useState(() => new ChannelTimeline());
   const historyInFlight = useRef(false);
   const sendInFlight = useRef(false);
@@ -326,10 +328,10 @@ export function TextChannel({ channel, profile, token, members, active, disabled
 
   async function mutateMessage(
     message: Message, mutate: (signal?: AbortSignal) => Promise<Message>, fallback: string,
+    reportError = setActionError,
   ) {
     const signal = lifetime.current?.signal;
-    setActionError("");
-    setPinsError("");
+    reportError("");
     setBusyIds((ids) => new Set(ids).add(message.id));
     try {
       await timeline.trackChanges(async (changes) => {
@@ -347,9 +349,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
         await expireSession(token);
       } else {
         if (error instanceof HttpError && error.code === "MESSAGE_NOT_FOUND") applyChange({ deletedId: message.id });
-        const description = chatError(error, fallback);
-        setActionError(description);
-        setPinsError(description);
+        reportError(chatError(error, fallback));
       }
       return false;
     } finally {
@@ -359,10 +359,11 @@ export function TextChannel({ channel, profile, token, members, active, disabled
     }
   }
 
-  function togglePin(message: Message) {
+  function togglePin(message: Message, reportError = setActionError) {
     const operation = message.pinned_at ? unpinMessage : pinMessage;
     void mutateMessage(message, (signal) => operation(profile, token, channel.id, message.id, signal),
-      message.pinned_at ? "Не удалось открепить сообщение." : "Не удалось закрепить сообщение.");
+      message.pinned_at ? "Не удалось открепить сообщение." : "Не удалось закрепить сообщение.",
+      reportError);
   }
 
   async function copyMessage(message: Message) {
@@ -415,7 +416,8 @@ export function TextChannel({ channel, profile, token, members, active, disabled
 
   const today = date.format(new Date());
   const canSend = (!replyId || !!replyTarget) && canSendMessage(draft, bytes);
-  const sendLabel = sending ? "Отправляем…" : sendError && previousAttempt ? "Повторить отправку" : "Отправить";
+  const canRetry = previousAttempt?.body === draft && previousAttempt.reply_to_id === replyId;
+  const sendLabel = sending ? "Отправляем…" : canRetry ? "Повторить отправку" : "Отправить";
   return (
     <section className="chat-panel" hidden={!active} aria-labelledby={`chat-${channel.id}`}>
       <header className="chat-header">
@@ -435,9 +437,9 @@ export function TextChannel({ channel, profile, token, members, active, disabled
             </Button>
             {active && pinsOpen && (
               <PinnedMessagesPopover
-                id={`channel-pins-${channel.id}`} pins={pins} loading={pinsLoading} error={pinsError}
+                id={`channel-pins-${channel.id}`} pins={pins} loading={pinsLoading} error={pinActionError || pinsError}
                 disabled={disabled} unpinningIds={busyIds} canJump={!!history && !loadingEarlier}
-                members={members} self={self} onJump={jumpToMessage} onUnpin={togglePin}
+                members={members} self={self} onJump={jumpToMessage} onUnpin={(message) => togglePin(message, setPinActionError)}
                 openProfile={openProfile} close={closePins}
               />
             )}
