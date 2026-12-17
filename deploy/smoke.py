@@ -1,6 +1,7 @@
 """Check access and text chat through HTTPS and WSS on the CI loopback listener."""
 
 import argparse
+import base64
 import json
 import ssl
 import subprocess
@@ -270,6 +271,11 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
         assert replay == pinned
         pins, _ = request("GET", pins_route, 200, headers=bearer)
         assert pins == [pinned]
+        request("DELETE", message_route + "/" + notice["id"], 204, headers=reader_bearer)
+        assert receive(crud_stream, "message.deleted",
+                       lambda frame: frame["message_id"] == notice["id"])["channel_id"] == admin_text["id"]
+        pins, _ = request("GET", pins_route, 200, headers=bearer)
+        assert pins == [pinned]
         unpinned, _ = request("DELETE", admin_item + "/pin", 200, headers=bearer)
         assert "pinned_at" not in unpinned
         assert receive(crud_stream, "message.updated",
@@ -283,14 +289,42 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
         history_after_delete, _ = request("GET", message_route + "?after=0", 200, headers=reader_bearer)
         saved_reply, = [message for message in history_after_delete["messages"] if "kind" not in message]
         notices = [message for message in history_after_delete["messages"] if message.get("kind") == "pin_notice"]
-        assert [message["reply_to"]["id"] for message in notices] == [admin_msg["id"], edited["id"]]
-        assert notices[1]["reply_to"]["status"] == "deleted"
+        assert [message["reply_to"]["id"] for message in notices] == [edited["id"]]
+        assert notices[0]["reply_to"]["status"] == "deleted"
         assert saved_reply["body"] == admin_msg["body"]
         assert saved_reply["reply_to"] == {"status": "deleted", "id": edited["id"]}
         reader_msg, _ = request("POST", message_route, 201, headers=reader_bearer, body={
             "client_message_id": str(uuid.uuid4()), "body": "своё сообщение",
         })
         request("DELETE", message_route + "/" + reader_msg["id"], 204, headers=reader_bearer)
+
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQ+c8IAAKHAS2xtUYIAAAAAElFTkSuQmCC"
+        media_draft = {"client_message_id": str(uuid.uuid4()), "body": "", "images": [png]}
+        media, _ = request("POST", message_route, 201, headers=bearer, body=media_draft)
+        assert receive(crud_stream, "message.created",
+                       lambda frame: frame["message"]["id"] == media["id"])["message"] == media
+        image, = media["images"]
+        assert (image["width"], image["height"]) == (1, 1)
+        image_route = "/api/v1/message-images/" + image["id"]
+        request("GET", image_route, 401, headers={"Origin": ORIGIN})
+        contents, headers = request("GET", image_route, 200, headers=reader_bearer)
+        assert contents == base64.b64decode(png)
+        assert headers["Content-Type"] == "image/png" and headers["Cache-Control"] == "no-store"
+        media_item = message_route + "/" + media["id"]
+        reaction = {"emoji": "👍", "active": True}
+        reacted, _ = request("POST", media_item + "/reactions", 200, headers=reader_bearer, body=reaction)
+        assert reacted["reactions"] == [{"emoji": "👍", "user_ids": [reader_id]}]
+        assert receive(crud_stream, "message.updated",
+                       lambda frame: frame["message"]["id"] == media["id"])["message"] == reacted
+        replay, _ = request("POST", message_route, 200, headers=bearer, body=media_draft)
+        assert replay == reacted
+        cleared, _ = request("POST", media_item + "/reactions", 200, headers=reader_bearer,
+                             body={**reaction, "active": False})
+        assert "reactions" not in cleared
+        assert receive(crud_stream, "message.updated",
+                       lambda frame: frame["message"]["id"] == media["id"])["message"] == cleared
+        request("DELETE", media_item, 204, headers=bearer)
+        request("GET", image_route, 404, headers=reader_bearer)
     new_voice_grant, _ = request("POST", f"/api/v1/channels/{admin_voice['id']}/voice-token",
                                  200, headers=reader_bearer)
     new_voice_query = "?" + urllib.parse.urlencode({"access_token": new_voice_grant["token"], "protocol": 15})
@@ -424,6 +458,7 @@ def smoke(base_url, ca_file, admin, restart=None, restart_livekit=None, logs=Non
     print("HTTPS smoke passed: access, profiles, roles, member roster, channels, message send/replay/conflict, pagination.")
     print("WSS smoke passed: exact Origin, delivery between users, and CLI session revocation.")
     print("Message actions smoke passed: edit, reply, shared pins, own and admin deletion, and WSS updates.")
+    print("Chat media smoke passed: image upload/download, reaction updates, and pin notice removal.")
     print("Application presence smoke passed: online, offline, idle, do not disturb, and private invisible mode.")
     print("Profile status smoke passed: live update and clear delivered to another account.")
     if logs:

@@ -1,10 +1,11 @@
-use crate::{auth, now_ms, utc_iso};
+use crate::{auth, message_images::PendingImages, now_ms, utc_iso};
 use anyhow::Context;
 use protocol::{
     auth::Role,
     messages::{
-        MAX_MESSAGE_BODY_BYTES, Message, MessageKind, MessagePage, MessagePageQuery, MessageReply,
-        SendMessageRequest, UpdateMessageRequest,
+        MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_REACTIONS, Message, MessageKind, MessagePage,
+        MessagePageQuery, MessageReply, SendMessageRequest, SetMessageReactionRequest,
+        UpdateMessageRequest,
     },
 };
 use sha2::{Digest, Sha256};
@@ -17,7 +18,12 @@ const SELECT_MESSAGES: &str =
             pu.display_name AS pinned_by_display_name, pu.avatar_id AS pinned_by_avatar_id,
             m.reply_to_id, r.author_id AS reply_author_id,
             ru.display_name AS reply_author_display_name, ru.avatar_id AS reply_author_avatar_id,
-            r.body AS reply_body
+            r.body AS reply_body, m.original_images_hash, m.revision,
+            (SELECT json_group_array(json_object('id', id, 'width', width, 'height', height) ORDER BY position)
+             FROM message_images WHERE message_id = m.id) AS images,
+            (SELECT json_group_array(json_object('emoji', emoji, 'user_ids', json(user_ids)) ORDER BY emoji)
+             FROM (SELECT emoji, json_group_array(user_id ORDER BY user_id) AS user_ids
+                   FROM message_reactions WHERE message_id = m.id GROUP BY emoji)) AS reactions
      FROM messages AS m
      JOIN users AS u ON u.id = m.author_id
      LEFT JOIN users AS pu ON pu.id = m.pinned_by
@@ -73,6 +79,10 @@ struct MessageRow {
     reply_author_display_name: Option<String>,
     reply_author_avatar_id: Option<String>,
     reply_body: Option<String>,
+    original_images_hash: Option<Vec<u8>>,
+    revision: i64,
+    images: String,
+    reactions: String,
 }
 
 impl MessageRow {
@@ -119,8 +129,20 @@ impl MessageRow {
             pinned_at: self.pinned_at.map(utc_iso).transpose()?,
             pinned_by,
             reply_to,
+            revision: (self.revision > 0).then(|| self.revision.to_string()),
+            images: nonempty_json_array(&self.images)?,
+            reactions: nonempty_json_array(&self.reactions)?,
         })
     }
+}
+
+fn nonempty_json_array<T: serde::de::DeserializeOwned>(
+    json: &str,
+) -> Result<Option<Vec<T>>, serde_json::Error> {
+    if json == "[]" {
+        return Ok(None);
+    }
+    serde_json::from_str(json).map(Some)
 }
 
 enum PageDirection {
@@ -166,8 +188,8 @@ fn parse_cursor(value: &str) -> Result<i64, MessageError> {
     value.parse().map_err(|_| MessageError::InvalidRequest)
 }
 
-fn validate_body(body: &str) -> Result<(), MessageError> {
-    if body.len() > MAX_MESSAGE_BODY_BYTES || body.trim().is_empty() {
+fn validate_body(body: &str, has_images: bool) -> Result<(), MessageError> {
+    if body.len() > MAX_MESSAGE_BODY_BYTES || (!has_images && body.trim().is_empty()) {
         return Err(MessageError::InvalidRequest);
     }
     Ok(())
@@ -314,6 +336,7 @@ async fn append_message(
     author_id: Uuid,
     request: SendMessageRequest,
     is_pin_notice: bool,
+    images: PendingImages,
 ) -> Result<Message, MessageError> {
     let seq = head.checked_add(1).context("channel sequence exhausted")?;
     let id = Uuid::new_v4();
@@ -323,8 +346,9 @@ async fn append_message(
         .execute(&mut *connection)
         .await?;
     sqlx::query(
-        "INSERT INTO messages (id, channel_id, author_id, client_message_id, seq, body, created_at, reply_to_id, is_pin_notice)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO messages (id, channel_id, author_id, client_message_id, seq, body, created_at,
+                               reply_to_id, is_pin_notice, original_images_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id.to_string())
     .bind(channel_id.to_string())
@@ -335,8 +359,10 @@ async fn append_message(
     .bind(now_ms())
     .bind(request.reply_to_id.map(|reply_id| reply_id.to_string()))
     .bind(is_pin_notice)
+    .bind(images.hash.as_deref())
     .execute(&mut *connection)
     .await?;
+    images.save(connection, id).await?;
     Ok(fetch_message(connection, channel_id, id)
         .await?
         .context("new message missing")?
@@ -347,9 +373,11 @@ pub async fn send(
     pool: &SqlitePool,
     token: &str,
     channel_id: Uuid,
-    request: SendMessageRequest,
+    mut request: SendMessageRequest,
 ) -> Result<SendOutcome, MessageError> {
-    validate_body(&request.body)?;
+    let uploads = request.images.take().unwrap_or_default();
+    validate_body(&request.body, !uploads.is_empty())?;
+    let images = PendingImages::decode(uploads).await?;
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
     let author = auth::session_user(&mut *transaction, token)
         .await?
@@ -378,7 +406,11 @@ pub async fn send(
             Some(hash) => hash[..] == Sha256::digest(request.body.as_bytes())[..],
             None => row.body == request.body,
         };
-        if row.is_pin_notice || !body_matches || existing_reply != request.reply_to_id {
+        if row.is_pin_notice
+            || !body_matches
+            || existing_reply != request.reply_to_id
+            || row.original_images_hash != images.hash
+        {
             return Err(MessageError::Conflict);
         }
         transaction.commit().await?;
@@ -418,6 +450,7 @@ pub async fn send(
         author.id,
         request,
         false,
+        images,
     )
     .await?;
     transaction.commit().await?;
@@ -442,14 +475,15 @@ pub async fn update(
     if row.is_pin_notice || row.author_id != user.id.to_string() {
         return Err(MessageError::Forbidden);
     }
-    validate_body(&request.body)?;
+    validate_body(&request.body, row.original_images_hash.is_some())?;
     if row.body == request.body {
         transaction.commit().await?;
         return Ok(UpdateOutcome::Unchanged(row.into_message(channel_id)?));
     }
     let edited_at = now_ms();
     sqlx::query(
-        "UPDATE messages SET body = ?, edited_at = ?, original_body_hash = COALESCE(original_body_hash, ?)
+        "UPDATE messages SET body = ?, edited_at = ?, original_body_hash = COALESCE(original_body_hash, ?),
+                             revision = revision + 1
          WHERE id = ? AND channel_id = ?",
     )
         .bind(&request.body)
@@ -478,15 +512,14 @@ pub async fn delete(
         .await?
         .ok_or(MessageError::InvalidSession)?;
     require_text_channel(&mut transaction, channel_id).await?;
-    let (author_id, is_pin_notice): (String, bool) = sqlx::query_as(
-        "SELECT author_id, is_pin_notice FROM messages WHERE id = ? AND channel_id = ?",
-    )
-    .bind(message_id.to_string())
-    .bind(channel_id.to_string())
-    .fetch_optional(&mut *transaction)
-    .await?
-    .ok_or(MessageError::MessageNotFound)?;
-    if is_pin_notice || (author_id != user.id.to_string() && role != Role::Admin) {
+    let author_id: String =
+        sqlx::query_scalar("SELECT author_id FROM messages WHERE id = ? AND channel_id = ?")
+            .bind(message_id.to_string())
+            .bind(channel_id.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?
+            .ok_or(MessageError::MessageNotFound)?;
+    if author_id != user.id.to_string() && role != Role::Admin {
         return Err(MessageError::Forbidden);
     }
     sqlx::query(
@@ -531,7 +564,7 @@ pub async fn pin(
         });
     }
     let pinned_at = now_ms();
-    sqlx::query("UPDATE messages SET pinned_at = ?, pinned_by = ? WHERE id = ? AND channel_id = ?")
+    sqlx::query("UPDATE messages SET pinned_at = ?, pinned_by = ?, revision = revision + 1 WHERE id = ? AND channel_id = ?")
         .bind(pinned_at)
         .bind(user.id.to_string())
         .bind(message_id.to_string())
@@ -551,8 +584,10 @@ pub async fn pin(
             client_message_id: Uuid::new_v4(),
             body: format!("{} закрепляет сообщение", user.display_name),
             reply_to_id: Some(message_id),
+            images: None,
         },
         true,
+        PendingImages::default(),
     )
     .await?;
     transaction.commit().await?;
@@ -587,7 +622,8 @@ pub async fn unpin(
         return Err(MessageError::Forbidden);
     }
     sqlx::query(
-        "UPDATE messages SET pinned_at = NULL, pinned_by = NULL WHERE id = ? AND channel_id = ?",
+        "UPDATE messages SET pinned_at = NULL, pinned_by = NULL, revision = revision + 1
+         WHERE id = ? AND channel_id = ?",
     )
     .bind(message_id.to_string())
     .bind(channel_id.to_string())
@@ -596,6 +632,64 @@ pub async fn unpin(
     let updated = fetch_message(&mut transaction, channel_id, message_id)
         .await?
         .ok_or(MessageError::MessageNotFound)?
+        .into_message(channel_id)?;
+    transaction.commit().await?;
+    Ok(UpdateOutcome::Updated(updated))
+}
+
+pub async fn set_reaction(
+    pool: &SqlitePool,
+    token: &str,
+    channel_id: Uuid,
+    message_id: Uuid,
+    request: SetMessageReactionRequest,
+) -> Result<UpdateOutcome, MessageError> {
+    let emoji = emojis::get(&request.emoji)
+        .ok_or(MessageError::InvalidRequest)?
+        .as_str();
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let user = auth::session_user(&mut *transaction, token)
+        .await?
+        .ok_or(MessageError::InvalidSession)?;
+    require_text_channel(&mut transaction, channel_id).await?;
+    let row = fetch_message(&mut transaction, channel_id, message_id)
+        .await?
+        .ok_or(MessageError::MessageNotFound)?;
+    if row.is_pin_notice {
+        return Err(MessageError::Forbidden);
+    }
+    let current = row.into_message(channel_id)?;
+    let message_key = message_id.to_string();
+    let user_key = user.id.to_string();
+    let query = if request.active {
+        if current.reactions.as_ref().is_some_and(|reactions| {
+            reactions.len() >= MAX_MESSAGE_REACTIONS
+                && !reactions.iter().any(|entry| entry.emoji == emoji)
+        }) {
+            return Err(MessageError::InvalidRequest);
+        }
+        "INSERT INTO message_reactions (message_id, emoji, user_id) VALUES (?, ?, ?)
+         ON CONFLICT (message_id, emoji, user_id) DO NOTHING"
+    } else {
+        "DELETE FROM message_reactions WHERE message_id = ? AND emoji = ? AND user_id = ?"
+    };
+    let outcome = sqlx::query(query)
+        .bind(&message_key)
+        .bind(emoji)
+        .bind(user_key)
+        .execute(&mut *transaction)
+        .await?;
+    if outcome.rows_affected() == 0 {
+        transaction.commit().await?;
+        return Ok(UpdateOutcome::Unchanged(current));
+    }
+    sqlx::query("UPDATE messages SET revision = revision + 1 WHERE id = ?")
+        .bind(message_key)
+        .execute(&mut *transaction)
+        .await?;
+    let updated = fetch_message(&mut transaction, channel_id, message_id)
+        .await?
+        .context("reaction target disappeared")?
         .into_message(channel_id)?;
     transaction.commit().await?;
     Ok(UpdateOutcome::Updated(updated))

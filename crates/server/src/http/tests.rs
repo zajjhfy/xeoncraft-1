@@ -513,6 +513,7 @@ async fn broadcasts_only_new_commits_and_recovers_a_commit_without_a_broadcast()
         client_message_id: Uuid::new_v4(),
         body: "first".into(),
         reply_to_id: None,
+        images: None,
     };
     let (status, created) = server.request(&writer, "", Some(&draft)).await;
     assert_eq!(status, StatusCode::CREATED);
@@ -544,6 +545,7 @@ async fn broadcasts_only_new_commits_and_recovers_a_commit_without_a_broadcast()
         client_message_id: Uuid::new_v4(),
         body: "skipped".into(),
         reply_to_id: None,
+        images: None,
     };
     let outcome = messages::send(&server.pool, &writer, server.channel, skipped)
         .await
@@ -571,6 +573,7 @@ async fn a_lagging_subscription_closes_with_a_retryable_code() {
         client_message_id: Uuid::new_v4(),
         body: "first".into(),
         reply_to_id: None,
+        images: None,
     };
     let (_, created) = server.request(&token, "", Some(&draft)).await;
     let message: Message = serde_json::from_value(created).unwrap();

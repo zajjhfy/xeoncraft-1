@@ -25,7 +25,7 @@ export function mentionCandidates(members: readonly MemberSummary[], query: stri
   ));
 }
 
-function replaceDraft(draft: MentionDraft, start: number, end: number, replacement: string): MentionDraft {
+export function replaceDraft(draft: MentionDraft, start: number, end: number, replacement: string): MentionDraft {
   const delta = replacement.length - (end - start);
   return {
     text: draft.text.slice(0, start) + replacement + draft.text.slice(end),

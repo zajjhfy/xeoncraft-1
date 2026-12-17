@@ -4,17 +4,22 @@ use axum::{
     http::{Request, StatusCode},
     response::Response,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
+use image::{DynamicImage, ImageFormat};
 use protocol::{
     ApiError, ErrorCode,
     auth::{RedeemRequest, Role},
     channels::{Bootstrap, Channel, ChannelKind, CreateChannelRequest, MAX_CHANNEL_NAME_LENGTH},
     messages::{
-        MAX_MESSAGE_BODY_BYTES, Message, MessageKind, MessagePage, MessageReply, SendMessageRequest,
+        MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_IMAGES, Message, MessageKind, MessagePage,
+        MessageReply, SendMessageRequest,
     },
 };
 use serde::de::DeserializeOwned;
 use server::{Database, auth, config::Config, http};
+use sha2::{Digest, Sha256};
 use sqlx::{SqlitePool, migrate::Migrator, sqlite::SqliteConnectOptions};
+use std::io::Cursor;
 use tempfile::TempDir;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -150,6 +155,7 @@ async fn send(app: &Router, channel: Uuid, token: &str, id: Uuid, body: &str) ->
                 client_message_id: id,
                 body: body.into(),
                 reply_to_id: None,
+                images: None,
             }),
         ))
         .await
@@ -226,6 +232,26 @@ async fn pin_notices_are_recorded_once_and_unpin_is_reserved_for_the_pinner_or_a
         &notice.reply_to,
         Some(MessageReply::Available { id, .. }) if *id == original.id
     ));
+    let delete_notice = |id, token: &str| {
+        test.app.clone().oneshot(request(
+            "DELETE",
+            path(test.text, &format!("/{id}")),
+            Some(token),
+            None,
+        ))
+    };
+    assert_error(
+        delete_notice(notice.id, &test.token).await.unwrap(),
+        StatusCode::FORBIDDEN,
+        ErrorCode::MessageForbidden,
+    )
+    .await;
+    assert_eq!(
+        delete_notice(notice.id, &pinner).await.unwrap().status(),
+        StatusCode::NO_CONTENT,
+    );
+    let after_delete = page(&test.app, test.text, &test.token, "?after=0").await;
+    assert_eq!(after_delete.messages, [pinned]);
 
     let unpinned = pin("DELETE", &pinner).await.unwrap();
     assert_eq!(unpinned.status(), StatusCode::OK);
@@ -239,14 +265,16 @@ async fn pin_notices_are_recorded_once_and_unpin_is_reserved_for_the_pinner_or_a
     let unpinned = pin("DELETE", &test.token).await.unwrap();
     assert_eq!(unpinned.status(), StatusCode::OK);
     assert!(read_json::<Message>(unpinned).await.pinned_by.is_none());
-    let notice_item = path(test.text, &format!("/{}", notice.id));
-    let denied = test
-        .app
-        .clone()
-        .oneshot(request("DELETE", notice_item, Some(&test.token), None))
-        .await
-        .unwrap();
-    assert_error(denied, StatusCode::FORBIDDEN, ErrorCode::MessageForbidden).await;
+    let history = page(&test.app, test.text, &test.token, "?after=0").await;
+    assert_eq!(sequence(&history), [1, 3]);
+    assert_eq!(
+        delete_notice(history.messages[1].id, &test.token)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT,
+    );
+    assert_eq!(pin("POST", &pinner).await.unwrap().status(), StatusCode::OK);
     let deleted = test
         .app
         .clone()
@@ -255,11 +283,182 @@ async fn pin_notices_are_recorded_once_and_unpin_is_reserved_for_the_pinner_or_a
         .unwrap();
     assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
     let history = page(&test.app, test.text, &test.token, "?after=0").await;
-    assert_eq!(sequence(&history), [2, 3]);
+    assert_eq!(sequence(&history), [4]);
     assert!(history.messages.iter().all(|message| {
         message.kind == Some(MessageKind::PinNotice)
             && message.reply_to == Some(MessageReply::Deleted { id: original.id })
     }));
+}
+
+#[tokio::test]
+async fn images_are_validated_stored_with_the_message_and_authenticated() {
+    let test = TestServer::new().await;
+    let mut fixtures = Vec::new();
+    for (format, mime) in [
+        (ImageFormat::Png, "image/png"),
+        (ImageFormat::Jpeg, "image/jpeg"),
+        (ImageFormat::Gif, "image/gif"),
+        (ImageFormat::WebP, "image/webp"),
+    ] {
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(2, 1)
+            .write_to(&mut bytes, format)
+            .unwrap();
+        fixtures.push((mime, bytes.into_inner()));
+    }
+    let images: Vec<_> = (0..MAX_MESSAGE_IMAGES)
+        .map(|index| STANDARD.encode(&fixtures[index % fixtures.len()].1))
+        .collect();
+    let client_message_id = Uuid::new_v4();
+    let upload = |images| {
+        test.app.clone().oneshot(request(
+            "POST",
+            path(test.text, ""),
+            Some(&test.token),
+            Some(SendMessageRequest {
+                client_message_id,
+                body: String::new(),
+                reply_to_id: None,
+                images: Some(images),
+            }),
+        ))
+    };
+    let mut invalid = images.clone();
+    invalid[1] = STANDARD.encode(b"<svg></svg>");
+    for invalid in [invalid, vec![images[0].clone(); MAX_MESSAGE_IMAGES + 1]] {
+        assert_error(
+            upload(invalid).await.unwrap(),
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+        )
+        .await;
+    }
+    let response = upload(images.clone()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let message: Message = read_json(response).await;
+    assert_eq!(message.seq, "1");
+    let assets = message.images.as_ref().unwrap();
+    assert_eq!(assets.len(), MAX_MESSAGE_IMAGES);
+    assert_eq!(
+        read_json::<Message>(upload(images.clone()).await.unwrap()).await,
+        message
+    );
+    let mut changed = images;
+    changed.swap(0, 1);
+    assert_error(
+        upload(changed).await.unwrap(),
+        StatusCode::CONFLICT,
+        ErrorCode::MessageConflict,
+    )
+    .await;
+
+    let read = |id, token: Option<&str>| {
+        test.app.clone().oneshot(request(
+            "GET",
+            format!("/api/v1/message-images/{id}"),
+            token,
+            None,
+        ))
+    };
+    assert_eq!(
+        read(assets[0].id, None).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let reader = new_user(&test.pool, "Читатель").await;
+    let reopened = Database::open(&test.config).await.unwrap();
+    let app = http::router(reopened, &test.config).await.unwrap();
+    assert_eq!(
+        page(&app, test.text, &reader, "?after=0")
+            .await
+            .messages
+            .as_slice(),
+        std::slice::from_ref(&message),
+    );
+    for (index, asset) in assets.iter().enumerate() {
+        let (mime, bytes) = &fixtures[index % fixtures.len()];
+        assert_eq!((asset.width, asset.height), (2, 1));
+        let response = read(asset.id, Some(&reader)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], *mime);
+        assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert_eq!(
+            &to_bytes(response.into_body(), 8192).await.unwrap()[..],
+            bytes
+        );
+    }
+    assert_eq!(
+        test.app
+            .clone()
+            .oneshot(request(
+                "DELETE",
+                path(test.text, &format!("/{}", message.id)),
+                Some(&test.token),
+                None,
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        read(assets[0].id, Some(&reader)).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn reaction_retries_and_concurrent_members_update_only_their_own_reaction() {
+    let test = TestServer::new().await;
+    let second = new_user(&test.pool, "Миша").await;
+    let message: Message =
+        read_json(send(&test.app, test.text, &test.token, Uuid::new_v4(), "🙂").await).await;
+    let reaction = |token: &str, emoji: &str, active| {
+        test.app.clone().oneshot(
+            Request::post(path(test.text, &format!("/{}/reactions", message.id)))
+                .header("Origin", "https://tauri.localhost")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "emoji": emoji, "active": active }).to_string(),
+                ))
+                .unwrap(),
+        )
+    };
+    assert_error(
+        reaction(&test.token, "not an emoji", true).await.unwrap(),
+        StatusCode::BAD_REQUEST,
+        ErrorCode::InvalidRequest,
+    )
+    .await;
+    let emoji = "👩🏽‍💻";
+    let (first, duplicate, other) = tokio::join!(
+        reaction(&test.token, emoji, true),
+        reaction(&test.token, emoji, true),
+        reaction(&second, emoji, true),
+    );
+    for response in [first, duplicate, other] {
+        assert_eq!(response.unwrap().status(), StatusCode::OK);
+    }
+    let stored = page(&test.app, test.text, &test.token, "")
+        .await
+        .messages
+        .remove(0);
+    assert_eq!(stored.revision.as_deref(), Some("2"));
+    let reactions = stored.reactions.unwrap();
+    assert_eq!(reactions.len(), 1);
+    assert_eq!(reactions[0].emoji, emoji);
+    assert_eq!(reactions[0].user_ids.len(), 2);
+    let one: Message = read_json(reaction(&second, emoji, false).await.unwrap()).await;
+    assert_eq!(
+        one.reactions.as_ref().unwrap()[0].user_ids,
+        [message.author.id]
+    );
+    let replay: Message = read_json(reaction(&second, emoji, false).await.unwrap()).await;
+    assert_eq!(replay, one);
+    let empty: Message = read_json(reaction(&test.token, emoji, false).await.unwrap()).await;
+    assert!(empty.reactions.is_none());
+    assert_eq!(empty.revision.as_deref(), Some("4"));
 }
 
 #[tokio::test]
@@ -279,6 +478,7 @@ async fn editing_and_deleting_preserve_send_retries_and_independent_replies() {
                     client_message_id: Uuid::new_v4(),
                     body: "reply".into(),
                     reply_to_id: Some(original.id),
+                    images: None,
                 }),
             ))
             .await
@@ -656,6 +856,77 @@ async fn migration_preserves_slice_one_installation_channel_and_active_session()
         read_json::<Message>(reply).await.author.display_name,
         "Срез 1"
     );
+}
+
+#[tokio::test]
+async fn media_migration_preserves_edited_text_pins_notices_and_send_retries() {
+    let directory = TempDir::new().unwrap();
+    let config = config(&directory);
+    tokio::fs::write(&config.seed_path, SEED).await.unwrap();
+    let pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(&config.db_path)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    let mut previous = sqlx::migrate!();
+    previous
+        .migrations
+        .to_mut()
+        .retain(|migration| migration.version < 8);
+    previous.run(&pool).await.unwrap();
+    let token = new_user(&pool, "Лена").await;
+    let author = auth::session_user(&pool, &token).await.unwrap().unwrap().id;
+    let channel = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO channels (id, slug, name, kind, position, last_message_seq)
+                 VALUES (?, 'existing', 'Existing', 'text', 1, 2)",
+    )
+    .bind(channel.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let original = Uuid::new_v4();
+    let attempt = Uuid::new_v4();
+    let notice = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO messages
+        (id, channel_id, author_id, client_message_id, seq, body, created_at, edited_at,
+         original_body_hash, pinned_at, pinned_by)
+        VALUES (?, ?, ?, ?, 1, 'edited', 1, 2, ?, 3, ?)",
+    )
+    .bind(original.to_string())
+    .bind(channel.to_string())
+    .bind(author.to_string())
+    .bind(attempt.to_string())
+    .bind(&Sha256::digest(b"original")[..])
+    .bind(author.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO messages
+        (id, channel_id, author_id, client_message_id, seq, body, created_at, reply_to_id, is_pin_notice)
+        VALUES (?, ?, ?, ?, 2, 'notice', 3, ?, 1)")
+        .bind(notice.to_string()).bind(channel.to_string()).bind(author.to_string())
+        .bind(Uuid::new_v4().to_string()).bind(original.to_string()).execute(&pool).await.unwrap();
+    pool.close().await;
+
+    let database = Database::open(&config).await.unwrap();
+    let app = http::router(database, &config).await.unwrap();
+    let history = page(&app, channel, &token, "?after=0").await;
+    assert_eq!(sequence(&history), [1, 2]);
+    let saved = &history.messages[0];
+    assert_eq!((saved.id, saved.body.as_str()), (original, "edited"));
+    assert_eq!(saved.pinned_by.as_ref().map(|user| user.id), Some(author));
+    assert!(saved.edited_at.is_some() && saved.pinned_at.is_some());
+    assert_eq!(history.messages[1].id, notice);
+    assert_eq!(history.messages[1].kind, Some(MessageKind::PinNotice));
+    assert!(matches!(&history.messages[1].reply_to,
+        Some(MessageReply::Available { id, body, .. }) if *id == original && body == "edited"));
+    let retry = send(&app, channel, &token, attempt, "original").await;
+    assert_eq!(retry.status(), StatusCode::OK);
+    assert_eq!(&read_json::<Message>(retry).await, saved);
 }
 
 #[tokio::test]

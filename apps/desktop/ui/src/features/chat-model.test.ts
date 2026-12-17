@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MAX_MESSAGE_BODY_BYTES } from "../generated/protocol";
 import type { Message } from "../generated/protocol";
-import { canSendMessage, mergeMessages, messageAttempt, messageBytes } from "./chat-model";
+import { applyMessageChange, canSendMessage, mergeMessages, messageAttempt, messageBytes } from "./chat-model";
 
 function message(seq: string, body = seq): Message {
   return {
@@ -32,5 +32,19 @@ describe("text channels", () => {
     expect(mergeMessages(left, right).map(({ seq }) => seq)).toEqual([
       "9007199254740992", "9007199254740993", "9007199254740994",
     ]);
+  });
+
+  it("allows an image-only message and compares the order of attachments for retries", () => {
+    expect(canSendMessage("", 0, true)).toBe(true);
+    const first = messageAttempt("", null, undefined, ["first", "second"]);
+    expect(messageAttempt("", first, undefined, ["first", "second"])).toBe(first);
+    expect(messageAttempt("", first, undefined, ["second", "first"]).client_message_id).not.toBe(first.client_message_id);
+  });
+
+  it("does not roll back reactions on a delayed message update or page", () => {
+    const older = { ...message("1"), revision: "1" };
+    const newer = { ...message("1"), revision: "2", reactions: [{ emoji: "👍", user_ids: ["reader"] }] };
+    expect(applyMessageChange([newer], { message: older })).toEqual([newer]);
+    expect(mergeMessages([newer], [older])).toEqual([newer]);
   });
 });

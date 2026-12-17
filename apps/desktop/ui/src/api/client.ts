@@ -1,17 +1,23 @@
 import type {
   AccountProfile, ApiError, Bootstrap, Channel, CreateChannelRequest, MemberSummary, Message, MessagePage,
-  MessagePageQuery, MessageReply, RedeemRequest, SendMessageRequest, ServerProfile, SessionGrant,
+  MessageImage, MessagePageQuery, MessageReaction, MessageReply, RedeemRequest, SendMessageRequest,
+  ServerProfile, SessionGrant, SetMessageReactionRequest,
   UpdateChannelRequest, UpdateMessageRequest, UpdateProfileRequest, User, VoiceToken,
 } from "../generated/protocol";
+import { MAX_MESSAGE_IMAGES, MAX_MESSAGE_REACTIONS } from "../generated/protocol";
+
+export const messageImageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 type ChannelRoute = `/api/v1/channels/${string}`;
 type MessageRoute = `/api/v1/channels/${string}/messages`;
 type MessageItemRoute = `/api/v1/channels/${string}/messages/${string}`;
 type MessagePinRoute = `/api/v1/channels/${string}/messages/${string}/pin`;
+type MessageReactionRoute = `/api/v1/channels/${string}/messages/${string}/reactions`;
 type ChannelPinsRoute = `/api/v1/channels/${string}/pins`;
 type VoiceRoute = `/api/v1/channels/${string}/voice-token`;
 type Route = "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap" | "/api/v1/profile"
   | "/api/v1/users" | `/api/v1/users/${string}` | `/api/v1/avatars/${string}` | "/api/v1/channels"
+  | `/api/v1/message-images/${string}` | MessageReactionRoute
   | ChannelRoute | MessageRoute | MessageItemRoute | MessagePinRoute | ChannelPinsRoute | VoiceRoute;
 
 export class HttpError extends Error {
@@ -30,10 +36,11 @@ async function request(
   options: {
     token?: string;
     body?: RedeemRequest | SendMessageRequest | UpdateMessageRequest | UpdateProfileRequest
-      | CreateChannelRequest | UpdateChannelRequest;
+      | CreateChannelRequest | UpdateChannelRequest | SetMessageReactionRequest;
     method?: "GET" | "POST" | "PATCH" | "DELETE";
     query?: URLSearchParams;
     signal?: AbortSignal;
+    timeout?: number;
   } = {},
 ): Promise<Response> {
   const headers = new Headers({ Accept: "application/json" });
@@ -41,7 +48,7 @@ async function request(
   if (options.body) headers.set("Content-Type", "application/json");
   const url = new URL(route, profile.origin);
   if (options.query) url.search = options.query.toString();
-  const deadline = AbortSignal.timeout(10_000);
+  const deadline = AbortSignal.timeout(options.timeout ?? 10_000);
   const response = await fetch(url, {
     method: options.method ?? "GET",
     body: options.body ? JSON.stringify(options.body) : undefined,
@@ -233,6 +240,21 @@ function isMessageReply(value: unknown): value is MessageReply {
   return false;
 }
 
+function isMessageImage(value: unknown): value is MessageImage {
+  if (!value || typeof value !== "object") return false;
+  const { id, width, height } = value as MessageImage;
+  return typeof id === "string" && id.length > 0
+    && [width, height].every((side) => Number.isInteger(side) && side > 0 && side <= 8192);
+}
+
+function isMessageReaction(value: unknown): value is MessageReaction {
+  if (!value || typeof value !== "object") return false;
+  const { emoji, user_ids } = value as MessageReaction;
+  return typeof emoji === "string" && emoji.length > 0 && emoji.length <= 64
+    && Array.isArray(user_ids) && user_ids.length > 0
+    && user_ids.every((id) => typeof id === "string" && id.length > 0);
+}
+
 export function isMessage(value: unknown, channelId?: string): value is Message {
   if (!value || typeof value !== "object") return false;
   const message = value as Partial<Message>;
@@ -247,6 +269,11 @@ export function isMessage(value: unknown, channelId?: string): value is Message 
     && hasPinnedAt === hasPinnedBy
     && (!hasPinnedAt || (isIsoTime(message.pinned_at) && isUser(message.pinned_by)))
     && (message.reply_to === undefined || isMessageReply(message.reply_to))
+    && (message.revision === undefined || isCursor(message.revision))
+    && (message.images === undefined || (Array.isArray(message.images)
+      && message.images.length <= MAX_MESSAGE_IMAGES && message.images.every(isMessageImage)))
+    && (message.reactions === undefined || (Array.isArray(message.reactions)
+      && message.reactions.length <= MAX_MESSAGE_REACTIONS && message.reactions.every(isMessageReaction)))
     && (message.kind === undefined || (message.kind === "pin_notice" && !!message.reply_to && !hasPinnedAt))
     && isUser(message.author);
 }
@@ -279,12 +306,40 @@ export async function sendMessage(
   profile: ServerProfile, token: string, channelId: string, body: SendMessageRequest,
   signal?: AbortSignal,
 ): Promise<Message> {
-  const response = await request(profile, messageRoute(channelId), { token, method: "POST", body, signal });
+  const response = await request(profile, messageRoute(channelId), {
+    token, method: "POST", body, signal, timeout: body.images?.length ? 120_000 : undefined,
+  });
   const message: unknown = await response.json();
   if (!isMessage(message, channelId) || message.client_message_id !== body.client_message_id
     || (message.body !== body.body && !(response.status === 200 && message.edited_at))
-    || message.reply_to?.id !== body.reply_to_id) {
+    || message.reply_to?.id !== body.reply_to_id
+    || (message.images?.length ?? 0) !== (body.images?.length ?? 0)) {
     throw new Error("Сервер вернул некорректное подтверждение отправки.");
+  }
+  return message;
+}
+
+export async function readMessageImage(
+  profile: ServerProfile, token: string, id: string, signal?: AbortSignal,
+): Promise<Blob> {
+  const response = await request(profile, `/api/v1/message-images/${encodeURIComponent(id)}`, {
+    token, signal, timeout: 60_000,
+  });
+  const blob = await response.blob();
+  if (!messageImageTypes.includes(blob.type)) throw new Error("Сервер вернул неизвестный формат изображения.");
+  return blob;
+}
+
+export async function setMessageReaction(
+  profile: ServerProfile, token: string, channelId: string, messageId: string,
+  body: SetMessageReactionRequest, signal?: AbortSignal,
+): Promise<Message> {
+  const response = await request(profile, `${messageItemRoute(channelId, messageId)}/reactions`, {
+    token, method: "POST", body, signal,
+  });
+  const message: unknown = await response.json();
+  if (!isMessage(message, channelId) || message.id !== messageId || message.kind !== undefined) {
+    throw new Error("Сервер вернул некорректное обновление реакций.");
   }
   return message;
 }

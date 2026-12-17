@@ -44,17 +44,31 @@ export type Bootstrap = { user: AccountProfile, channels: Array<Channel>, };
 
 export const MAX_MESSAGE_BODY_BYTES = 4000;
 
+export const MAX_MESSAGE_IMAGES = 10;
+
+export const MAX_MESSAGE_IMAGE_BYTES = 8388608;
+
+export const MAX_MESSAGE_IMAGES_BYTES = 25165824;
+
+export const MAX_MESSAGE_REACTIONS = 20;
+
 export type MessagePageQuery = { before?: string, after?: string, until?: string, limit?: number, };
 
-export type SendMessageRequest = { client_message_id: string, body: string, reply_to_id?: string, };
+export type SendMessageRequest = { client_message_id: string, body: string, reply_to_id?: string, images?: Array<string>, };
 
 export type UpdateMessageRequest = { body: string, };
+
+export type SetMessageReactionRequest = { emoji: string, active: boolean, };
+
+export type MessageImage = { id: string, width: number, height: number, };
+
+export type MessageReaction = { emoji: string, user_ids: Array<string>, };
 
 export type MessageReply = { "status": "available", id: string, author: User, body: string, } | { "status": "deleted", id: string, };
 
 export type MessageKind = "pin_notice";
 
-export type Message = { id: string, channel_id: string, author: User, client_message_id: string, seq: string, body: string, created_at: string, kind?: MessageKind, edited_at?: string, pinned_at?: string, pinned_by?: User, reply_to?: MessageReply, };
+export type Message = { id: string, channel_id: string, author: User, client_message_id: string, seq: string, body: string, created_at: string, kind?: MessageKind, edited_at?: string, pinned_at?: string, pinned_by?: User, reply_to?: MessageReply, revision?: string, images?: Array<MessageImage>, reactions?: Array<MessageReaction>, };
 
 export type MessagePage = { messages: Array<Message>, snapshot_seq: string, next_before: string | null, next_after: string | null, };
 

@@ -7,8 +7,8 @@ export function messageBytes(body: string): number {
   return new TextEncoder().encode(body).length;
 }
 
-export function canSendMessage(body: string, bytes: number): boolean {
-  return bytes <= MAX_MESSAGE_BODY_BYTES && /[^\p{White_Space}]/u.test(body);
+export function canSendMessage(body: string, bytes: number, hasImages = false): boolean {
+  return bytes <= MAX_MESSAGE_BODY_BYTES && (hasImages || /[^\p{White_Space}]/u.test(body));
 }
 
 export function canEditMessage(message: Message, selfId?: string): boolean {
@@ -28,11 +28,19 @@ export function messageAttempt(
   body: string,
   previous: SendMessageRequest | null,
   replyToId?: string,
+  images: string[] = [],
 ): SendMessageRequest {
-  if (previous?.body === body && previous.reply_to_id === replyToId) return previous;
+  if (previous?.body === body && previous.reply_to_id === replyToId
+    && (previous.images?.length ?? 0) === images.length
+    && images.every((image, index) => previous.images?.[index] === image)) return previous;
   const attempt: SendMessageRequest = { body, client_message_id: crypto.randomUUID() };
   if (replyToId !== undefined) attempt.reply_to_id = replyToId;
+  if (images.length > 0) attempt.images = images;
   return attempt;
+}
+
+export function isOlderMessage(message: Message, previous: Message) {
+  return BigInt(message.revision ?? "0") < BigInt(previous.revision ?? "0");
 }
 
 function compareSeqAsc(a: Message, b: Message): number {
@@ -67,7 +75,10 @@ function markReplyDeleted(message: Message, deletedId: string): Message {
 
 export function mergeMessages(current: readonly Message[], incoming: readonly Message[]): Message[] {
   const messages = new Map(current.map((message) => [message.seq, message]));
-  for (const message of incoming) messages.set(message.seq, message);
+  for (const message of incoming) {
+    const previous = messages.get(message.seq);
+    if (!previous || !isOlderMessage(message, previous)) messages.set(message.seq, message);
+  }
   return [...messages.values()].sort(compareSeqAsc);
 }
 
@@ -77,6 +88,8 @@ export function applyMessageChange(current: Message[], change: MessageChange): M
       .filter((message) => message.id !== change.deletedId)
       .map((message) => markReplyDeleted(message, change.deletedId));
   }
+  const previous = current.find((message) => message.id === change.message.id);
+  if (previous && isOlderMessage(change.message, previous)) return current;
   return current.map((message) => message.id === change.message.id
     ? change.message
     : refreshReplyTarget(message, change.message));
@@ -85,6 +98,8 @@ export function applyMessageChange(current: Message[], change: MessageChange): M
 export function applyPinChange(current: Message[], change: MessageChange): Message[] {
   if ("deletedId" in change) return applyMessageChange(current, change);
   const updated = change.message;
+  const previous = current.find((message) => message.id === updated.id);
+  if (previous && isOlderMessage(updated, previous)) return current;
   const filtered = current
     .filter((message) => message.id !== updated.id)
     .map((message) => refreshReplyTarget(message, updated));

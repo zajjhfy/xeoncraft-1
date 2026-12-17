@@ -24,6 +24,8 @@ export function DeleteMessageDialog({
   close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const isNotice = message.kind === "pin_notice";
+  const title = isNotice ? "Удалить оповещение о закреплении" : "Удалить сообщение";
 
   useEffect(() => {
     const element = dialog.current;
@@ -49,7 +51,7 @@ export function DeleteMessageDialog({
       }}
     >
       <header>
-        <h1 id="delete-message-title">Удалить сообщение</h1>
+        <h1 id="delete-message-title">{title}</h1>
         <Button
           variant="ghost"
           className="profile-close"
@@ -61,7 +63,7 @@ export function DeleteMessageDialog({
         </Button>
       </header>
       <p className="delete-message-note">
-        {isOwn
+        {isNotice ? "Оповещение исчезнет из истории канала. Закрепление сохранится." : isOwn
           ? "Вы уверены, что хотите удалить это сообщение? Действие нельзя отменить."
           : `Вы уверены, что хотите удалить сообщение участника «${author.display_name}»? Действие нельзя отменить.`}
       </p>
@@ -72,7 +74,7 @@ export function DeleteMessageDialog({
             <strong>{author.display_name}</strong>
             <time dateTime={message.created_at}>{time.format(new Date(message.created_at))}</time>
           </div>
-          <p className="chat-message-text">{message.body}</p>
+          <p className="chat-message-text">{message.body.trim() || "Изображение"}</p>
         </div>
       </div>
       {error && <p className="error mt-4" role="alert">{error}</p>}

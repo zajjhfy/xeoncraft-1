@@ -1,20 +1,23 @@
-import { Copy, CornerDownRight, Hash, LoaderCircle, Paperclip, Pencil, Pin, PinOff, Reply, Send, Smile, Trash2, X } from "lucide-react";
+import { Copy, CornerDownRight, Hash, LoaderCircle, Paperclip, Pencil, Pin, PinOff, Reply, Send, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { deleteMessage, HttpError, listPins, pinMessage, readMessages, sendMessage, unpinMessage, updateMessage } from "../api/client";
+import { deleteMessage, HttpError, listPins, pinMessage, readMessages, sendMessage, setMessageReaction, unpinMessage, updateMessage } from "../api/client";
 import type { ChatConnection } from "../api/realtime";
 import { Button } from "../components/ui/button";
-import { MAX_MESSAGE_BODY_BYTES } from "../generated/protocol";
+import { MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_REACTIONS } from "../generated/protocol";
 import type { Channel, MemberSummary, Message, MessagePage, SendMessageRequest, ServerProfile } from "../generated/protocol";
 import { ChannelTimeline } from "./channel-timeline";
 import { applyMessageChange, applyPinChange, canDeleteMessage, canEditMessage, canSendMessage, canUnpinMessage, mergeMessages, messageAttempt, messageBytes } from "./chat-model";
 import type { MessageChange } from "./chat-model";
 import type { ChatNotifications } from "./chat-notifications";
 import { DeleteMessageDialog } from "./delete-message-dialog";
+import { EmojiButton } from "./emoji-button";
 import { MentionText } from "./mention-text";
 import { MentionTextarea } from "./mention-textarea";
-import { draftBody, draftFromBody, mentionsUser } from "./mentions";
+import { draftBody, draftFromBody, mentionsUser, replaceDraft } from "./mentions";
 import type { MentionDraft } from "./mentions";
+import { ChatImage, checkImageFiles, DraftImagePreview, encodeImage, imageFileAccept } from "./message-images";
+import type { DraftImage } from "./message-images";
 import { PinnedMessagesPopover } from "./pinned-messages-popover";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
@@ -69,9 +72,10 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const [draft, setDraft] = useState<MentionDraft>({ text: "", mentions: [] });
+  const [images, setImages] = useState<DraftImage[]>([]);
   const [sendError, setSendError] = useTemporaryError();
   const [sending, setSending] = useState(false);
-  const [previousAttempt, setPreviousAttempt] = useState<SendMessageRequest | null>(null);
+  const [previousAttempt, setPreviousAttempt] = useState<{ request: SendMessageRequest; images: DraftImage[] }>();
   const [replyId, setReplyId] = useState<string>();
   const [editing, setEditing] = useState<{ id: string; body: MentionDraft }>();
   const [deleting, setDeleting] = useState<Message>();
@@ -91,6 +95,8 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   const acceptMessage = useRef<((message: Message) => void) | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const composerCursor = useRef<number | null>(null);
   const pinsToggle = useRef<HTMLButtonElement>(null);
   const oldestCursor = useRef<string | null>(null);
   const scrollTarget = useRef<ScrollTarget | null>(null);
@@ -172,7 +178,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   };
 
   const applyChange = useCallback((change: MessageChange) => {
-    timeline.change(change);
+    if (!timeline.change(change)) return;
     setHistory((previous) => previous && { ...previous, messages: applyMessageChange(previous.messages, change) });
     setPins((previous) => applyPinChange(previous, change));
     if ("deletedId" in change) {
@@ -313,7 +319,14 @@ export function TextChannel({ channel, profile, token, members, active, disabled
     if (target === "bottom") element.scrollTop = element.scrollHeight;
     else if ("messageId" in target) focusMessage(target.messageId);
     else element.scrollTop = target.top + element.scrollHeight - target.height;
-  }, [active, history]);
+  }, [active, history, sending]);
+
+  useLayoutEffect(() => {
+    if (composerCursor.current !== null) {
+      composer.current?.setSelectionRange(composerCursor.current, composerCursor.current);
+      composerCursor.current = null;
+    }
+  }, [draft]);
 
   function focusMessage(id: string) {
     const element = document.getElementById(`message-${id}`);
@@ -348,10 +361,8 @@ export function TextChannel({ channel, profile, token, members, active, disabled
           applyChange({ deletedId: message.id });
           return;
         }
-        if (!changes.some((change) => ("deletedId" in change ? change.deletedId : change.message.id) === saved.id)) {
-          const [current] = changes.reduce(applyMessageChange, [saved]);
-          applyChange({ message: current });
-        }
+        const [current] = changes.reduce(applyMessageChange, [saved]);
+        if (current) applyChange({ message: current });
       });
       return true;
     } catch (error) {
@@ -377,7 +388,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
       } catch (error) {
         if (!(error instanceof HttpError && error.code === "MESSAGE_NOT_FOUND")) throw error;
       }
-    }, "Не удалось удалить сообщение. Проверьте соединение и повторите.", reportError);
+    }, message.kind === "pin_notice" ? "Не удалось удалить оповещение." : "Не удалось удалить сообщение.", reportError);
   }
 
   function togglePin(message: Message, reportError = setActionError) {
@@ -399,16 +410,45 @@ export function TextChannel({ channel, profile, token, members, active, disabled
     }
   }
 
+  function addImages(files: FileList | readonly File[]) {
+    if (disabled || sendInFlight.current || files.length === 0) return;
+    const selected = Array.from(files);
+    const error = checkImageFiles(images.map(({ file }) => file), selected);
+    setSendError(error ?? "");
+    if (error) return;
+    setImages([...images, ...selected.map((file) => ({ id: crypto.randomUUID(), file }))]);
+    composer.current?.focus();
+  }
+
+  function insertEmoji(emoji: string) {
+    const input = composer.current;
+    if (!input || input.disabled || input.readOnly) return;
+    const { selectionStart, selectionEnd } = input;
+    composerCursor.current = selectionStart + emoji.length;
+    input.focus();
+    setDraft(replaceDraft(draft, selectionStart, selectionEnd, emoji));
+    setSendError("");
+  }
+
+  function changeReaction(message: Message, emoji: string, active: boolean) {
+    if (!self) return;
+    void mutateMessage(message, (signal) => setMessageReaction(profile, token, channel.id, message.id,
+      { emoji, active }, signal), "Не удалось изменить реакцию.");
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled || sendInFlight.current || (replyId && !replyTarget) || !canSendMessage(body, bytes)) return;
-    const request = messageAttempt(body, previousAttempt, replyId);
-    setPreviousAttempt(request);
+    if (disabled || sendInFlight.current || !canSend) return;
     sendInFlight.current = true;
     setSending(true);
     setSendError("");
     const signal = lifetime.current?.signal;
     try {
+      const uploads = (images === previousAttempt?.images ? previousAttempt.request.images
+        : await Promise.all(images.map(({ file }) => encodeImage(file)))) ?? [];
+      signal?.throwIfAborted();
+      const request = messageAttempt(body, previousAttempt?.request ?? null, replyId, uploads);
+      setPreviousAttempt({ request, images });
       await timeline.trackChanges(async (changes) => {
         const message = await sendMessage(profile, token, channel.id, request, signal);
         signal?.throwIfAborted();
@@ -416,7 +456,8 @@ export function TextChannel({ channel, profile, token, members, active, disabled
         scrollTarget.current = "bottom";
         if (current) acceptMessage.current?.(current);
       });
-      setPreviousAttempt(null);
+      setPreviousAttempt(undefined);
+      setImages([]);
       setDraft({ text: "", mentions: [] });
       setReplyId(undefined);
     } catch (error) {
@@ -424,9 +465,11 @@ export function TextChannel({ channel, profile, token, members, active, disabled
       if (error instanceof HttpError && error.status === 401) {
         await expireSession(token);
       } else {
-        if (error instanceof HttpError && error.status === 409) setPreviousAttempt(null);
+        if (error instanceof HttpError && error.status === 409) setPreviousAttempt(undefined);
         if (error instanceof HttpError && error.code === "MESSAGE_NOT_FOUND" && replyId) applyChange({ deletedId: replyId });
-        setSendError(chatError(error, "Отправка не подтверждена. Повторите её с тем же текстом."));
+        const invalidImage = images.length > 0 && error instanceof HttpError && error.code === "INVALID_REQUEST";
+        setSendError(invalidImage ? "Сервер отклонил сообщение. Проверьте формат и размеры изображений."
+          : chatError(error, "Отправка не подтверждена. Попробуйте ещё раз."));
       }
     } finally {
       sendInFlight.current = false;
@@ -435,8 +478,9 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   }
 
   const today = date.format(new Date());
-  const canSend = (!replyId || !!replyTarget) && canSendMessage(body, bytes);
-  const canRetry = previousAttempt?.body === body && previousAttempt.reply_to_id === replyId;
+  const canSend = (!replyId || !!replyTarget) && canSendMessage(body, bytes, images.length > 0);
+  const canRetry = previousAttempt?.request.body === body && previousAttempt.request.reply_to_id === replyId
+    && previousAttempt.images === images;
   const sendLabel = sending ? "Отправляем…" : canRetry ? "Повторить отправку" : "Отправить";
   return (
     <section className="chat-panel" hidden={!active} aria-labelledby={`chat-${channel.id}`}>
@@ -515,6 +559,18 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                         ) : "сообщение (удалено)"}
                       </p>
                       <time dateTime={message.created_at} title={day}>{time.format(created)}</time>
+                      {canDeleteMessage(message, self?.id, self?.role) && (
+                        <Button variant="ghost" className="pin-notice-delete" aria-label="Удалить оповещение о закреплении"
+                          title="Удалить оповещение о закреплении" disabled={disabled || busy} onClick={(event) => {
+                            if (event.shiftKey) void removeMessage(message);
+                            else {
+                              setDeleteError("");
+                              setDeleting(message);
+                            }
+                          }}>
+                          <Trash2 size={14} aria-hidden="true" />
+                        </Button>
+                      )}
                     </div>
                   </li>
                 );
@@ -535,7 +591,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                       {reply?.status === "available" && (
                         <button type="button" className="chat-reply" disabled={loadingEarlier} onClick={() => jumpToMessage(reply.id)}>
                           <CornerDownRight size={13} aria-hidden="true" />
-                          <span><strong>{resolveAuthor(reply.author).display_name}</strong> {reply.body}</span>
+                          <span><strong>{resolveAuthor(reply.author).display_name}</strong> {reply.body.trim() || "Изображение"}</span>
                         </button>
                       )}
                       <div className="chat-message-meta">
@@ -552,7 +608,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                       {edit ? (
                         <form className="chat-edit" onSubmit={(event) => {
                           event.preventDefault();
-                          if (disabled || busy || !canSendMessage(editBody, messageBytes(editBody))) return;
+                          if (disabled || busy || !canSendMessage(editBody, messageBytes(editBody), !!message.images?.length)) return;
                           void mutateMessage(message, (signal) => updateMessage(profile, token, channel.id, message.id,
                             { body: editBody }, signal), "Не удалось сохранить сообщение.").then((saved) => {
                             if (saved) setEditing((current) => current?.id === message.id ? undefined : current);
@@ -580,24 +636,48 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                               setEditing(undefined);
                               focusMessage(message.id);
                             }}>Отмена</Button>
-                            <Button type="submit" disabled={disabled || busy || !canSendMessage(editBody, messageBytes(editBody))}>
+                            <Button type="submit" disabled={disabled || busy || !canSendMessage(editBody, messageBytes(editBody), !!message.images?.length)}>
                               {busy ? "Сохраняем…" : "Сохранить"}
                             </Button>
                           </div>
                         </form>
-                      ) : (
+                      ) : message.body && (
                         <p className="chat-message-text">
                           <MentionText body={message.body} directory={mentionsByNickname} openProfile={openProfile} />
                         </p>
                       )}
+                      {!!message.images?.length && (
+                        <div className="chat-image-grid" data-single={message.images.length === 1}>
+                          {message.images.map((image, index) => (
+                            <ChatImage key={image.id} image={image} index={index} profile={profile} token={token} />
+                          ))}
+                        </div>
+                      )}
+                      {!!message.reactions?.length && (
+                        <div className="chat-reactions" role="group" aria-label="Реакции">
+                          {message.reactions.map(({ emoji, user_ids }) => {
+                            const selected = !!self && user_ids.includes(self.id);
+                            return (
+                              <button type="button" className="chat-reaction" key={emoji}
+                                aria-pressed={selected} aria-label={`Реакция ${emoji}, ${user_ids.length}`}
+                                title={user_ids.map((id) => members?.get(id)?.display_name ?? (id === self?.id ? self.display_name : "Участник")).join(", ")}
+                                disabled={disabled || busy} onClick={() => changeReaction(message, emoji, !selected)}>
+                                <span className="emoji-glyph">{emoji}</span><span>{user_ids.length}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                     <div className="chat-message-actions" role="group" aria-label="Действия с сообщением">
+                      {active && <EmojiButton label="Добавить реакцию" disabled={disabled || busy || (message.reactions?.length ?? 0) >= MAX_MESSAGE_REACTIONS}
+                        onSelect={(emoji) => changeReaction(message, emoji, true)} />}
                       <Button type="button" variant="ghost" aria-label="Ответить" title="Ответить" disabled={disabled || sending} onClick={() => {
                         setReplyId(message.id);
                         setSendError("");
                         composer.current?.focus();
                       }}><Reply size={15} aria-hidden="true" /></Button>
-                      <Button type="button" variant="ghost" aria-label="Копировать текст" title="Копировать текст" onClick={() => void copyMessage(message)}>
+                      <Button type="button" variant="ghost" aria-label="Копировать текст" title="Копировать текст" disabled={!message.body.trim()} onClick={() => void copyMessage(message)}>
                         <Copy size={15} aria-hidden="true" />
                       </Button>
                       {(!pinned || canUnpinMessage(message, self?.id, self?.role)) && (
@@ -648,7 +728,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
             <div className="chat-composer-reply">
               <Reply size={15} aria-hidden="true" />
               <span className="truncate">{replyTarget
-                ? <><strong>Ответ для {resolveAuthor(replyTarget.author).display_name}</strong> · {replyTarget.body}</>
+                ? <><strong>Ответ для {resolveAuthor(replyTarget.author).display_name}</strong> · {replyTarget.body.trim() || "Изображение"}</>
                 : "Оригинальное сообщение удалено"}</span>
               <Button type="button" variant="ghost" aria-label="Отменить ответ" title="Отменить ответ" disabled={sending} onClick={() => {
                 setReplyId(undefined);
@@ -657,14 +737,36 @@ export function TextChannel({ channel, profile, token, members, active, disabled
               }}><X size={15} aria-hidden="true" /></Button>
             </div>
           )}
+          {images.length > 0 && (
+            <ul className="chat-draft-images" aria-label={`Изображения к сообщению, ${images.length} из ${MAX_MESSAGE_IMAGES}`}>
+              {images.map((image) => (
+                <DraftImagePreview key={image.id} image={image} disabled={disabled || sending} remove={() => {
+                  setImages((current) => current.filter(({ id }) => id !== image.id));
+                  setSendError("");
+                }} />
+              ))}
+            </ul>
+          )}
           <div className="chat-composer-field">
-            <Button variant="ghost" className="composer-attachment" aria-label="Прикрепить файл" title="Прикрепить файл" disabled>
+            <input ref={fileInput} type="file" multiple accept={imageFileAccept} hidden onChange={(event) => {
+              const { files } = event.currentTarget;
+              if (files) addImages(files);
+              event.currentTarget.value = "";
+            }} />
+            <Button variant="ghost" className="composer-attachment" aria-label="Прикрепить изображения" title="Прикрепить изображения"
+              disabled={disabled || sending || images.length >= MAX_MESSAGE_IMAGES} onClick={() => fileInput.current?.click()}>
               <Paperclip size={18} aria-hidden="true" />
             </Button>
             <MentionTextarea
               inputRef={composer} members={mentionMembers} rows={1} value={draft} disabled={disabled} readOnly={sending}
               aria-label="Сообщение" placeholder={`Написать в #${channel.name}`}
               aria-invalid={tooLarge} aria-describedby={tooLarge ? `chat-size-error-${channel.id}` : undefined}
+              onPaste={(event) => {
+                const { files } = event.clipboardData;
+                if (files.length === 0) return;
+                event.preventDefault();
+                addImages(files);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
@@ -676,9 +778,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
                 setSendError("");
               }}
             />
-            <Button variant="ghost" className="composer-emoji" aria-label="Эмодзи" title="Эмодзи" disabled>
-              <Smile size={17} aria-hidden="true" />
-            </Button>
+            {active && <EmojiButton label="Эмодзи" className="composer-emoji" disabled={disabled || sending} onSelect={insertEmoji} />}
             <Button
               type="submit" className="composer-send" aria-label={sendLabel} title={sendLabel}
               disabled={disabled || sending || !canSend}

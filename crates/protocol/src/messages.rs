@@ -4,6 +4,10 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 pub const MAX_MESSAGE_BODY_BYTES: usize = 4000;
+pub const MAX_MESSAGE_IMAGES: usize = 10;
+pub const MAX_MESSAGE_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_MESSAGE_IMAGES_BYTES: usize = 24 * 1024 * 1024;
+pub const MAX_MESSAGE_REACTIONS: usize = 20;
 
 #[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
@@ -26,12 +30,35 @@ pub struct SendMessageRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reply_to_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub images: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateMessageRequest {
     pub body: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SetMessageReactionRequest {
+    pub emoji: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MessageImage {
+    pub id: Uuid,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MessageReaction {
+    pub emoji: String,
+    pub user_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -77,6 +104,15 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reply_to: Option<MessageReply>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub images: Option<Vec<MessageImage>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reactions: Option<Vec<MessageReaction>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS)]
@@ -112,6 +148,9 @@ mod tests {
             pinned_at: None,
             pinned_by: None,
             reply_to: None,
+            revision: None,
+            images: None,
+            reactions: None,
         };
         assert_eq!(
             to_value(&plain).unwrap(),

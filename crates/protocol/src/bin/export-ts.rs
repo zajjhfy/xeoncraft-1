@@ -8,8 +8,10 @@ use protocol::channels::{
     UpdateChannelRequest,
 };
 use protocol::messages::{
-    MAX_MESSAGE_BODY_BYTES, Message, MessageKind, MessagePage, MessagePageQuery, MessageReply,
-    SendMessageRequest, UpdateMessageRequest,
+    MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_IMAGE_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_IMAGES_BYTES,
+    MAX_MESSAGE_REACTIONS, Message, MessageImage, MessageKind, MessagePage, MessagePageQuery,
+    MessageReaction, MessageReply, SendMessageRequest, SetMessageReactionRequest,
+    UpdateMessageRequest,
 };
 use protocol::native::{
     BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, ServerProfile, SetupInfo,
@@ -61,9 +63,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         declaration::<UpdateChannelRequest>(),
         declaration::<Bootstrap>(),
         format!("export const MAX_MESSAGE_BODY_BYTES = {MAX_MESSAGE_BODY_BYTES};"),
+        format!("export const MAX_MESSAGE_IMAGES = {MAX_MESSAGE_IMAGES};"),
+        format!("export const MAX_MESSAGE_IMAGE_BYTES = {MAX_MESSAGE_IMAGE_BYTES};"),
+        format!("export const MAX_MESSAGE_IMAGES_BYTES = {MAX_MESSAGE_IMAGES_BYTES};"),
+        format!("export const MAX_MESSAGE_REACTIONS = {MAX_MESSAGE_REACTIONS};"),
         declaration::<MessagePageQuery>(),
         declaration::<SendMessageRequest>(),
         declaration::<UpdateMessageRequest>(),
+        declaration::<SetMessageReactionRequest>(),
+        declaration::<MessageImage>(),
+        declaration::<MessageReaction>(),
         declaration::<MessageReply>(),
         declaration::<MessageKind>(),
         declaration::<Message>(),

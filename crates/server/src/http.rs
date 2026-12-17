@@ -1,10 +1,11 @@
 use crate::{
-    Database, auth, channels, config::Config, messages, profiles, realtime::Realtime, voice::Voice,
+    Database, auth, channels, config::Config, message_images, messages, profiles,
+    realtime::Realtime, voice::Voice,
 };
 use axum::{
     Json, Router,
     extract::{
-        ConnectInfo, DefaultBodyLimit, Path, Query, Request, State,
+        ConnectInfo, DefaultBodyLimit, FromRequest, Path, Query, Request, State,
         rejection::{JsonRejection, PathRejection, QueryRejection},
         ws::WebSocketUpgrade,
     },
@@ -21,7 +22,7 @@ use protocol::{
     channels::{Bootstrap, Channel, ChannelKind, CreateChannelRequest, UpdateChannelRequest},
     messages::{
         MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, SendMessageRequest,
-        UpdateMessageRequest,
+        SetMessageReactionRequest, UpdateMessageRequest,
     },
     voice::VoiceToken,
 };
@@ -106,6 +107,7 @@ async fn build_router(
         .route("/api/v1/users", get(list_members))
         .route("/api/v1/users/{id}", get(read_profile))
         .route("/api/v1/avatars/{id}", get(read_avatar))
+        .route("/api/v1/message-images/{id}", get(read_message_image))
         .route("/api/v1/channels", get(list_channels).post(create_channel))
         .route(
             "/api/v1/channels/{channel_id}",
@@ -120,8 +122,7 @@ async fn build_router(
             "/api/v1/channels/{channel_id}/messages",
             get(list_messages).merge(
                 post(send_message)
-                    // JSON may encode each byte as a six-byte escape before decoding.
-                    .layer(DefaultBodyLimit::max(MAX_MESSAGE_BODY_BYTES * 6 + 512)),
+                    .layer(DefaultBodyLimit::max(message_images::MAX_SEND_BODY_BYTES)),
             ),
         )
         .route(
@@ -135,6 +136,10 @@ async fn build_router(
         .route(
             "/api/v1/channels/{channel_id}/messages/{message_id}/pin",
             post(pin_message).delete(unpin_message),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/messages/{message_id}/reactions",
+            post(set_message_reaction),
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), verify_origin));
     Ok(Router::new()
@@ -329,6 +334,24 @@ async fn list_channels(
     ))
 }
 
+async fn read_message_image(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    path: Result<Path<Uuid>, PathRejection>,
+) -> Result<Response, ApiFailure> {
+    let token = bearer(&headers)?;
+    let Path(id) = path.map_err(|_| ApiFailure::invalid_request())?;
+    let (mime, contents) = message_images::read(&state.db.pool, token, id).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime.as_str()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        contents,
+    )
+        .into_response())
+}
+
 async fn create_channel(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -436,13 +459,15 @@ async fn list_messages(
 async fn send_message(
     State(state): State<AppState>,
     path: Result<Path<Uuid>, PathRejection>,
-    headers: HeaderMap,
-    payload: Result<Json<SendMessageRequest>, JsonRejection>,
+    request: Request,
 ) -> Result<(StatusCode, Json<Message>), ApiFailure> {
-    let token = bearer(&headers)?;
+    let token = bearer(request.headers())?.to_owned();
     let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
-    let Json(request) = payload.map_err(|_| ApiFailure::invalid_request())?;
-    let result = match messages::send(&state.db.pool, token, channel_id, request).await? {
+    require_user(&state, request.headers()).await?;
+    let Json(payload) = Json::<SendMessageRequest>::from_request(request, &state)
+        .await
+        .map_err(|_| ApiFailure::invalid_request())?;
+    let result = match messages::send(&state.db.pool, &token, channel_id, payload).await? {
         messages::SendOutcome::Created(message) => {
             state.realtime.message_created(message.clone());
             (StatusCode::CREATED, Json(message))
@@ -482,6 +507,27 @@ async fn delete_message(
     messages::delete(&state.db.pool, token, channel_id, message_id).await?;
     state.realtime.message_deleted(channel_id, message_id);
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_message_reaction(
+    State(state): State<AppState>,
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    headers: HeaderMap,
+    payload: Result<Json<SetMessageReactionRequest>, JsonRejection>,
+) -> Result<Json<Message>, ApiFailure> {
+    let token = bearer(&headers)?;
+    let Path((channel_id, message_id)) = path.map_err(|_| ApiFailure::invalid_request())?;
+    let Json(request) = payload.map_err(|_| ApiFailure::invalid_request())?;
+    let message =
+        match messages::set_reaction(&state.db.pool, token, channel_id, message_id, request).await?
+        {
+            messages::UpdateOutcome::Updated(message) => {
+                state.realtime.message_updated(message.clone());
+                message
+            }
+            messages::UpdateOutcome::Unchanged(message) => message,
+        };
+    Ok(Json(message))
 }
 
 async fn list_pins(

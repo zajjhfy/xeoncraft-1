@@ -3,6 +3,7 @@ pub mod backup;
 mod channels;
 pub mod config;
 pub mod http;
+mod message_images;
 mod messages;
 mod presence;
 mod profiles;

@@ -1,4 +1,4 @@
-import { ArrowRight, Bell, ChevronDown, Hash, KeyRound, LogOut, Minimize2, Plus, Search, Server, Settings, Users } from "lucide-react";
+import { ArrowRight, ChevronDown, Hash, KeyRound, LogOut, Minimize2, Plus, Search, Server, Settings, Users } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
 import serverMark from "../assets/xeoncraft-mark.svg?no-inline";
@@ -274,9 +274,6 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
   }
   const toolbar = (
     <>
-      <Button variant="ghost" className="server-icon" aria-label="Уведомления" title="Уведомления" disabled>
-        <Bell size={16} aria-hidden="true" />
-      </Button>
       <Button
         ref={membersToggle} variant="ghost" className="server-icon" aria-label="Участники" title="Участники"
         aria-expanded={membersOpen} aria-controls={membersOpen ? "server-members" : undefined}

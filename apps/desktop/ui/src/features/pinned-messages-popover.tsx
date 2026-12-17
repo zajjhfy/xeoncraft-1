@@ -118,7 +118,7 @@ export function PinnedMessagesPopover({
                         ) : (
                           <span>
                             <strong>{resolveUser(message.reply_to.author, members, self).display_name}:</strong>{" "}
-                            {message.reply_to.body}
+                            {message.reply_to.body.trim() || "Изображение"}
                           </span>
                         )}
                       </div>
@@ -138,7 +138,9 @@ export function PinnedMessagesPopover({
                       </div>
                     </div>
                     <p className="pin-card-text">
-                      <MentionText body={message.body} directory={mentionsByNickname} openProfile={openProfile} />
+                      {message.body.trim()
+                        ? <MentionText body={message.body} directory={mentionsByNickname} openProfile={openProfile} />
+                        : "Изображение"}
                     </p>
                     <footer className="pin-card-footer">
                       {pinnedBy && (
