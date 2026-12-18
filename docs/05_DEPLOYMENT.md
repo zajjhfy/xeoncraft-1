@@ -223,14 +223,13 @@ docker compose up -d --no-deps --wait server
 ### Порядок выпуска новой версии
 
 1. Если обновление меняет API сервера или добавляет миграции SQLite, сначала сделайте резервную копию и обновите сервер.
-2. Поднимите версию одинаково в [Cargo.toml](../Cargo.toml) (`[workspace.package].version`) и [apps/desktop/ui/package.json](../apps/desktop/ui/package.json) (`version`), затем закоммитьте изменения.
-3. Поставьте тег и отправьте его в `origin`:
+2. Закоммитьте все рабочие правки и запустите из корня репозитория скрипт выпуска:
 
    ```powershell
-   git tag v0.2.0
-   git push origin main --tags
+   python deploy/release.py 0.9.1
    ```
 
-4. Workflow `.github/workflows/release.yml` проверит совпадение версий и тега, прогонит все UI/Rust проверки, соберёт и подпишет NSIS-установщик Windows, сформирует `latest.json` и опубликует релиз в `zajjhfy/xeoncraft-2`. Новые пользователи скачивают установщик со страницы [Releases](https://github.com/zajjhfy/xeoncraft-2/releases/latest), а установленные клиенты получают уведомление и кнопку «Обновить».
+   Скрипт проверит чистоту рабочей копии и отсутствие тега, обновит версию в [Cargo.toml](../Cargo.toml), [apps/desktop/ui/package.json](../apps/desktop/ui/package.json) и [Cargo.lock](../Cargo.lock), создаст коммит и тег `v0.9.1` и отправит их в `origin`. Для проверки без изменений доступен флаг `--dry-run`, для локального коммита без отправки — `--no-push`.
+3. Workflow `.github/workflows/release.yml` проверит совпадение версий и тега, прогонит все UI/Rust проверки, соберёт и подпишет NSIS-установщик Windows, сформирует `latest.json` и опубликует релиз в `zajjhfy/xeoncraft-2`. Новые пользователи скачивают установщик со страницы [Releases](https://github.com/zajjhfy/xeoncraft-2/releases/latest), а установленные клиенты получают уведомление и кнопку «Обновить».
 
 
