@@ -131,7 +131,7 @@ describe("voice audio controls", () => {
     expect(view()?.muted).toBe(false);
   });
 
-  it("treats deafen independently and applies it to late audio tracks", async () => {
+  it("mutes microphone on deafen, restores prior mute on undeafen, and applies deafen to late audio tracks", async () => {
     const { audio, view, microphone } = fixture();
     const existing = new Element();
     const late = new Element();
@@ -139,15 +139,26 @@ describe("voice audio controls", () => {
     const second = { attach: () => late, detach: vi.fn() };
     audio.attach(first as unknown as RemoteTrack);
     audio.setVolumes({ microphone: 100, output: 35 });
-    audio.toggleDeafen();
+    await audio.toggleDeafen();
     audio.attach(second as unknown as RemoteTrack);
     expect(existing.muted).toBe(true);
     expect(late.muted).toBe(true);
     expect(existing.volume).toBe(0.35);
     expect(late.volume).toBe(0.35);
     expect(view()?.deafened).toBe(true);
-    expect(microphone.mute).not.toHaveBeenCalled();
-    audio.toggleDeafen();
+    expect(view()?.muted).toBe(true);
+    expect(microphone.mute).toHaveBeenCalledTimes(1);
+    await audio.toggleDeafen();
+    expect(existing.muted || late.muted).toBe(false);
+    expect(view()?.deafened).toBe(false);
+    expect(view()?.muted).toBe(false);
+    // Unmuting while deafened also clears deafen.
+    await audio.toggleDeafen();
+    expect(view()?.deafened).toBe(true);
+    expect(view()?.muted).toBe(true);
+    await audio.toggleMute();
+    expect(view()?.deafened).toBe(false);
+    expect(view()?.muted).toBe(false);
     expect(existing.muted || late.muted).toBe(false);
     audio.stop();
     expect(first.detach).toHaveBeenCalledWith(existing);

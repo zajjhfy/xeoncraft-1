@@ -8,6 +8,8 @@ const fake = vi.hoisted(() => ({
     constraints: { noiseSuppression: true }, getProcessor: vi.fn(), applyConstraints: vi.fn(),
     getSourceTrackSettings: () => ({}),
   },
+  getLocalDevices: vi.fn(async () => [] as MediaDeviceInfo[]),
+  outputSelectable: false,
   capture: vi.fn(),
   connect: vi.fn(),
   disconnect: vi.fn(),
@@ -18,13 +20,14 @@ const fake = vi.hoisted(() => ({
 vi.mock("livekit-client", () => ({
   createLocalAudioTrack: fake.capture,
   setLogLevel: vi.fn(),
-  supportsAudioOutputSelection: () => false,
+  supportsAudioOutputSelection: () => fake.outputSelectable,
   Room: class {
-    static getLocalDevices = vi.fn(async () => []);
+    static getLocalDevices = (...args: unknown[]) => fake.getLocalDevices(...args as []);
     readonly canPlaybackAudio = true;
     readonly localParticipant = { publishTrack: fake.publish };
     connect = fake.connect;
     disconnect = fake.disconnect;
+    switchActiveDevice = vi.fn(async () => true);
     startAudio = vi.fn(async () => {});
     on(name: string, handler: () => void) {
       fake.handlers.set(name, handler);
@@ -48,6 +51,11 @@ const profile = { origin: "https://server.example", server_id: "fixture" };
 
 beforeEach(() => {
   vi.resetAllMocks();
+  fake.microphone.isMuted = false;
+  fake.microphone.mute.mockImplementation(async () => { fake.microphone.isMuted = true; });
+  fake.microphone.unmute.mockImplementation(async () => { fake.microphone.isMuted = false; });
+  fake.getLocalDevices.mockResolvedValue([]);
+  fake.outputSelectable = false;
   vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
   fake.capture.mockResolvedValue(fake.microphone);
   fake.disconnect.mockResolvedValue(undefined);
@@ -154,5 +162,65 @@ describe("voice call", () => {
     ]) as unknown as RTCStatsReport;
     expect(selectedIcePair(report)).toBe("UDP · host → srflx");
     expect(selectedIcePair(undefined)).toBeUndefined();
+  });
+
+  it("toggles global mute/deafen outside a call, couples deafen to mute, and applies state on join", async () => {
+    const call = new VoiceCall(profile, "session", vi.fn());
+    expect(call.getView()).toMatchObject({ muted: false, deafened: false });
+
+    // Deafen automatically mutes microphone.
+    call.toggleDeafen();
+    expect(call.getView()).toMatchObject({ muted: true, deafened: true });
+
+    // Undeafen restores unmuted state because user wasn't manually muted.
+    call.toggleDeafen();
+    expect(call.getView()).toMatchObject({ muted: false, deafened: false });
+
+    // Manual mute + deafen + undeafen keeps microphone muted.
+    call.toggleMute();
+    expect(call.getView()).toMatchObject({ muted: true, deafened: false });
+    call.toggleDeafen();
+    expect(call.getView()).toMatchObject({ muted: true, deafened: true });
+    call.toggleDeafen();
+    expect(call.getView()).toMatchObject({ muted: true, deafened: false });
+
+    // Unmuting while deafened clears both deafen and mute.
+    call.setDeafened(true);
+    expect(call.getView()).toMatchObject({ muted: true, deafened: true });
+    call.toggleMute();
+    expect(call.getView()).toMatchObject({ muted: false, deafened: false });
+
+    // Joining while deafened applies both deafened and muted immediately.
+    call.setDeafened(true);
+    await call.join("room");
+    expect(fake.microphone.mute).toHaveBeenCalled();
+    expect(call.getView()).toMatchObject({ phase: "connected", muted: true, deafened: true });
+
+    // Leaving preserves global mute/deafen state.
+    await call.leave();
+    expect(call.getView()).toMatchObject({ phase: "idle", muted: true, deafened: true });
+  });
+
+  it("enumerates and selects audio devices outside a call and applies selected input on join", async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    });
+    fake.getLocalDevices.mockResolvedValue([
+      { deviceId: "mic-1", kind: "audioinput", label: "USB Mic" } as MediaDeviceInfo,
+      { deviceId: "out-1", kind: "audiooutput", label: "Headphones" } as MediaDeviceInfo,
+    ]);
+    const call = new VoiceCall(profile, "session", vi.fn());
+    await call.refreshDevices();
+    expect(call.getView().inputs).toEqual([
+      { id: "default", label: "Системное устройство по умолчанию" },
+      { id: "mic-1", label: "USB Mic" },
+    ]);
+    call.selectAudio("audioinput", "mic-1");
+    expect(call.getView().input).toBe("mic-1");
+    await call.join("room");
+    expect(fake.capture).toHaveBeenLastCalledWith({ deviceId: "mic-1", noiseSuppression: true });
+    await call.leave();
   });
 });

@@ -1,6 +1,6 @@
-export const DEFAULT_SIDEBAR_WIDTH = 384;
+export const DEFAULT_SIDEBAR_WIDTH = 288;
 export const MIN_SIDEBAR_WIDTH = DEFAULT_SIDEBAR_WIDTH;
-export const MAX_SIDEBAR_WIDTH = Math.round(DEFAULT_SIDEBAR_WIDTH * 1.5);
+export const MAX_SIDEBAR_WIDTH = 432;
 export const SIDEBAR_WIDTH_STEP = 16;
 
 const SIDEBAR_WIDTH_KEY = "xeoncraft.sidebarWidth";

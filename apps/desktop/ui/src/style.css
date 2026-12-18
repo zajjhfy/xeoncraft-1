@@ -69,7 +69,19 @@ h1 { color: var(--server-text); font-size: 20px; font-weight: 700; }
   color: var(--server-text);
   font-weight: 400;
 }
-.field input:disabled, .field textarea:disabled { opacity: 0.7; }
+.field input:disabled, .field textarea:disabled, .field select:disabled { opacity: 0.7; cursor: not-allowed; }
+.field select { appearance: none; padding-right: 36px; text-overflow: ellipsis; }
+.field select:enabled { cursor: pointer; }
+.field select option { background: var(--server-surface); color: var(--server-text); }
+.select-wrap { position: relative; display: grid; }
+.select-chevron {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--server-muted);
+  pointer-events: none;
+}
 .field input::placeholder { color: var(--server-dim); }
 .field textarea { resize: vertical; }
 .field-hint { color: var(--server-dim); font-size: 12px; font-weight: 400; }
@@ -242,7 +254,7 @@ button.server-choice:hover:not(:disabled), .server-choice[aria-pressed="true"] {
 }
 
 .server-page {
-  --sidebar-width: 384px;
+  --sidebar-width: 288px;
   --members-width: 268px;
   --toolbar-height: 72px;
   --chat-inset: 32px;
@@ -1451,7 +1463,40 @@ button.chat-reply:hover { color: var(--server-text); }
 }
 .audio-shortcuts div, .audio-test { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-block: 8px; }
 .audio-shortcuts div + div { border-top: 1px solid var(--server-border); }
-.audio-shortcuts kbd { padding: 5px 8px; border-radius: 6px; background: var(--server-raised); color: var(--server-text); }
+.audio-shortcuts kbd { padding: 5px 8px; border-radius: 6px; background: var(--server-raised); color: var(--server-text); font: 12px ui-monospace, monospace; }
+.shortcut-actions { display: flex; align-items: center; gap: 6px; margin: 0; }
+.shortcut-recorder {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--server-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.shortcut-recorder:hover kbd { background: var(--server-selected); border-color: var(--server-selected-border); }
+.shortcut-recorder[data-recording="true"] {
+  padding: 4px 10px;
+  border-color: var(--server-accent);
+  background: var(--server-selected);
+  color: var(--server-accent);
+  font-weight: 500;
+}
+.shortcut-reset {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--server-border);
+  border-radius: 6px;
+  background: var(--server-raised);
+  color: var(--server-muted);
+  cursor: pointer;
+}
+.shortcut-reset:hover { color: var(--server-text); background: var(--server-selected); border-color: var(--server-selected-border); }
 .audio-test { flex-wrap: wrap; color: var(--server-muted); font-size: 12px; }
 .audio-test meter { width: 42px; accent-color: var(--server-accent); }
 

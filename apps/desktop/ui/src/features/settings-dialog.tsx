@@ -4,7 +4,7 @@ import type { FormEvent } from "react";
 import { HttpError } from "../api/client";
 import { Button } from "../components/ui/button";
 import { showToast } from "../components/ui/toast";
-import type { AccountProfile, UpdateProfileRequest } from "../generated/protocol";
+import type { AccountProfile, UpdateProfileRequest, VoiceShortcuts } from "../generated/protocol";
 import { ProfileFields } from "./profile-fields";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
@@ -18,12 +18,16 @@ const sections = {
 };
 type Section = keyof typeof sections;
 
-export function SettingsDialog({ user, call, view, shortcut, deafenShortcut, contrast, setContrast, close }: {
+export function SettingsDialog({
+  user, call, view, shortcuts, setShortcuts, shortcutStorageError, onShortcutRecordingChange, contrast, setContrast, close,
+}: {
   user: AccountProfile;
   call: VoiceCall;
   view: ReturnType<VoiceCall["getView"]>;
-  shortcut: string | null;
-  deafenShortcut: string;
+  shortcuts: VoiceShortcuts;
+  setShortcuts: (next: VoiceShortcuts) => void;
+  shortcutStorageError: boolean;
+  onShortcutRecordingChange: (recording: boolean) => void;
   contrast: boolean;
   setContrast: (contrast: boolean) => void;
   close: () => void;
@@ -32,7 +36,13 @@ export function SettingsDialog({ user, call, view, shortcut, deafenShortcut, con
   const insidePress = useRef(false);
   const [section, setSection] = useState<Section>("profile");
   const [busy, setBusy] = useState(false);
+  const [recordingShortcut, setRecordingShortcut] = useState(false);
   const { title, description } = sections[section];
+
+  const handleShortcutRecording = (recording: boolean) => {
+    setRecordingShortcut(recording);
+    onShortcutRecordingChange(recording);
+  };
 
   useEffect(() => {
     const dialog = panel.current;
@@ -51,7 +61,7 @@ export function SettingsDialog({ user, call, view, shortcut, deafenShortcut, con
       }}
       onCancel={(event) => {
         event.stopPropagation();
-        if (busy) event.preventDefault();
+        if (busy || recordingShortcut) event.preventDefault();
       }}
       onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
       <div className="settings-layout">
@@ -84,8 +94,12 @@ export function SettingsDialog({ user, call, view, shortcut, deafenShortcut, con
               <EditProfile user={user} onBusy={setBusy} />
             </div>
             {section === "voice" && (
-              <AudioControls view={view} call={call} shortcut={shortcut} deafenShortcut={deafenShortcut}
-                disabled={view.phase !== "idle" && view.phase !== "connected"} />
+              <AudioControls
+                view={view} call={call} shortcuts={shortcuts} setShortcuts={setShortcuts}
+                shortcutStorageError={shortcutStorageError}
+                onShortcutRecordingChange={handleShortcutRecording}
+                disabled={view.phase !== "idle" && view.phase !== "connected"}
+              />
             )}
             {section === "appearance" && (
               <fieldset className="settings-options theme-options">

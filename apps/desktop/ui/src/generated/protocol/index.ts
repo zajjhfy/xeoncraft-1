@@ -104,6 +104,10 @@ export type DesktopBootstrap = { profile: ServerProfile, token: string | null, s
 
 export const TOGGLE_MICROPHONE_EVENT = "xeoncraft://toggle-microphone";
 
-export type BackgroundInfo = { tray_available: boolean, mute_shortcut: string | null, };
+export const TOGGLE_DEAFEN_EVENT = "xeoncraft://toggle-deafen";
+
+export type VoiceShortcuts = { mute: string | null, deafen: string | null, };
+
+export type BackgroundInfo = { tray_available: boolean, global_shortcuts_available: boolean, mute_shortcut: string | null, deafen_shortcut: string | null, };
 
 export type TrayMicrophone = { available: boolean, muted: boolean, };

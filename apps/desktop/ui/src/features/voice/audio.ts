@@ -3,9 +3,9 @@ import type { LocalAudioTrack, RemoteTrack } from "livekit-client";
 import { MicrophoneGain } from "./microphone-gain";
 import type { NoiseSuppressionMode } from "./noise-suppression";
 
-type DeviceKind = "audioinput" | "audiooutput";
-type Device = { id: string; label: string };
-const DEFAULT = "default";
+export type DeviceKind = "audioinput" | "audiooutput";
+export type AudioDevice = { id: string; label: string };
+export const DEFAULT_AUDIO_DEVICE = "default";
 const NOISE_SUPPRESSION_ERROR = "Не удалось применить выбранное шумоподавление.";
 const RNNOISE_FALLBACK = "RNNoise недоступно. Используется стандартное шумоподавление (WebRTC).";
 
@@ -15,8 +15,8 @@ export type AudioView = {
   busy: boolean;
   input: string;
   output: string;
-  inputs: Device[];
-  outputs: Device[];
+  inputs: AudioDevice[];
+  outputs: AudioDevice[];
   outputSelectable: boolean;
   error?: string;
   noiseSuppressionError?: string;
@@ -25,28 +25,42 @@ export type AudioView = {
 export type VolumeLevels = { output: number; microphone: number };
 export const defaultVolumes: VolumeLevels = { output: 100, microphone: 100 };
 
-function choices(devices: MediaDeviceInfo[], kind: DeviceKind): Device[] {
+export type InitialAudioState = {
+  selfMuted?: boolean;
+  deafened?: boolean;
+  input?: string;
+  output?: string;
+};
+
+export function canSelectAudioOutput(): boolean {
+  return supportsAudioOutputSelection()
+    && typeof HTMLMediaElement !== "undefined"
+    && typeof HTMLMediaElement.prototype.setSinkId === "function";
+}
+
+export function audioDeviceChoices(devices: MediaDeviceInfo[], kind: DeviceKind): AudioDevice[] {
   const noun = kind === "audioinput" ? "Микрофон" : "Выход";
-  const available = devices.filter((device) => device.kind === kind && device.deviceId && device.deviceId !== DEFAULT);
-  return [{ id: DEFAULT, label: "Системное устройство по умолчанию" }, ...available.map((device, index) => ({
-    id: device.deviceId, label: device.label || `${noun} ${index + 1}`,
-  }))];
+  const available = devices.filter(
+    (device) => device.kind === kind && device.deviceId && device.deviceId !== DEFAULT_AUDIO_DEVICE,
+  );
+  return [
+    { id: DEFAULT_AUDIO_DEVICE, label: "Системное устройство по умолчанию" },
+    ...available.map((device, index) => ({
+      id: device.deviceId,
+      label: device.label || `${noun} ${index + 1}`,
+    })),
+  ];
 }
 
 export class VoiceAudio {
   private readonly elements = new Map<RemoteTrack, HTMLMediaElement>();
   private microphone?: LocalAudioTrack;
-  private desiredMuted = false;
+  private selfMuted: boolean;
+  private deafened: boolean;
   private operations = Promise.resolve();
   private pending = 0;
   private deviceRevision = 0;
-  private view: AudioView = {
-    muted: false, deafened: false, busy: false,
-    input: DEFAULT, output: DEFAULT,
-    inputs: choices([], "audioinput"),
-    outputs: choices([], "audiooutput"),
-    outputSelectable: false,
-  };
+  private view: AudioView;
 
   constructor(
     private readonly room: Room,
@@ -54,20 +68,49 @@ export class VoiceAudio {
     private readonly report: (view: AudioView) => void,
     private noiseSuppression: NoiseSuppressionMode = "standard",
     private volumes: VolumeLevels = defaultVolumes,
-  ) {}
+    initial: InitialAudioState = {},
+  ) {
+    this.selfMuted = initial.selfMuted ?? false;
+    this.deafened = initial.deafened ?? false;
+    this.view = {
+      muted: this.selfMuted || this.deafened,
+      deafened: this.deafened,
+      busy: false,
+      input: initial.input ?? DEFAULT_AUDIO_DEVICE,
+      output: initial.output ?? DEFAULT_AUDIO_DEVICE,
+      inputs: audioDeviceChoices([], "audioinput"),
+      outputs: audioDeviceChoices([], "audiooutput"),
+      outputSelectable: false,
+    };
+  }
+
+  private get desiredMuted(): boolean {
+    return this.selfMuted || this.deafened;
+  }
 
   async start(microphone: LocalAudioTrack, mutedForSetup = false) {
     this.microphone = microphone;
-    this.desiredMuted = !mutedForSetup && microphone.isMuted;
+    if (!mutedForSetup && microphone.isMuted) this.selfMuted = true;
+    const outputSelectable = canSelectAudioOutput();
+    this.update({
+      muted: microphone.isMuted,
+      deafened: this.deafened,
+      outputSelectable,
+    });
     if (mutedForSetup) {
       await this.enqueue(() => this.applyNoiseSuppression(), NOISE_SUPPRESSION_ERROR);
       this.signal.throwIfAborted();
       await this.applyMute();
+    } else if (this.desiredMuted !== microphone.isMuted) {
+      await this.applyMute();
+    }
+    if (outputSelectable && this.view.output !== DEFAULT_AUDIO_DEVICE) {
+      await this.enqueue(() => this.setOutput(this.view.output), "Не удалось переключить устройство вывода.");
     }
     this.update({
       muted: microphone.isMuted,
-      outputSelectable: supportsAudioOutputSelection()
-        && typeof HTMLMediaElement !== "undefined" && typeof HTMLMediaElement.prototype.setSinkId === "function",
+      deafened: this.deafened,
+      outputSelectable: this.view.outputSelectable,
     });
     void this.refreshDevices();
   }
@@ -93,11 +136,26 @@ export class VoiceAudio {
     for (const track of this.elements.keys()) this.detach(track);
   }
 
+  setMuteDeafen(selfMuted: boolean, deafened: boolean) {
+    if (this.signal.aborted) return;
+    this.selfMuted = selfMuted;
+    this.deafened = deafened;
+    for (const element of this.elements.values()) element.muted = deafened;
+    this.update({ deafened, muted: this.microphone ? this.microphone.isMuted : this.desiredMuted });
+    if (!this.microphone) return;
+    return this.enqueue(async () => {
+      try {
+        await this.applyMute();
+      } catch (error) {
+        if (!this.deafened) this.selfMuted = this.microphone?.isMuted ?? false;
+        throw error;
+      }
+    }, "Не удалось переключить микрофон. Проверьте доступ к выбранному устройству.");
+  }
+
   toggleDeafen() {
     if (!this.microphone || this.signal.aborted) return;
-    const deafened = !this.view.deafened;
-    for (const element of this.elements.values()) element.muted = deafened;
-    this.update({ deafened });
+    return this.setMuteDeafen(this.selfMuted, !this.deafened);
   }
 
   setVolumes(volumes: VolumeLevels) {
@@ -117,15 +175,10 @@ export class VoiceAudio {
 
   toggleMute() {
     if (!this.microphone || this.signal.aborted) return;
-    this.desiredMuted = !this.desiredMuted;
-    return this.enqueue(async () => {
-      try {
-        await this.applyMute();
-      } catch (error) {
-        this.desiredMuted = this.microphone?.isMuted ?? false;
-        throw error;
-      }
-    }, "Не удалось переключить микрофон. Проверьте доступ к выбранному устройству.");
+    if (this.deafened) {
+      return this.setMuteDeafen(false, false);
+    }
+    return this.setMuteDeafen(!this.selfMuted, false);
   }
 
   reconnect() {
@@ -133,7 +186,7 @@ export class VoiceAudio {
     return this.enqueue(async () => {
       await this.applyMute();
       await this.applyNoiseSuppression();
-      if (this.view.outputSelectable && this.view.output !== DEFAULT) {
+      if (this.view.outputSelectable && this.view.output !== DEFAULT_AUDIO_DEVICE) {
         await this.setOutput(this.view.output);
       }
       for (const element of this.elements.values()) {
@@ -175,14 +228,14 @@ export class VoiceAudio {
     try {
       const devices = await Room.getLocalDevices(undefined, false);
       if (this.signal.aborted || revision !== this.deviceRevision) return;
-      const inputs = choices(devices, "audioinput");
-      const outputs = choices(devices, "audiooutput");
+      const inputs = audioDeviceChoices(devices, "audioinput");
+      const outputs = audioDeviceChoices(devices, "audiooutput");
       this.update({ inputs, outputs });
       if (!inputs.some(({ id }) => id === this.view.input)) {
-        void this.select("audioinput", DEFAULT);
+        void this.select("audioinput", DEFAULT_AUDIO_DEVICE);
       }
       if (this.view.outputSelectable && !outputs.some(({ id }) => id === this.view.output)) {
-        void this.select("audiooutput", DEFAULT);
+        void this.select("audiooutput", DEFAULT_AUDIO_DEVICE);
       }
     } catch {
       if (!this.signal.aborted && revision === this.deviceRevision) {
@@ -293,10 +346,10 @@ export class VoiceAudio {
     // Validate the route even if nobody else is publishing audio yet.
     const probe = document.createElement("audio");
     try {
-      await probe.setSinkId(id === DEFAULT ? "" : id);
+      await probe.setSinkId(id === DEFAULT_AUDIO_DEVICE ? "" : id);
     } catch (error) {
       if (error instanceof DOMException && error.name === "NotSupportedError") {
-        this.update({ outputSelectable: false, output: DEFAULT });
+        this.update({ outputSelectable: false, output: DEFAULT_AUDIO_DEVICE });
         await this.room.switchActiveDevice("audiooutput", "").catch(() => undefined);
         return;
       }
@@ -304,13 +357,13 @@ export class VoiceAudio {
     }
     if (this.signal.aborted) return;
     try {
-      if (!await this.room.switchActiveDevice("audiooutput", id === DEFAULT ? "" : id)) {
+      if (!await this.room.switchActiveDevice("audiooutput", id === DEFAULT_AUDIO_DEVICE ? "" : id)) {
         throw new Error("Audio output not selected");
       }
       this.update({ output: id });
     } catch (error) {
       if (!this.signal.aborted) {
-        const previous = this.view.output === DEFAULT ? "" : this.view.output;
+        const previous = this.view.output === DEFAULT_AUDIO_DEVICE ? "" : this.view.output;
         await this.room.switchActiveDevice("audiooutput", previous).catch(() => undefined);
       }
       throw error;
@@ -320,7 +373,7 @@ export class VoiceAudio {
   private async setInput(id: string) {
     const previous = this.view.input;
     try {
-      if (!await this.room.switchActiveDevice("audioinput", id) && id !== DEFAULT) {
+      if (!await this.room.switchActiveDevice("audioinput", id) && id !== DEFAULT_AUDIO_DEVICE) {
         throw new Error("Requested microphone was not selected");
       }
       await this.applyMute();

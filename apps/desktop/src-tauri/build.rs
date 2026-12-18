@@ -12,6 +12,7 @@ fn main() {
             "forget_session",
             "switch_server",
             "background_info",
+            "set_voice_shortcuts",
             "hide_to_tray",
             "set_tray_microphone",
             "notify_chat_message",

@@ -4,16 +4,16 @@ import {
 } from "./sidebar-width";
 
 describe("sidebar-width", () => {
-  it("uses 1.5x default width and allows expanding by +50% without shrinking below default", () => {
-    expect(DEFAULT_SIDEBAR_WIDTH).toBe(384);
-    expect(MIN_SIDEBAR_WIDTH).toBe(384);
-    expect(MAX_SIDEBAR_WIDTH).toBe(576);
+  it("uses 288px default width and allows expanding up to 432px without shrinking below default", () => {
+    expect(DEFAULT_SIDEBAR_WIDTH).toBe(288);
+    expect(MIN_SIDEBAR_WIDTH).toBe(288);
+    expect(MAX_SIDEBAR_WIDTH).toBe(432);
   });
 
   it("clamps width to [MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH]", () => {
     expect(clampSidebarWidth(100)).toBe(MIN_SIDEBAR_WIDTH);
-    expect(clampSidebarWidth(383.9)).toBe(MIN_SIDEBAR_WIDTH);
-    expect(clampSidebarWidth(450.4)).toBe(450);
+    expect(clampSidebarWidth(287.9)).toBe(MIN_SIDEBAR_WIDTH);
+    expect(clampSidebarWidth(350.4)).toBe(350);
     expect(clampSidebarWidth(700)).toBe(MAX_SIDEBAR_WIDTH);
     expect(clampSidebarWidth(Number.NaN)).toBe(DEFAULT_SIDEBAR_WIDTH);
   });
@@ -27,8 +27,8 @@ describe("sidebar-width", () => {
 
     expect(loadSidebarWidth(storage)).toBe(DEFAULT_SIDEBAR_WIDTH);
 
-    saveSidebarWidth(480, storage);
-    expect(loadSidebarWidth(storage)).toBe(480);
+    saveSidebarWidth(360, storage);
+    expect(loadSidebarWidth(storage)).toBe(360);
 
     saveSidebarWidth(200, storage);
     expect(loadSidebarWidth(storage)).toBe(MIN_SIDEBAR_WIDTH);

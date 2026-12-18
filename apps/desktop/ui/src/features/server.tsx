@@ -8,8 +8,9 @@ import { HttpError, readProfile } from "../api/client";
 import { ChatConnection } from "../api/realtime";
 import type {
   ActivityMode, BackgroundInfo, Bootstrap, Channel, ChannelKind, RedeemRequest, ServerProfile, UpdateProfileRequest,
+  VoiceShortcuts,
 } from "../generated/protocol";
-import { backgroundInfo, hideToTray, nativeMessage, switchServer } from "../native/desktop";
+import { backgroundInfo, hideToTray, nativeMessage, setVoiceShortcuts, switchServer } from "../native/desktop";
 import { activityLabels } from "./activity-status";
 import { useChannelDirectory } from "./channel-directory";
 import { ChatNotifications } from "./chat-notifications";
@@ -29,11 +30,10 @@ import {
 } from "./sidebar-width";
 import { TextChannel } from "./text-channel";
 import { useVoiceRooms, VoiceCallStatus, VoiceChannels, VoiceQuickControls } from "./voice/channels";
+import { matchesShortcut, readVoiceShortcuts, saveVoiceShortcuts } from "./voice/shortcuts";
 
 const informationSlugs = new Set(["rules", "announcements"]);
 const activityModes: ActivityMode[] = ["online", "invisible", "do_not_disturb"];
-const deafenUsesMeta = navigator.userAgent.includes("Macintosh");
-const deafenShortcut = deafenUsesMeta ? "⌘⇧D" : "Ctrl+Shift+D";
 const themeKey = "xeoncraft.theme";
 
 function SignIn() {
@@ -192,12 +192,11 @@ function TextChannels({ title, channels, activeId, select, disabled, onCreate, o
   );
 }
 
-function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvailable, hide, signOut, contrast, setContrast }: {
+function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide, signOut, contrast, setContrast }: {
   data: Bootstrap;
   profile: ServerProfile;
   token: string;
   disabled: boolean;
-  shortcut: string | null;
   trayAvailable?: boolean;
   hide: () => void;
   signOut: () => void;
@@ -226,6 +225,10 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
   };
   const [createKind, setCreateKind] = useState<ChannelKind>();
   const [editingChannelId, setEditingChannelId] = useState<string>();
+  const [voiceShortcuts, setVoiceShortcutsState] = useState<VoiceShortcuts>(() => readVoiceShortcuts());
+  const [shortcutStorageError, setShortcutStorageError] = useState(false);
+  const [recordingShortcut, setRecordingShortcut] = useState(false);
+  const [registeredGlobal, setRegisteredGlobal] = useState<VoiceShortcuts>({ mute: null, deafen: null });
   const [sidebarWidth, setSidebarWidth] = useState(() => loadSidebarWidth());
   const [resizingSidebar, setResizingSidebar] = useState(false);
   const sidebarDrag = useRef<{ pointerId: number; startX: number; startWidth: number; latestWidth: number } | null>(null);
@@ -243,6 +246,19 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
   const { members, loadFailed } = useMemberDirectory(profile, token, connection);
   const self = members?.get(data.user.id) ?? { ...data.user, status: data.user.status ?? undefined };
   const activity = presence?.ownMode === "invisible" ? "invisible" : presence?.activity.get(self.id) ?? "offline";
+  const updateVoiceShortcuts = useCallback((next: VoiceShortcuts) => {
+    setVoiceShortcutsState(next);
+    setShortcutStorageError(!saveVoiceShortcuts(next));
+  }, []);
+  useEffect(() => {
+    let active = true;
+    const payload: VoiceShortcuts = recordingShortcut ? { mute: null, deafen: null } : voiceShortcuts;
+    void setVoiceShortcuts(payload).then(
+      (registered) => { if (active) setRegisteredGlobal(registered); },
+      () => { if (active) setRegisteredGlobal({ mute: null, deafen: null }); },
+    );
+    return () => { active = false; };
+  }, [voiceShortcuts, recordingShortcut]);
   useEffect(() => notifications.syncChannels(channels), [channels, notifications]);
   useEffect(() => {
     if (voice.callView.phase !== "idle" && voice.callView.channelId
@@ -369,10 +385,22 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
       data-resizing={resizingSidebar ? "true" : undefined}
       onKeyDown={(event) => {
         if (event.key === "Escape" && membersOpen && !event.nativeEvent.isComposing) closeMembers();
-        if (voice.callView.audio && event.code === "KeyD" && event.shiftKey && !event.altKey
-          && (deafenUsesMeta ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) {
-          event.preventDefault();
-          if (!event.repeat) voice.call.toggleDeafen();
+        if (recordingShortcut || event.nativeEvent.isComposing) return;
+        const target = event.target as HTMLElement | null;
+        const inEditable = target !== null && (
+          target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable
+        );
+        const hasModifier = event.ctrlKey || event.altKey || event.metaKey;
+        if (!inEditable || hasModifier) {
+          if (voiceShortcuts.deafen && registeredGlobal.deafen !== voiceShortcuts.deafen
+            && matchesShortcut(event.nativeEvent, voiceShortcuts.deafen)) {
+            event.preventDefault();
+            if (!event.repeat) void voice.call.toggleDeafen();
+          } else if (voiceShortcuts.mute && registeredGlobal.mute !== voiceShortcuts.mute
+            && matchesShortcut(event.nativeEvent, voiceShortcuts.mute)) {
+            event.preventDefault();
+            if (!event.repeat) void voice.call.toggleMute();
+          }
         }
       }}
     >
@@ -513,8 +541,11 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
       )}
       {settingsAnchor && (
         <SettingsDialog
-          user={data.user} call={voice.call} view={voice.callView} shortcut={shortcut}
-          deafenShortcut={deafenShortcut} contrast={contrast} setContrast={setContrast}
+          user={data.user} call={voice.call} view={voice.callView}
+          shortcuts={voiceShortcuts} setShortcuts={updateVoiceShortcuts}
+          shortcutStorageError={shortcutStorageError}
+          onShortcutRecordingChange={setRecordingShortcut}
+          contrast={contrast} setContrast={setContrast}
           close={() => {
             setSettingsAnchor(undefined);
             settingsAnchor.focus();
@@ -590,7 +621,7 @@ export function ServerScreen() {
       {trayError && <p className="error server-notice" role="alert">{trayError}</p>}
       <ChannelWorkspace
         data={data} profile={desktop.profile} token={token} disabled={busy}
-        shortcut={background?.mute_shortcut ?? null} trayAvailable={background?.tray_available} hide={hide} signOut={signOut}
+        trayAvailable={background?.tray_available} hide={hide} signOut={signOut}
         contrast={contrast} setContrast={chooseTheme}
       />
       <ToastViewport />

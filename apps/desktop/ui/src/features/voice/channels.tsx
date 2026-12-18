@@ -3,7 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { ChatConnection } from "../../api/realtime";
 import { Button } from "../../components/ui/button";
 import type { Channel, MemberSummary, ServerProfile, VoiceSnapshot } from "../../generated/protocol";
-import { onToggleMicrophone, setTrayMicrophone } from "../../native/desktop";
+import { onToggleDeafen, onToggleMicrophone, setTrayMicrophone } from "../../native/desktop";
 import { ServerAvatar } from "../server-avatar";
 import { useSession } from "../session";
 import { VoiceCall } from "./call";
@@ -21,23 +21,32 @@ export function useVoiceRooms(connection: ChatConnection, profile: ServerProfile
   }), [connection]);
   useEffect(() => {
     let active = true;
-    let unlisten: (() => void) | undefined;
+    let unlistenMute: (() => void) | undefined;
+    let unlistenDeafen: (() => void) | undefined;
     void onToggleMicrophone(() => { if (active) void call.toggleMute(); }).then((remove) => {
-      if (active) unlisten = remove;
+      if (active) unlistenMute = remove;
       else remove();
     }).catch(() => undefined);
+    void onToggleDeafen(() => { if (active) void call.toggleDeafen(); }).then((remove) => {
+      if (active) unlistenDeafen = remove;
+      else remove();
+    }).catch(() => undefined);
+    const onDevicesChanged = () => { if (active) void call.refreshDevices(); };
+    navigator.mediaDevices?.addEventListener?.("devicechange", onDevicesChanged);
+    void call.refreshDevices();
     return () => {
       active = false;
-      unlisten?.();
+      unlistenMute?.();
+      unlistenDeafen?.();
+      navigator.mediaDevices?.removeEventListener?.("devicechange", onDevicesChanged);
       void setTrayMicrophone({ available: false, muted: false }).catch(() => undefined);
       void call.leave();
     };
   }, [call]);
-  const canMute = callView.audio !== undefined;
-  const muted = callView.audio?.muted ?? false;
+  const muted = callView.muted;
   useEffect(() => {
-    void setTrayMicrophone({ available: canMute, muted }).catch(() => undefined);
-  }, [canMute, muted]);
+    void setTrayMicrophone({ available: true, muted }).catch(() => undefined);
+  }, [muted]);
 
   return { call, callView, snapshot, stale: !snapshot || snapshot.stale || network !== "ready" };
 }
@@ -161,22 +170,22 @@ export function VoiceCallStatus({ voice, channels, disabled }: {
 }
 
 export function VoiceQuickControls({ voice }: { voice: VoiceRooms }) {
-  const { call, callView: { audio } } = voice;
-  const microphone = audio?.muted ? "Включить микрофон" : "Выключить микрофон";
-  const playback = audio?.deafened ? "Включить входящий звук" : "Отключить входящий звук";
+  const { call, callView: { muted, deafened } } = voice;
+  const microphone = muted ? "Включить микрофон" : "Выключить микрофон";
+  const playback = deafened ? "Включить входящий звук" : "Отключить входящий звук";
   return (
     <>
       <Button
         variant="ghost" className="profile-action" aria-label={microphone} title={microphone}
-        disabled={!audio} aria-pressed={audio?.muted} onClick={call.toggleMute}
+        aria-pressed={muted} onClick={() => { void call.toggleMute(); }}
       >
-        {audio?.muted ? <MicOff size={15} aria-hidden="true" /> : <Mic size={15} aria-hidden="true" />}
+        {muted ? <MicOff size={15} aria-hidden="true" /> : <Mic size={15} aria-hidden="true" />}
       </Button>
       <Button
         variant="ghost" className="profile-action" aria-label={playback} title={playback}
-        disabled={!audio} aria-pressed={audio?.deafened} onClick={call.toggleDeafen}
+        aria-pressed={deafened} onClick={() => { void call.toggleDeafen(); }}
       >
-        {audio?.deafened ? <HeadphoneOff size={15} aria-hidden="true" /> : <Headphones size={15} aria-hidden="true" />}
+        {deafened ? <HeadphoneOff size={15} aria-hidden="true" /> : <Headphones size={15} aria-hidden="true" />}
       </Button>
     </>
   );

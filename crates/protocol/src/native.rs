@@ -4,6 +4,7 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 pub const TOGGLE_MICROPHONE_EVENT: &str = "xeoncraft://toggle-microphone";
+pub const TOGGLE_DEAFEN_EVENT: &str = "xeoncraft://toggle-deafen";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
@@ -52,10 +53,19 @@ pub struct DesktopBootstrap {
     pub can_change_server: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceShortcuts {
+    pub mute: Option<String>,
+    pub deafen: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize, TS)]
 pub struct BackgroundInfo {
     pub tray_available: bool,
+    pub global_shortcuts_available: bool,
     pub mute_shortcut: Option<String>,
+    pub deafen_shortcut: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS)]

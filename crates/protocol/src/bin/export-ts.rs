@@ -15,7 +15,7 @@ use protocol::messages::{
 };
 use protocol::native::{
     BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, ServerProfile, SetupInfo,
-    TOGGLE_MICROPHONE_EVENT, TrayMicrophone,
+    TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT, TrayMicrophone, VoiceShortcuts,
 };
 use protocol::realtime::{
     ActivityMode, ClientFrame, HEARTBEAT_SECONDS, PROTOCOL_CLOSED, PublicActivity, SESSION_CLOSED,
@@ -93,6 +93,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         declaration::<SetupInfo>(),
         declaration::<DesktopBootstrap>(),
         format!("export const TOGGLE_MICROPHONE_EVENT = {TOGGLE_MICROPHONE_EVENT:?};"),
+        format!("export const TOGGLE_DEAFEN_EVENT = {TOGGLE_DEAFEN_EVENT:?};"),
+        declaration::<VoiceShortcuts>(),
         declaration::<BackgroundInfo>(),
         declaration::<TrayMicrophone>(),
     ];

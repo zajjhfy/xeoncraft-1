@@ -2,12 +2,16 @@ import { createLocalAudioTrack, Room, RoomEvent, setLogLevel, Track } from "live
 import type { LocalAudioTrack } from "livekit-client";
 import { HttpError, voiceToken } from "../../api/client";
 import type { ServerProfile } from "../../generated/protocol";
-import { defaultVolumes, VoiceAudio } from "./audio";
-import type { AudioView, VolumeLevels } from "./audio";
+import {
+  audioDeviceChoices, canSelectAudioOutput, DEFAULT_AUDIO_DEVICE, defaultVolumes, VoiceAudio,
+} from "./audio";
+import type { AudioDevice, AudioView, DeviceKind, VolumeLevels } from "./audio";
 import { readNoiseSuppression, saveNoiseSuppression } from "./noise-suppression";
 import type { NoiseSuppressionMode } from "./noise-suppression";
 
 type Phase = "idle" | "joining" | "connected" | "reconnecting" | "leaving";
+type SavedDevices = { input: string; output: string };
+
 type CallView = {
   phase: Phase;
   channelId?: string;
@@ -16,6 +20,7 @@ type CallView = {
   ice?: string;
   audio?: AudioView;
 };
+
 type Call = {
   channelId: string;
   room: Room;
@@ -27,6 +32,7 @@ type Call = {
 
 const IDLE: CallView = { phase: "idle" };
 const volumeStorageKey = "xeoncraft.voice.volumes";
+const deviceStorageKey = "xeoncraft.voice.devices";
 
 function readVolumes(): VolumeLevels {
   try {
@@ -39,6 +45,28 @@ function readVolumes(): VolumeLevels {
     };
   } catch {
     return defaultVolumes;
+  }
+}
+
+function readDevices(): SavedDevices {
+  try {
+    const saved: Partial<SavedDevices> | null = JSON.parse(localStorage.getItem(deviceStorageKey) ?? "null");
+    const normalize = (value: unknown) =>
+      typeof value === "string" && value.trim().length > 0 ? value : DEFAULT_AUDIO_DEVICE;
+    return {
+      input: normalize(saved?.input),
+      output: normalize(saved?.output),
+    };
+  } catch {
+    return { input: DEFAULT_AUDIO_DEVICE, output: DEFAULT_AUDIO_DEVICE };
+  }
+}
+
+function saveDevices(devices: SavedDevices): void {
+  try {
+    localStorage.setItem(deviceStorageKey, JSON.stringify(devices));
+  } catch {
+    /* Selected devices remain applied for the current session. */
   }
 }
 
@@ -73,10 +101,15 @@ export class VoiceCall {
   private noiseSuppressionStorageError = false;
   private volumes = readVolumes();
   private volumeStorageError = false;
-  private view = {
-    ...IDLE, noiseSuppression: this.noiseSuppression, noiseSuppressionStorageError: false,
-    volumes: this.volumes, volumeStorageError: false,
-  };
+  private selfMuted = false;
+  private deafened = false;
+  private devices = readDevices();
+  private inputs: AudioDevice[] = audioDeviceChoices([], "audioinput");
+  private outputs: AudioDevice[] = audioDeviceChoices([], "audiooutput");
+  private outputSelectable = canSelectAudioOutput();
+  private deviceError?: string;
+  private deviceRevision = 0;
+  private view = this.composeView(IDLE);
   private current?: Call;
 
   constructor(
@@ -106,7 +139,26 @@ export class VoiceCall {
     const { signal } = scope;
     const noiseSuppression = this.noiseSuppression;
     const audio = new VoiceAudio(
-      room, signal, (view) => this.update({ ...this.view, audio: view }), noiseSuppression, this.volumes,
+      room,
+      signal,
+      (audioView) => {
+        this.inputs = audioView.inputs;
+        this.outputs = audioView.outputs;
+        this.outputSelectable = audioView.outputSelectable;
+        if (audioView.input !== this.devices.input || audioView.output !== this.devices.output) {
+          this.devices = { input: audioView.input, output: audioView.output };
+          saveDevices(this.devices);
+        }
+        this.update({ ...this.view, audio: audioView });
+      },
+      noiseSuppression,
+      this.volumes,
+      {
+        selfMuted: this.selfMuted,
+        deafened: this.deafened,
+        input: this.devices.input,
+        output: this.devices.output,
+      },
     );
     const call: Call = { channelId, room, scope, audio };
     this.current = call;
@@ -141,7 +193,25 @@ export class VoiceCall {
     void room.startAudio().catch(() => undefined);
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error("Microphone API unavailable");
-      const microphone = await createLocalAudioTrack({ noiseSuppression: noiseSuppression === "standard" });
+      const captureOptions = this.devices.input !== DEFAULT_AUDIO_DEVICE
+        ? { deviceId: this.devices.input, noiseSuppression: noiseSuppression === "standard" }
+        : { noiseSuppression: noiseSuppression === "standard" };
+      let microphone: LocalAudioTrack;
+      try {
+        microphone = await createLocalAudioTrack(captureOptions);
+      } catch (captureError) {
+        if (
+          this.devices.input !== DEFAULT_AUDIO_DEVICE
+          && captureError instanceof Error
+          && (captureError.name === "NotFoundError" || captureError.name === "OverconstrainedError")
+        ) {
+          this.devices = { ...this.devices, input: DEFAULT_AUDIO_DEVICE };
+          saveDevices(this.devices);
+          microphone = await createLocalAudioTrack({ noiseSuppression: noiseSuppression === "standard" });
+        } else {
+          throw captureError;
+        }
+      }
       if (signal.aborted) {
         microphone.stop();
         return;
@@ -153,7 +223,8 @@ export class VoiceCall {
       signaling.protocol = "wss:";
       await room.connect(signaling.toString(), grant.token);
       signal.throwIfAborted();
-      const mutedForSetup = noiseSuppression === "rnnoise" || this.volumes.microphone !== 100;
+      const desiredMuted = this.selfMuted || this.deafened;
+      const mutedForSetup = desiredMuted || noiseSuppression === "rnnoise" || this.volumes.microphone !== 100;
       if (mutedForSetup) await microphone.mute();
       signal.throwIfAborted();
       await room.localParticipant.publishTrack(microphone, { source: Track.Source.Microphone });
@@ -182,9 +253,73 @@ export class VoiceCall {
     await this.current?.room.startAudio().catch(() => undefined);
   };
 
-  toggleMute = () => this.current?.audio.toggleMute();
-  toggleDeafen = () => this.current?.audio.toggleDeafen();
-  selectAudio = (kind: "audioinput" | "audiooutput", id: string) => this.current?.audio.select(kind, id);
+  toggleMute = () => {
+    if (this.deafened) {
+      this.deafened = false;
+      this.selfMuted = false;
+    } else {
+      this.selfMuted = !this.selfMuted;
+    }
+    this.update(this.view);
+    return this.current?.audio.setMuteDeafen(this.selfMuted, this.deafened);
+  };
+
+  toggleDeafen = () => {
+    return this.setDeafened(!this.deafened);
+  };
+
+  setDeafened = (deafened: boolean) => {
+    if (this.deafened === deafened) return;
+    this.deafened = deafened;
+    this.update(this.view);
+    return this.current?.audio.setMuteDeafen(this.selfMuted, this.deafened);
+  };
+
+  refreshDevices = async () => {
+    if (this.current) {
+      await this.current.audio.refreshDevices();
+      return;
+    }
+    const revision = ++this.deviceRevision;
+    this.outputSelectable = canSelectAudioOutput();
+    try {
+      const devices = await Room.getLocalDevices(undefined, false);
+      if (this.current || revision !== this.deviceRevision) return;
+      this.inputs = audioDeviceChoices(devices, "audioinput");
+      this.outputs = audioDeviceChoices(devices, "audiooutput");
+      this.deviceError = undefined;
+      let changed = false;
+      if (!this.inputs.some(({ id }) => id === this.devices.input)) {
+        this.devices = { ...this.devices, input: DEFAULT_AUDIO_DEVICE };
+        changed = true;
+      }
+      if (!this.outputSelectable || !this.outputs.some(({ id }) => id === this.devices.output)) {
+        if (this.devices.output !== DEFAULT_AUDIO_DEVICE) {
+          this.devices = { ...this.devices, output: DEFAULT_AUDIO_DEVICE };
+          changed = true;
+        }
+      }
+      if (changed) saveDevices(this.devices);
+      this.update(this.view);
+    } catch {
+      if (!this.current && revision === this.deviceRevision) {
+        this.deviceError = "Не удалось получить список аудиоустройств.";
+        this.update(this.view);
+      }
+    }
+  };
+
+  selectAudio = (kind: DeviceKind, id: string) => {
+    if (kind === "audiooutput" && !this.outputSelectable) return;
+    const list = kind === "audioinput" ? this.inputs : this.outputs;
+    if (id !== DEFAULT_AUDIO_DEVICE && !list.some((device) => device.id === id)) return;
+    this.devices = kind === "audioinput"
+      ? { ...this.devices, input: id }
+      : { ...this.devices, output: id };
+    saveDevices(this.devices);
+    this.update(this.view);
+    return this.current?.audio.select(kind, id);
+  };
 
   setVolume = (kind: keyof VolumeLevels, value: number) => {
     if (!Number.isInteger(value) || value < 0 || value > 100) return;
@@ -231,14 +366,28 @@ export class VoiceCall {
     }
   }
 
-  private update(view: CallView) {
-    this.view = {
+  private composeView(view: CallView) {
+    const muted = view.audio ? view.audio.muted : (this.selfMuted || this.deafened);
+    const deafened = view.audio ? view.audio.deafened : this.deafened;
+    return {
       ...view,
+      muted,
+      deafened,
+      input: view.audio ? view.audio.input : this.devices.input,
+      output: view.audio ? view.audio.output : this.devices.output,
+      inputs: view.audio ? view.audio.inputs : this.inputs,
+      outputs: view.audio ? view.audio.outputs : this.outputs,
+      outputSelectable: view.audio ? view.audio.outputSelectable : this.outputSelectable,
+      deviceError: view.audio ? undefined : this.deviceError,
       noiseSuppression: this.noiseSuppression,
       noiseSuppressionStorageError: this.noiseSuppressionStorageError,
       volumes: this.volumes,
       volumeStorageError: this.volumeStorageError,
     };
+  }
+
+  private update(view: CallView) {
+    this.view = this.composeView(view);
     for (const listener of this.listeners) listener();
   }
 }

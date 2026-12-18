@@ -419,6 +419,7 @@ pub fn run() {
             forget_session,
             switch_server,
             background::background_info,
+            background::set_voice_shortcuts,
             background::hide_to_tray,
             background::set_tray_microphone,
             background::notify_chat_message,

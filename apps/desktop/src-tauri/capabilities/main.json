@@ -8,6 +8,7 @@
     "allow-forget-session",
     "allow-switch-server",
     "allow-background-info",
+    "allow-set-voice-shortcuts",
     "allow-hide-to-tray",
     "allow-set-tray-microphone",
     "allow-notify-chat-message",
