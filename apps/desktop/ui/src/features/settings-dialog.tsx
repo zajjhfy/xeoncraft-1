@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { HttpError } from "../api/client";
 import { Button } from "../components/ui/button";
+import { showToast } from "../components/ui/toast";
 import type { AccountProfile, UpdateProfileRequest } from "../generated/protocol";
 import { ProfileFields } from "./profile-fields";
 import { ServerAvatar } from "./server-avatar";
@@ -117,10 +118,10 @@ function EditProfile({ user, onBusy }: { user: AccountProfile; onBusy: (busy: bo
   const values = { ...baseline, ...draft };
   const [saving, setSaving] = useState(false);
   const [preparingAvatar, setPreparingAvatar] = useState(false);
-  const [feedback, setFeedback] = useState<{ error: boolean; message: string }>();
+  const [error, setError] = useState("");
 
   function edit(next: UpdateProfileRequest) {
-    setFeedback(undefined);
+    setError("");
     const changed: UpdateProfileRequest = { avatar: next.avatar };
     if (next.display_name !== baseline.display_name) changed.display_name = next.display_name;
     if (next.status !== baseline.status) changed.status = next.status;
@@ -133,18 +134,17 @@ function EditProfile({ user, onBusy }: { user: AccountProfile; onBusy: (busy: bo
     if (saving || preparingAvatar) return;
     setSaving(true);
     onBusy(true);
-    setFeedback(undefined);
+    setError("");
     try {
       await save(values);
       setDraft({});
-      setFeedback({ error: false, message: "Профиль сохранён." });
+      showToast("Успешно сохранено");
     } catch (failure) {
-      setFeedback({
-        error: true,
-        message: failure instanceof HttpError && failure.code === "INVALID_AVATAR"
+      setError(
+        failure instanceof HttpError && failure.code === "INVALID_AVATAR"
           ? "Сервер отклонил изображение. Выберите другой файл."
           : "Не удалось сохранить профиль. Проверьте поля и повторите.",
-      });
+      );
     } finally {
       setSaving(false);
       onBusy(false);
@@ -158,9 +158,7 @@ function EditProfile({ user, onBusy }: { user: AccountProfile; onBusy: (busy: bo
         onPending={(pending) => { setPreparingAvatar(pending); onBusy(pending); }}
         disabled={saving || preparingAvatar}
       />
-      {feedback && <p className={feedback.error ? "error" : "notice"} role={feedback.error ? "alert" : "status"}>
-        {feedback.message}
-      </p>}
+      {error && <p className="error" role="alert">{error}</p>}
       <footer>
         <span>Постоянный ник · @{user.nickname}</span>
         <Button type="submit" disabled={saving || preparingAvatar}>

@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { Volume2, X } from "lucide-react";
 import { useSyncExternalStore } from "react";
 import type { ChatConnection } from "../api/realtime";
 import { Button } from "../components/ui/button";
@@ -57,6 +57,8 @@ export function MembersPanel({ self, roster, loadFailed, connection, snapshot, s
             <ul className="members-list">
               {entries.map((member) => {
                 const activity = presence && (presence.activity.get(member.id) ?? "offline");
+                const isOnline = activity !== undefined && activity !== "offline";
+                const voiceLabel = stale ? "Был в голосовом канале" : "В голосовом канале";
                 return (
                   <li key={member.id}>
                     <button type="button" className="member-card" aria-haspopup="dialog"
@@ -65,13 +67,18 @@ export function MembersPanel({ self, roster, loadFailed, connection, snapshot, s
                       <ServerAvatar user={member} activity={activity} />
                       <span className="member-details">
                         <strong>{member.display_name}</strong>
-                        {member.status && <span className="member-profile-status">{member.status}</span>}
-                        {!member.status && !inVoice.has(member.id) && (activity === "online" || activity === "offline")
-                          && <span>{activityLabels[activity]}</span>}
+                        {isOnline && member.status && <span className="member-profile-status">{member.status}</span>}
+                        {isOnline && !member.status && activity === "online"
+                          && <span>{activityLabels.online}</span>}
                         {(activity === "away" || activity === "do_not_disturb")
                           && <span data-activity={activity}>{activityLabels[activity]}</span>}
-                        {inVoice.has(member.id) && <span>{stale ? "Был в голосовом канале" : "В голосовом канале"}</span>}
                       </span>
+                      {inVoice.has(member.id) && (
+                        <span className="member-voice-indicator" data-stale={stale ? "true" : undefined}
+                          title={voiceLabel} aria-label={voiceLabel}>
+                          <Volume2 size={15} aria-hidden="true" />
+                        </span>
+                      )}
                     </button>
                   </li>
                 );

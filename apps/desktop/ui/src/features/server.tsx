@@ -1,8 +1,9 @@
 import { ArrowRight, ChevronDown, Hash, KeyRound, LogOut, Minimize2, Plus, Search, Server, Settings, Users } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { FormEvent } from "react";
+import type { CSSProperties, FormEvent, KeyboardEvent, PointerEvent } from "react";
 import serverMark from "../assets/xeoncraft-mark.svg?no-inline";
 import { Button } from "../components/ui/button";
+import { ToastViewport } from "../components/ui/toast";
 import { HttpError, readProfile } from "../api/client";
 import { ChatConnection } from "../api/realtime";
 import type {
@@ -22,6 +23,10 @@ import { ProfileFields } from "./profile-fields";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
 import { SettingsDialog } from "./settings-dialog";
+import {
+  clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH, loadSidebarWidth, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH,
+  saveSidebarWidth, SIDEBAR_WIDTH_STEP,
+} from "./sidebar-width";
 import { TextChannel } from "./text-channel";
 import { useVoiceRooms, VoiceCallStatus, VoiceChannels, VoiceQuickControls } from "./voice/channels";
 
@@ -221,6 +226,9 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
   };
   const [createKind, setCreateKind] = useState<ChannelKind>();
   const [editingChannelId, setEditingChannelId] = useState<string>();
+  const [sidebarWidth, setSidebarWidth] = useState(() => loadSidebarWidth());
+  const [resizingSidebar, setResizingSidebar] = useState(false);
+  const sidebarDrag = useRef<{ pointerId: number; startX: number; startWidth: number; latestWidth: number } | null>(null);
   const membersToggle = useRef<HTMLButtonElement>(null);
   const textChannels = channels.filter((channel) => channel.kind === "text");
   const informationChannels = textChannels.filter((channel) => informationSlugs.has(channel.slug));
@@ -293,6 +301,52 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
     setMembersOpen(false);
     membersToggle.current?.focus();
   }
+
+  function startSidebarResize(event: PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    sidebarDrag.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: sidebarWidth,
+      latestWidth: sidebarWidth,
+    };
+    setResizingSidebar(true);
+  }
+
+  function moveSidebarResize(event: PointerEvent<HTMLDivElement>) {
+    const drag = sidebarDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const nextWidth = clampSidebarWidth(drag.startWidth + (event.clientX - drag.startX));
+    drag.latestWidth = nextWidth;
+    setSidebarWidth(nextWidth);
+  }
+
+  function finishSidebarResize(event: PointerEvent<HTMLDivElement>) {
+    const drag = sidebarDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    sidebarDrag.current = null;
+    setResizingSidebar(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    saveSidebarWidth(drag.latestWidth);
+  }
+
+  function handleSidebarResizeKey(event: KeyboardEvent<HTMLDivElement>) {
+    let nextWidth: number | undefined;
+    if (event.key === "ArrowLeft") nextWidth = clampSidebarWidth(sidebarWidth - SIDEBAR_WIDTH_STEP);
+    else if (event.key === "ArrowRight") nextWidth = clampSidebarWidth(sidebarWidth + SIDEBAR_WIDTH_STEP);
+    else if (event.key === "Home") nextWidth = MIN_SIDEBAR_WIDTH;
+    else if (event.key === "End") nextWidth = MAX_SIDEBAR_WIDTH;
+    if (nextWidth === undefined) return;
+    event.preventDefault();
+    setSidebarWidth(nextWidth);
+    saveSidebarWidth(nextWidth);
+  }
+
+  const workspaceStyle = { "--sidebar-width": `${sidebarWidth}px` } as CSSProperties;
   const toolbar = (
     <>
       <Button
@@ -311,6 +365,8 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
   return (
     <div
       className={membersOpen ? "chat-workspace members-open" : "chat-workspace"}
+      style={workspaceStyle}
+      data-resizing={resizingSidebar ? "true" : undefined}
       onKeyDown={(event) => {
         if (event.key === "Escape" && membersOpen && !event.nativeEvent.isComposing) closeMembers();
         if (voice.callView.audio && event.code === "KeyD" && event.shiftKey && !event.altKey
@@ -398,6 +454,26 @@ function ChannelWorkspace({ data, profile, token, disabled, shortcut, trayAvaila
           </div>
         </footer>
       </aside>
+      <div
+        className="sidebar-resize-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Изменить ширину панели каналов"
+        aria-valuemin={MIN_SIDEBAR_WIDTH}
+        aria-valuemax={MAX_SIDEBAR_WIDTH}
+        aria-valuenow={sidebarWidth}
+        tabIndex={0}
+        data-resizing={resizingSidebar ? "true" : undefined}
+        onPointerDown={startSidebarResize}
+        onPointerMove={moveSidebarResize}
+        onPointerUp={finishSidebarResize}
+        onPointerCancel={finishSidebarResize}
+        onDoubleClick={() => {
+          setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+          saveSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+        }}
+        onKeyDown={handleSidebarResizeKey}
+      />
       {!firstText && (
         <section className="chat-panel">
           <header className="chat-header">
@@ -517,6 +593,7 @@ export function ServerScreen() {
         shortcut={background?.mute_shortcut ?? null} trayAvailable={background?.tray_available} hide={hide} signOut={signOut}
         contrast={contrast} setContrast={chooseTheme}
       />
+      <ToastViewport />
     </main>
   );
 }
