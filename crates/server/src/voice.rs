@@ -51,10 +51,18 @@ impl Voice {
         })
     }
 
-    pub(crate) fn issue(&self, channel: Uuid, session: Uuid, name: String) -> Result<VoiceToken> {
+    pub(crate) fn issue(
+        &self,
+        channel: Uuid,
+        session: Uuid,
+        user: Uuid,
+        name: String,
+    ) -> Result<VoiceToken> {
         let now = now_ms() / 1000;
         Ok(VoiceToken {
-            token: self.livekit.join(channel, session, name, now, TOKEN_TTL),
+            token: self
+                .livekit
+                .join(channel, session, user, name, now, TOKEN_TTL),
             expires_at: utc_iso((now + TOKEN_TTL) * 1000)?,
         })
     }

@@ -134,6 +134,7 @@ async fn voice_token_for_an_active_session_grants_only_its_room_and_microphone_f
     assert_eq!(grant.expires_at, utc_iso(expires * 1000).unwrap());
     assert_eq!(claims["iss"], KEY);
     assert_eq!(claims["sub"], json!(session));
+    assert_eq!(claims["metadata"], user.id.to_string());
     assert_eq!(claims["name"], user.display_name);
     assert_eq!(
         claims["video"],

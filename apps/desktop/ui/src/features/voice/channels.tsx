@@ -4,6 +4,7 @@ import type { ChatConnection } from "../../api/realtime";
 import { Button } from "../../components/ui/button";
 import type { Channel, MemberSummary, ServerProfile, VoiceSnapshot } from "../../generated/protocol";
 import { onToggleDeafen, onToggleMicrophone, setTrayMicrophone } from "../../native/desktop";
+import type { OpenProfile } from "../profile-dialog";
 import { ServerAvatar } from "../server-avatar";
 import { useSession } from "../session";
 import { VoiceCall } from "./call";
@@ -55,15 +56,31 @@ export function useVoiceRooms(connection: ChatConnection, profile: ServerProfile
 
 type VoiceRooms = ReturnType<typeof useVoiceRooms>;
 
-export function VoiceChannels({ channels, voice, members, disabled, onCreate, onEdit }: {
+type VolumeMenuAnchor = { userId: string; channelId: string; trigger: HTMLButtonElement; x: number; y: number };
+
+export function VoiceChannels({
+  channels, voice, members, selfId, openProfile, closeProfile, profileAnchor, disabled, onCreate, onEdit,
+}: {
   channels: Channel[];
   voice: VoiceRooms;
   members?: ReadonlyMap<string, MemberSummary>;
+  selfId: string;
+  openProfile: OpenProfile;
+  closeProfile: () => void;
+  profileAnchor?: HTMLButtonElement;
   disabled: boolean;
   onCreate?: () => void;
   onEdit?: (channel: Channel) => void;
 }) {
   const { call, callView, snapshot, stale } = voice;
+  const [volumeMenu, setVolumeMenu] = useState<VolumeMenuAnchor | null>(null);
+  const closeVolume = useCallback(() => setVolumeMenu(null), []);
+  const activeMenu = volumeMenu && channels.some(({ id }) => id === volumeMenu.channelId)
+    && snapshot?.rooms.find(({ channel_id }) => channel_id === volumeMenu.channelId)
+      ?.participants.find(({ id }) => id === volumeMenu.userId);
+
+  if (volumeMenu && !activeMenu) setVolumeMenu(null);
+
   return (
     <section className="channel-section" aria-labelledby="channels-voice">
       <div className="channel-section-heading">
@@ -120,9 +137,33 @@ export function VoiceChannels({ channels, voice, members, disabled, onCreate, on
                     <ul className="voice-participants" aria-label={`Участники канала ${name}`}>
                       {participants.map((entry) => {
                         const participant = members?.get(entry.id) ?? entry;
+                        const buttonId = `voice-participant-${id}-${participant.id}`;
                         return (
                           <li key={participant.id}>
-                            <ServerAvatar user={participant} /><span title={participant.display_name}>{participant.display_name}</span>
+                            <button
+                              id={buttonId}
+                              type="button" className="member-card voice-participant" aria-haspopup="dialog"
+                              aria-expanded={profileAnchor?.id === buttonId}
+                              onClick={(event) => {
+                                closeVolume();
+                                openProfile(participant.id, event.currentTarget);
+                              }}
+                              onContextMenu={(event) => {
+                                event.preventDefault();
+                                if (participant.id === selfId) return;
+                                const trigger = event.currentTarget;
+                                const bounds = trigger.getBoundingClientRect();
+                                closeProfile();
+                                setVolumeMenu({
+                                  userId: participant.id, channelId: id, trigger,
+                                  x: event.button === 2 ? event.clientX : bounds.right,
+                                  y: event.button === 2 ? event.clientY : bounds.bottom,
+                                });
+                              }}
+                            >
+                              <ServerAvatar user={participant} />
+                              <span className="truncate" title={participant.display_name}>{participant.display_name}</span>
+                            </button>
                           </li>
                         );
                       })}
@@ -134,7 +175,79 @@ export function VoiceChannels({ channels, voice, members, disabled, onCreate, on
           </ul>
         </>
       ) : <p className="empty-list">Нет каналов</p>}
+      {volumeMenu && activeMenu && (
+        <ParticipantVolumeMenu
+          voice={voice} anchor={volumeMenu} participant={members?.get(activeMenu.id) ?? activeMenu} close={closeVolume}
+        />
+      )}
     </section>
+  );
+}
+
+function ParticipantVolumeMenu({ voice, anchor, participant, close }: {
+  voice: VoiceRooms;
+  anchor: VolumeMenuAnchor;
+  participant: { display_name: string };
+  close: () => void;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  const slider = useRef<HTMLInputElement>(null);
+  const { call, callView } = voice;
+  const volume = call.getParticipantVolume(anchor.userId);
+
+  useLayoutEffect(() => {
+    const element = panel.current;
+    if (!element) return;
+    function position() {
+      if (!element) return;
+      const { offsetWidth: width, offsetHeight: height } = element;
+      element.style.left = `${Math.max(8, Math.min(anchor.x, window.innerWidth - width - 8))}px`;
+      element.style.top = `${Math.max(8, Math.min(anchor.y, window.innerHeight - height - 8))}px`;
+    }
+    function dismiss(event: PointerEvent) {
+      if (event.target instanceof Node && !element?.contains(event.target)) close();
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.stopPropagation();
+      close();
+      anchor.trigger.focus();
+    }
+    position();
+    slider.current?.focus();
+    const observer = new ResizeObserver(position);
+    observer.observe(element);
+    window.addEventListener("resize", position);
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", position);
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }, [anchor, close]);
+
+  return (
+    <div ref={panel} className="voice-quick-popover" role="dialog"
+      aria-label={`Громкость участника ${participant.display_name}`}>
+      <label className="volume-control voice-quick-volume">
+        <span>Громкость участника</span>
+        <output>{volume}%</output>
+        <input
+          ref={slider}
+          type="range"
+          min={0}
+          max={call.participantVolumeMax}
+          value={volume}
+          aria-valuetext={`${volume}%`}
+          onChange={(event) => call.setParticipantVolume(anchor.userId, event.currentTarget.valueAsNumber)}
+        />
+      </label>
+      {callView.participantVolumeStorageError && (
+        <p className="error voice-quick-error" role="alert">Не удалось сохранить громкость участника.</p>
+      )}
+    </div>
   );
 }
 

@@ -72,12 +72,14 @@ impl LiveKit {
         &self,
         channel: Uuid,
         session: Uuid,
+        user: Uuid,
         name: String,
         now: i64,
         ttl: i64,
     ) -> String {
         self.sign(json!({
             "iss": &*self.key, "sub": session, "name": name, "nbf": now, "exp": now + ttl,
+            "metadata": user.to_string(),
             "video": {
                 "room": channel, "roomJoin": true, "canSubscribe": true, "canPublish": true,
                 "canPublishSources": ["microphone"], "canPublishData": false,

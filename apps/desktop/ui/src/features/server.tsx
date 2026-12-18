@@ -477,6 +477,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
           />
           <VoiceChannels
             channels={voiceChannels} voice={voice} members={members} disabled={disabled}
+            selfId={self.id} openProfile={openProfile} closeProfile={closeProfile} profileAnchor={profileCard?.anchor}
             onCreate={isAdmin ? () => setCreateKind("voice") : undefined}
             onEdit={isAdmin ? (channel) => setEditingChannelId(channel.id) : undefined}
           />

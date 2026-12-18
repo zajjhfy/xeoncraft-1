@@ -1,5 +1,5 @@
 import { Room, supportsAudioOutputSelection } from "livekit-client";
-import type { LocalAudioTrack, RemoteTrack } from "livekit-client";
+import type { LocalAudioTrack, RemoteAudioTrack } from "livekit-client";
 import {
   applyMicrophoneGain, applyMicrophoneNoiseSuppression, DEFAULT_AUDIO_DEVICE,
   NOISE_SUPPRESSION_ERROR, RNNOISE_FALLBACK, setWebRtcSuppression, updateMicrophoneGain,
@@ -25,18 +25,26 @@ export type AudioView = {
 
 export type VolumeLevels = { output: number; microphone: number };
 export const defaultVolumes: VolumeLevels = { output: 100, microphone: 100 };
+export const MAX_PARTICIPANT_VOLUME = 200;
 
 export type InitialAudioState = {
   selfMuted?: boolean;
   deafened?: boolean;
   input?: string;
   output?: string;
+  participantVolumes?: ReadonlyMap<string, number>;
+  webAudioMix?: boolean;
 };
 
 export function canSelectAudioOutput(): boolean {
   return supportsAudioOutputSelection()
     && typeof HTMLMediaElement !== "undefined"
     && typeof HTMLMediaElement.prototype.setSinkId === "function";
+}
+
+export function canMixRemoteAudio(): boolean {
+  return typeof AudioContext !== "undefined"
+    && (!canSelectAudioOutput() || "setSinkId" in AudioContext.prototype);
 }
 
 export function audioDeviceChoices(devices: MediaDeviceInfo[], kind: DeviceKind): AudioDevice[] {
@@ -54,7 +62,9 @@ export function audioDeviceChoices(devices: MediaDeviceInfo[], kind: DeviceKind)
 }
 
 export class VoiceAudio {
-  private readonly elements = new Map<RemoteTrack, HTMLMediaElement>();
+  private readonly tracks = new Map<RemoteAudioTrack, { element: HTMLMediaElement; userId?: string }>();
+  private readonly participantVolumes?: ReadonlyMap<string, number>;
+  private readonly webAudioMix: boolean;
   private microphone?: LocalAudioTrack;
   private selfMuted: boolean;
   private deafened: boolean;
@@ -73,6 +83,8 @@ export class VoiceAudio {
   ) {
     this.selfMuted = initial.selfMuted ?? false;
     this.deafened = initial.deafened ?? false;
+    this.participantVolumes = initial.participantVolumes;
+    this.webAudioMix = initial.webAudioMix ?? false;
     this.view = {
       muted: this.selfMuted || this.deafened,
       deafened: this.deafened,
@@ -116,32 +128,52 @@ export class VoiceAudio {
     void this.refreshDevices();
   }
 
-  attach(track: RemoteTrack) {
-    if (this.signal.aborted || this.elements.has(track)) return;
+  attach(track: RemoteAudioTrack, userId?: string) {
+    if (this.signal.aborted || this.tracks.has(track)) return;
     const element = track.attach();
-    element.muted = this.view.deafened;
-    element.volume = this.volumes.output / 100;
-    this.elements.set(track, element);
+    this.tracks.set(track, { element, userId });
+    this.applyPlayback(track, element, userId);
     document.body.append(element);
   }
 
-  detach(track: RemoteTrack) {
-    const element = this.elements.get(track);
-    if (!element) return;
-    track.detach(element);
-    element.remove();
-    this.elements.delete(track);
+  detach(track: RemoteAudioTrack) {
+    const entry = this.tracks.get(track);
+    if (!entry) return;
+    track.detach(entry.element);
+    entry.element.remove();
+    this.tracks.delete(track);
   }
 
   stop() {
-    for (const track of this.elements.keys()) this.detach(track);
+    for (const track of this.tracks.keys()) this.detach(track);
+  }
+
+  refreshPlayback(userId?: string) {
+    if (this.signal.aborted) return;
+    for (const [track, entry] of this.tracks) {
+      if (userId === undefined || entry.userId === userId) {
+        this.applyPlayback(track, entry.element, entry.userId);
+      }
+    }
+  }
+
+  private applyPlayback(track: RemoteAudioTrack, element: HTMLMediaElement, userId?: string) {
+    const saved = userId ? this.participantVolumes?.get(userId) ?? 100 : 100;
+    const personal = this.webAudioMix ? saved : Math.min(saved, 100);
+    const volume = this.volumes.output * personal / 10_000;
+    if (this.webAudioMix) {
+      track.setVolume(this.deafened ? 0 : volume);
+    } else {
+      element.muted = this.deafened;
+      element.volume = volume;
+    }
   }
 
   setMuteDeafen(selfMuted: boolean, deafened: boolean) {
     if (this.signal.aborted) return;
     this.selfMuted = selfMuted;
     this.deafened = deafened;
-    for (const element of this.elements.values()) element.muted = deafened;
+    this.refreshPlayback();
     this.update({ deafened, muted: this.microphone ? this.microphone.isMuted : this.desiredMuted });
     if (!this.microphone) return;
     return this.enqueue(async () => {
@@ -163,7 +195,7 @@ export class VoiceAudio {
     const applyMicrophone = volumes.microphone !== this.volumes.microphone;
     this.volumes = volumes;
     if (this.signal.aborted) return;
-    for (const element of this.elements.values()) element.volume = volumes.output / 100;
+    this.refreshPlayback();
     if (applyMicrophone && this.microphone) {
       if (!updateMicrophoneGain(this.microphone, volumes.microphone)) {
         void this.enqueue(() => this.applyMicrophoneGain(), "Не удалось изменить громкость микрофона.");
@@ -187,10 +219,7 @@ export class VoiceAudio {
       if (this.view.outputSelectable && this.view.output !== DEFAULT_AUDIO_DEVICE) {
         await this.setOutput(this.view.output);
       }
-      for (const element of this.elements.values()) {
-        element.muted = this.view.deafened;
-        element.volume = this.volumes.output / 100;
-      }
+      this.refreshPlayback();
       void this.refreshDevices();
     }, "Не удалось восстановить настройки звука.");
   }

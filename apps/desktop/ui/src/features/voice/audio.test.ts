@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { LocalAudioTrack, RemoteTrack, Room as LiveRoom } from "livekit-client";
+import type { LocalAudioTrack, RemoteAudioTrack, Room as LiveRoom } from "livekit-client";
 import { VoiceAudio } from "./audio";
-import type { AudioView } from "./audio";
+import type { AudioView, InitialAudioState } from "./audio";
 
 const fake = vi.hoisted(() => ({ devices: vi.fn(), selectable: vi.fn(), createRnnoise: vi.fn() }));
 vi.mock("livekit-client", () => ({
@@ -35,13 +35,13 @@ function createTrack() {
   return track;
 }
 
-function fixture() {
+function fixture(initial?: InitialAudioState) {
   const reports = vi.fn<(view: AudioView) => void>();
   const room = {
     switchActiveDevice: vi.fn<(kind: string, id: string) => Promise<boolean>>().mockResolvedValue(true),
   };
   const scope = new AbortController();
-  const audio = new VoiceAudio(room as unknown as LiveRoom, scope.signal, reports);
+  const audio = new VoiceAudio(room as unknown as LiveRoom, scope.signal, reports, undefined, undefined, initial);
   const microphone = createTrack();
   audio.start(microphone as unknown as LocalAudioTrack);
   const view = () => reports.mock.lastCall?.[0];
@@ -66,6 +66,46 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("voice audio controls", () => {
+  it("applies the account level to every session and combines it with output volume and deafen", async () => {
+    const participantVolumes = new Map([["member", 160]]);
+    const { audio } = fixture({ participantVolumes, webAudioMix: true });
+    const attach = (userId: string) => {
+      const track = { attach: () => new Element(), detach: vi.fn(), setVolume: vi.fn() };
+      audio.attach(track as unknown as RemoteAudioTrack, userId);
+      return track.setVolume;
+    };
+    const member = attach("member");
+    const other = attach("other");
+    expect(member).toHaveBeenLastCalledWith(1.6);
+    expect(other).toHaveBeenLastCalledWith(1);
+    audio.setVolumes({ microphone: 100, output: 50 });
+    expect(member).toHaveBeenLastCalledWith(0.8);
+    expect(other).toHaveBeenLastCalledWith(0.5);
+    participantVolumes.set("member", 0);
+    audio.refreshPlayback("member");
+    expect(member).toHaveBeenLastCalledWith(0);
+    expect(other).toHaveBeenCalledTimes(2);
+    await audio.setMuteDeafen(false, true);
+    expect(other).toHaveBeenLastCalledWith(0);
+    const rejoined = attach("member");
+    expect(rejoined).toHaveBeenLastCalledWith(0);
+    await audio.setMuteDeafen(false, false);
+    expect(other).toHaveBeenLastCalledWith(0.5);
+    expect(rejoined).toHaveBeenLastCalledWith(0);
+    await audio.reconnect();
+    expect(rejoined).toHaveBeenLastCalledWith(0);
+  });
+
+  it("limits playback to the media element range on WebViews without a mixer", () => {
+    const { audio } = fixture({ participantVolumes: new Map([["member", 180], ["quiet", 25]]) });
+    const boosted = new Element();
+    const quiet = new Element();
+    audio.attach({ attach: () => boosted } as unknown as RemoteAudioTrack, "member");
+    audio.attach({ attach: () => quiet } as unknown as RemoteAudioTrack, "quiet");
+    expect(boosted.volume).toBe(1);
+    expect(quiet.volume).toBe(0.25);
+  });
+
   it("switches all modes on the published track and restores RNNoise after reconnect", async () => {
     const { audio, microphone } = fixture();
     const processedTrack = { enabled: false };
@@ -137,10 +177,10 @@ describe("voice audio controls", () => {
     const late = new Element();
     const first = { attach: () => existing, detach: vi.fn() };
     const second = { attach: () => late, detach: vi.fn() };
-    audio.attach(first as unknown as RemoteTrack);
+    audio.attach(first as unknown as RemoteAudioTrack);
     audio.setVolumes({ microphone: 100, output: 35 });
     await audio.toggleDeafen();
-    audio.attach(second as unknown as RemoteTrack);
+    audio.attach(second as unknown as RemoteAudioTrack);
     expect(existing.muted).toBe(true);
     expect(late.muted).toBe(true);
     expect(existing.volume).toBe(0.35);

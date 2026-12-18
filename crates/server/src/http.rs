@@ -482,7 +482,7 @@ async fn voice_token(
     let voice = state.voice.as_ref().ok_or_else(ApiFailure::unavailable)?;
     Ok(Json(
         voice
-            .issue(channel_id, session, user.display_name)
+            .issue(channel_id, session, user.id, user.display_name)
             .map_err(ApiFailure::internal)?,
     ))
 }

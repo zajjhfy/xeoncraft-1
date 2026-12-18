@@ -1,9 +1,10 @@
-import { Room, RoomEvent, setLogLevel, Track } from "livekit-client";
+import { isAudioTrack, Room, RoomEvent, setLogLevel, Track } from "livekit-client";
 import type { LocalAudioTrack } from "livekit-client";
 import { HttpError, voiceToken } from "../../api/client";
 import type { ServerProfile } from "../../generated/protocol";
 import {
-  audioDeviceChoices, canSelectAudioOutput, DEFAULT_AUDIO_DEVICE, defaultVolumes, VoiceAudio,
+  audioDeviceChoices, canMixRemoteAudio, canSelectAudioOutput, DEFAULT_AUDIO_DEVICE, defaultVolumes,
+  MAX_PARTICIPANT_VOLUME, VoiceAudio,
 } from "./audio";
 import type { AudioDevice, AudioView, DeviceKind, VolumeLevels } from "./audio";
 import { captureMicrophoneTrack } from "./microphone-pipeline";
@@ -35,6 +36,23 @@ type Call = {
 const IDLE: CallView = { phase: "idle" };
 const volumeStorageKey = "xeoncraft.voice.volumes";
 const deviceStorageKey = "xeoncraft.voice.devices";
+
+function validParticipantVolume(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_PARTICIPANT_VOLUME;
+}
+
+function readParticipantVolumes(key: string): Map<string, number> {
+  try {
+    const saved: Record<string, unknown> | null = JSON.parse(localStorage.getItem(key) ?? "null");
+    const volumes = new Map<string, number>();
+    for (const [id, value] of Object.entries(saved ?? {})) {
+      if (validParticipantVolume(value)) volumes.set(id, value);
+    }
+    return volumes;
+  } catch {
+    return new Map();
+  }
+}
 
 function readVolumes(): VolumeLevels {
   try {
@@ -125,6 +143,11 @@ export class VoiceCall {
   private noiseSuppressionStorageError = false;
   private volumes = readVolumes();
   private volumeStorageError = false;
+  private readonly participantVolumeStorageKey: string;
+  private readonly participantVolumes: Map<string, number>;
+  private readonly webAudioMix = canMixRemoteAudio();
+  readonly participantVolumeMax = this.webAudioMix ? MAX_PARTICIPANT_VOLUME : 100;
+  private participantVolumeStorageError = false;
   private selfMuted = false;
   private deafened = false;
   private devices = readDevices();
@@ -140,7 +163,10 @@ export class VoiceCall {
     private readonly profile: ServerProfile,
     private readonly token: string,
     private readonly expire: (token: string) => Promise<void>,
-  ) {}
+  ) {
+    this.participantVolumeStorageKey = `xeoncraft.voice.participant-volumes.${profile.server_id}`;
+    this.participantVolumes = readParticipantVolumes(this.participantVolumeStorageKey);
+  }
 
   getView = () => this.view;
 
@@ -154,7 +180,7 @@ export class VoiceCall {
     setLogLevel("silent");
     let room: Room;
     try {
-      room = new Room({ disconnectOnPageLeave: true });
+      room = new Room({ disconnectOnPageLeave: true, webAudioMix: this.webAudioMix });
     } catch (error) {
       this.update({ phase: "idle", channelId, error: callError(error) });
       return;
@@ -182,6 +208,8 @@ export class VoiceCall {
         deafened: this.deafened,
         input: this.devices.input,
         output: this.devices.output,
+        participantVolumes: this.participantVolumes,
+        webAudioMix: this.webAudioMix,
       },
     );
     const call: Call = { channelId, room, scope, audio };
@@ -191,11 +219,11 @@ export class VoiceCall {
       if (!signal.aborted) this.update({ ...this.view, phase: "reconnecting", ice: undefined, pingMs: undefined });
     };
     room
-      .on(RoomEvent.TrackSubscribed, (track) => {
-        if (track.kind === Track.Kind.Audio) audio.attach(track);
+      .on(RoomEvent.TrackSubscribed, (track, _publication, participant) => {
+        if (isAudioTrack(track)) audio.attach(track, participant.metadata);
       })
       .on(RoomEvent.TrackUnsubscribed, (track) => {
-        if (track.kind === Track.Kind.Audio) audio.detach(track);
+        if (isAudioTrack(track)) audio.detach(track);
       })
       .on(RoomEvent.MediaDevicesChanged, () => { void audio.refreshDevices(); })
       .on(RoomEvent.AudioPlaybackStatusChanged, (playing) => {
@@ -347,6 +375,24 @@ export class VoiceCall {
     this.update(this.view);
   };
 
+  getParticipantVolume(userId: string): number {
+    return Math.min(this.participantVolumes.get(userId) ?? 100, this.participantVolumeMax);
+  }
+
+  setParticipantVolume(userId: string, value: number) {
+    if (!validParticipantVolume(value) || value > this.participantVolumeMax) return;
+    if (value === 100) this.participantVolumes.delete(userId);
+    else this.participantVolumes.set(userId, value);
+    try {
+      localStorage.setItem(this.participantVolumeStorageKey, JSON.stringify(Object.fromEntries(this.participantVolumes)));
+      this.participantVolumeStorageError = false;
+    } catch {
+      this.participantVolumeStorageError = true;
+    }
+    this.current?.audio.refreshPlayback(userId);
+    this.update(this.view);
+  }
+
   selectNoiseSuppression = (mode: NoiseSuppressionMode) => {
     if (this.view.phase !== "idle" && this.view.phase !== "connected") return;
     this.noiseSuppression = mode;
@@ -399,6 +445,7 @@ export class VoiceCall {
       noiseSuppressionStorageError: this.noiseSuppressionStorageError,
       volumes: this.volumes,
       volumeStorageError: this.volumeStorageError,
+      participantVolumeStorageError: this.participantVolumeStorageError,
     };
   }
 

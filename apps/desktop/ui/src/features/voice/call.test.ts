@@ -35,6 +35,7 @@ vi.mock("livekit-client", () => ({
     }
   },
   Track: { Source: { Microphone: "microphone" }, Kind: { Audio: "audio" } },
+  isAudioTrack: (track: { kind: string }) => track.kind === "audio",
   RoomEvent: {
     TrackSubscribed: "trackSubscribed", TrackUnsubscribed: "trackUnsubscribed",
     AudioPlaybackStatusChanged: "audioPlayback", Reconnecting: "reconnecting", SignalReconnecting: "signalReconnecting",
@@ -66,6 +67,34 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("voice call", () => {
+  it("persists participant levels per server and account and clamps them on older WebViews", () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key),
+      setItem: (key: string, value: string) => storage.set(key, value),
+    });
+    vi.stubGlobal("AudioContext", class {});
+    const call = new VoiceCall(profile, "session", vi.fn());
+    expect(call.participantVolumeMax).toBe(200);
+    call.setParticipantVolume("member", 175);
+    call.setParticipantVolume("quiet", 0);
+    call.setParticipantVolume("member", 201);
+    const reopened = new VoiceCall(profile, "new-session", vi.fn());
+    expect(reopened.getParticipantVolume("member")).toBe(175);
+    expect(reopened.getParticipantVolume("quiet")).toBe(0);
+    expect(reopened.getParticipantVolume("other")).toBe(100);
+    const otherServer = new VoiceCall({ ...profile, server_id: "other-server" }, "session", vi.fn());
+    expect(otherServer.getParticipantVolume("quiet")).toBe(100);
+
+    vi.stubGlobal("AudioContext", undefined);
+    const fallback = new VoiceCall(profile, "session", vi.fn());
+    expect(fallback.participantVolumeMax).toBe(100);
+    expect(fallback.getParticipantVolume("member")).toBe(100);
+    expect(fallback.getParticipantVolume("quiet")).toBe(0);
+    fallback.setParticipantVolume("quiet", 100);
+    expect(new VoiceCall(profile, "session", vi.fn()).getParticipantVolume("quiet")).toBe(100);
+  });
+
   it("restores local microphone and output volumes and validates controls", () => {
     const storage = new Map<string, string>();
     vi.stubGlobal("localStorage", {
