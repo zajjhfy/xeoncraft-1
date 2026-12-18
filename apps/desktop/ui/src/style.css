@@ -1158,7 +1158,7 @@ button.server-choice:hover:not(:disabled), .server-choice[aria-pressed="true"] {
 .chat-message-mentioned:has([aria-expanded="true"]) {
   background: color-mix(in srgb, #eac574 18%, transparent);
 }
-.chat-message-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; line-height: 1.25; }
+.chat-message-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding-top: 3px; line-height: 1.25; }
 .chat-message-meta strong { overflow-wrap: anywhere; font-size: 15px; font-weight: 650; }
 .chat-message-meta time { color: var(--server-dim); font: 11px ui-monospace, monospace; }
 .chat-message-text { margin-top: 0; color: var(--server-body); font-size: 15px; line-height: 1.25; white-space: pre-wrap; overflow-wrap: anywhere; }
