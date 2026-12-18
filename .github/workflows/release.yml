@@ -1,4 +1,4 @@
-name: Release Windows desktop
+name: Release Xeoncraft
 
 on:
   push:
@@ -16,6 +16,11 @@ on:
         required: false
         default: false
         type: boolean
+      force_server_deploy:
+        description: Force building and deploying the server image to VPS even if server files did not change
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: release-${{ github.ref }}
@@ -26,6 +31,9 @@ permissions:
 
 env:
   RELEASES_REPO: zajjhfy/xeoncraft-2
+  SERVER_IMAGE: ghcr.io/zajjhfy/xeoncraft-server
+  VPS_HEALTH_URL: https://xeoncraft.tech/health/ready
+  VPS_SERVER_INFO_URL: https://xeoncraft.tech/api/v1/server
 
 jobs:
   verify:
@@ -33,8 +41,13 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
+      deploy_server: ${{ steps.server_changes.outputs.deploy_server }}
+      caddy_changed: ${{ steps.server_changes.outputs.caddy_changed }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
       - name: Verify version and tag match
         id: version
         shell: pwsh
@@ -54,6 +67,61 @@ jobs:
           }
           "version=$cargoVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "tag=$expectedTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Detect server changes since previous release tag
+        id: server_changes
+        shell: pwsh
+        env:
+          FORCE_SERVER_DEPLOY: ${{ github.event.inputs.force_server_deploy }}
+        run: |
+          $serverPatterns = @(
+            '^crates/server/',
+            '^crates/protocol/',
+            '^deploy/server\.Dockerfile$',
+            '^deploy/Caddyfile$',
+            '^deploy/livekit\.yaml$',
+            '^docker-compose\.yml$',
+            '^docker-compose\.prod\.yml$'
+          )
+          $headTags = @(git tag --points-at HEAD --list "v*")
+          $prevTag = git tag --merged HEAD --list "v*" --sort=-v:refname |
+            Where-Object { $_ -and ($headTags -notcontains $_) } |
+            Select-Object -First 1
+
+          $deployServer = $false
+          $caddyChanged = $false
+
+          if ($env:FORCE_SERVER_DEPLOY -eq "true") {
+            Write-Host "Server deploy forced via workflow_dispatch input."
+            $deployServer = $true
+          }
+
+          if ([string]::IsNullOrWhiteSpace($prevTag)) {
+            Write-Host "No previous v* release tag found; enabling server deploy."
+            $deployServer = $true
+          } else {
+            Write-Host "Comparing changes in range $prevTag..HEAD"
+            $changedFiles = @(git diff --name-only "$prevTag..HEAD")
+            $matchedServerFiles = @($changedFiles | Where-Object {
+              $file = $_
+              $serverPatterns | Where-Object { $file -match $_ } | Select-Object -First 1
+            })
+            if ($matchedServerFiles.Count -gt 0) {
+              Write-Host "Detected server changes:"
+              $matchedServerFiles | ForEach-Object { Write-Host "  - $_" }
+              $deployServer = $true
+            } else {
+              Write-Host "No server files changed since $prevTag (changed files: $($changedFiles -join ', '))."
+            }
+            if ($changedFiles -contains "deploy/Caddyfile") {
+              $caddyChanged = $true
+            }
+          }
+
+          $deployValue = if ($deployServer) { "true" } else { "false" }
+          $caddyValue = if ($caddyChanged) { "true" } else { "false" }
+          "deploy_server=$deployValue" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "caddy_changed=$caddyValue" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "deploy_server=$deployValue, caddy_changed=$caddyValue"
       - uses: actions/setup-node@v6
         with:
           node-version: 24.24.0
@@ -75,8 +143,135 @@ jobs:
           cargo test --locked --workspace
           cargo run --locked -p protocol --bin export-ts -- --check
 
+  verify-compose:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Validate Compose configurations
+        run: |
+          docker compose --env-file deploy/.env.ci config -q
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file deploy/.env.ci config -q
+
+  deploy-server:
+    needs: [verify, verify-compose]
+    if: ${{ needs.verify.outputs.deploy_server == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify required VPS deploy secrets
+        shell: bash
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+        run: |
+          if [[ -z "${VPS_SSH_KEY}" ]]; then
+            echo "Missing secret VPS_SSH_KEY in repository Actions secrets." >&2
+            exit 1
+          fi
+          if [[ -z "${VPS_SSH_KNOWN_HOSTS}" ]]; then
+            echo "Missing secret VPS_SSH_KNOWN_HOSTS in repository Actions secrets." >&2
+            exit 1
+          fi
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push server image to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/server.Dockerfile
+          push: true
+          platforms: linux/amd64
+          tags: |
+            ${{ env.SERVER_IMAGE }}:latest
+            ${{ env.SERVER_IMAGE }}:${{ needs.verify.outputs.tag }}
+            ${{ env.SERVER_IMAGE }}:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.verify.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Configure SSH for VPS deployment
+        shell: bash
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 "${HOME}/.ssh"
+          printf '%s\n' "${VPS_SSH_KEY}" > "${HOME}/.ssh/vps_deploy_key"
+          chmod 600 "${HOME}/.ssh/vps_deploy_key"
+          printf '%s\n' "${VPS_SSH_KNOWN_HOSTS}" > "${HOME}/.ssh/known_hosts"
+          chmod 644 "${HOME}/.ssh/known_hosts"
+      - name: Sync deployment files and roll out server on VPS
+        shell: bash
+        env:
+          VPS_HOST: ${{ vars.VPS_HOST || 'xeoncraft.tech' }}
+          VPS_USER: ${{ vars.VPS_USER || 'root' }}
+          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
+          CADDY_CHANGED: ${{ needs.verify.outputs.caddy_changed }}
+        run: |
+          set -euo pipefail
+          SSH_OPTS=(
+            -i "${HOME}/.ssh/vps_deploy_key"
+            -p "${VPS_PORT}"
+            -o BatchMode=yes
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="${HOME}/.ssh/known_hosts"
+            -o ConnectTimeout=15
+          )
+          TARGET="${VPS_USER}@${VPS_HOST}"
+
+          tar -cf - \
+            docker-compose.yml \
+            docker-compose.prod.yml \
+            deploy/Caddyfile \
+            deploy/livekit.yaml \
+            deploy/channels.toml \
+            deploy/transfer.py \
+            deploy/backup-sqlite.sh \
+            | ssh "${SSH_OPTS[@]}" "${TARGET}" "tar -xf - -C /opt/xeoncraft && chmod +x /opt/xeoncraft/deploy/backup-sqlite.sh"
+
+          ssh "${SSH_OPTS[@]}" "${TARGET}" "CADDY_CHANGED='${CADDY_CHANGED}' bash -s" <<'EOF'
+          set -euo pipefail
+          cd /opt/xeoncraft
+
+          /opt/xeoncraft/deploy/backup-sqlite.sh pre-deploy
+
+          docker compose pull server
+          docker compose up -d --no-deps --wait server
+
+          if [[ "${CADDY_CHANGED}" == "true" ]]; then
+            docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+            docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+          fi
+          EOF
+      - name: Verify public server readiness
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 15); do
+            if curl --fail --silent --show-error --max-time 15 "${VPS_HEALTH_URL}" \
+              && curl --fail --silent --show-error --max-time 15 "${VPS_SERVER_INFO_URL}" | grep -q '"server_id"'; then
+              echo "VPS health check passed (${VPS_HEALTH_URL})"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "VPS health check failed after 15 attempts." >&2
+          exit 1
+
   publish-windows:
-    needs: verify
+    needs: [verify, verify-compose, deploy-server]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.verify-compose.result == 'success' && (needs.deploy-server.result == 'success' || needs.deploy-server.result == 'skipped') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6

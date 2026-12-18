@@ -18,6 +18,7 @@ use tauri::{
 pub(crate) const SETUP: &str = "setup";
 pub(crate) const MAIN: &str = "main";
 pub(crate) const SHELL: &str = "xeoncraft";
+const MAIN_SERVER: &str = "https://xeoncraft.tech";
 const TEST_SERVER: &str = "https://desktop-a4jgq5a.tailaf8c08.ts.net";
 
 struct Runtime {
@@ -55,6 +56,7 @@ fn setup_info(runtime: State<'_, Runtime>) -> Result<SetupInfo, NativeError> {
         origin: saved
             .filter(|origin| runtime.allowed(origin))
             .or_else(|| runtime.prefilled.clone()),
+        main_origin: MAIN_SERVER.to_owned(),
         test_origin: TEST_SERVER.to_owned(),
         locked: runtime.locked,
         startup_error: state.startup_error,
@@ -460,6 +462,12 @@ mod tests {
         } else {
             assert!(matches!(response, PermissionResponse::Default));
         }
+    }
+
+    #[test]
+    fn preset_server_origins_are_canonical_https() {
+        assert_eq!(probe::canonical_origin(MAIN_SERVER).unwrap(), MAIN_SERVER);
+        assert_eq!(probe::canonical_origin(TEST_SERVER).unwrap(), TEST_SERVER);
     }
 
     #[test]

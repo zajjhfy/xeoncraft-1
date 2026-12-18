@@ -8,10 +8,18 @@ import { activateServer, cancelSwitch, nativeMessage, probeServer, setupInfo } f
 import { AppUpdater } from "./app-updater";
 import { UpdateCompactBanner } from "./update-controls";
 
+type ServerChoice = "main" | "test" | "custom";
+
+function initialChoice(info: SetupInfo): ServerChoice {
+  if (!info.origin || info.origin === info.main_origin) return "main";
+  if (info.origin === info.test_origin) return "test";
+  return "custom";
+}
+
 export function Setup() {
   const [settings, setSettings] = useState<SetupInfo>();
   const [url, setUrl] = useState("");
-  const [custom, setCustom] = useState(false);
+  const [choice, setChoice] = useState<ServerChoice>("main");
   const [verified, setVerified] = useState<ProbeResult>();
   const [error, setError] = useState("");
   const [waiting, setWaiting] = useState(false);
@@ -26,10 +34,12 @@ export function Setup() {
     void setupInfo().then((info) => {
       setSettings(info);
       setUrl(info.origin ?? "");
-      setCustom(!!info.origin && info.origin !== info.test_origin);
+      setChoice(initialChoice(info));
       if (info.startup_error) setError(nativeMessage(info.startup_error));
     }).catch((failure: unknown) => setError(nativeMessage(failure)));
   }, []);
+
+  const custom = choice === "custom";
 
   async function check(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -40,7 +50,12 @@ export function Setup() {
       if (verified) {
         await activateServer(verified.origin);
       } else {
-        const result = await probeServer(custom ? url.trim() : settings.test_origin);
+        const target = choice === "main"
+          ? settings.main_origin
+          : choice === "test"
+            ? settings.test_origin
+            : url.trim();
+        const result = await probeServer(target);
         if (custom || settings.startup_error === "server_changed") setVerified(result);
         else await activateServer(result.origin);
       }
@@ -64,8 +79,8 @@ export function Setup() {
     }
   }
 
-  function choose(test: boolean) {
-    setCustom(!test);
+  function choose(next: ServerChoice) {
+    setChoice(next);
     setVerified(undefined);
     setError("");
   }
@@ -86,27 +101,30 @@ export function Setup() {
         </header>
         <form onSubmit={check} className="access-body space-y-3">
           <UpdateCompactBanner updater={updater} disabled={waiting} />
-          <div className="server-choice" aria-disabled="true">
+          <button type="button" className="server-choice" aria-pressed={choice === "main"}
+            disabled={!settings || waiting || (settings.locked && settings.origin !== settings.main_origin)}
+            onClick={() => choose("main")}>
             <img src={serverMark} alt="" width={36} height={36} />
-            <div><strong>Основной сервер</strong><small>Пока недоступен</small></div>
+            <span><strong>Основной сервер</strong><small>xeoncraft.tech</small></span>
             <span className="server-radio" aria-hidden="true" />
-          </div>
-          <button type="button" className="server-choice" aria-pressed={!custom}
-            disabled={!settings || waiting || (settings.locked && custom)} onClick={() => choose(true)}>
+          </button>
+          <button type="button" className="server-choice" aria-pressed={choice === "test"}
+            disabled={!settings || waiting || (settings.locked && settings.origin !== settings.test_origin)}
+            onClick={() => choose("test")}>
             <span className="server-choice-icon"><Hash size={18} aria-hidden="true" /></span>
             <span><strong>Тестовый сервер</strong><small>Подключение через Tailscale</small></span>
             <span className="server-radio" aria-hidden="true" />
           </button>
           {settings && !settings.locked && (
             <button type="button" className="custom-server" aria-expanded={custom} disabled={waiting}
-              onClick={() => choose(custom)}>Другой адрес</button>
+              onClick={() => choose(custom ? "main" : "custom")}>Другой адрес</button>
           )}
           {custom && (
             <label className="field">
               Адрес сервера
               <input
                 type="url" required spellCheck={false} autoComplete="url"
-                placeholder="https://host.example.ts.net" value={url}
+                placeholder="https://xeoncraft.tech" value={url}
                 disabled={settings?.locked || waiting}
                 onChange={(event) => {
                   setUrl(event.target.value);

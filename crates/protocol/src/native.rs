@@ -44,6 +44,7 @@ pub enum NativeError {
 #[derive(Debug, Serialize, Deserialize, TS)]
 pub struct SetupInfo {
     pub origin: Option<String>,
+    pub main_origin: String,
     pub test_origin: String,
     pub locked: bool,
     pub startup_error: Option<NativeError>,

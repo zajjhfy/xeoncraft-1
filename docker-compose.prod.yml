@@ -1,0 +1,6 @@
+# Production Compose override for VPS deployments using the prebuilt GHCR server image.
+# Set COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml in /opt/xeoncraft/.env.
+services:
+  server:
+    image: ${XEON_SERVER_IMAGE:-ghcr.io/zajjhfy/xeoncraft-server:latest}
+    build: !reset null

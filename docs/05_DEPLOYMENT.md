@@ -2,7 +2,7 @@
 
 ## Общий состав
 
-Один `docker-compose.yml` поднимает Axum, LiveKit и Caddy. Профиль выбирается конфигурацией из `.env` и файлами в `deploy/`. Для стабильного запуска фиксируются версии инструментов и образы. Служебный `deploy/.env.ci` содержит только тестовые значения, а `.env.example` документирует необходимые настройки.
+Один `docker-compose.yml` поднимает Axum, LiveKit и Caddy. Профиль выбирается конфигурацией из `.env` и файлами в `deploy/`. Для основного VPS поверх `docker-compose.yml` подключается оверлей [docker-compose.prod.yml](../docker-compose.prod.yml) (`COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml`), запускающий сервер из готового образа приватного GHCR (`ghcr.io/zajjhfy/xeoncraft-server`) без исходников Rust на хосте. Для стабильного запуска фиксируются версии инструментов и образы. Служебный `deploy/.env.ci` содержит только тестовые значения, `.env.example` документирует домашний профиль Tailscale, а [deploy/.env.vps.example](../deploy/.env.vps.example) — профиль основного VPS.
 
 Для именования интерфейса LiveKit нужен Docker Engine 28.0 или новее. Compose 2.33 или новее передаёт имя через параметр точки подключения сети. [Поддержка в Docker Engine](https://docs.docker.com/engine/release-notes/28/) · [Параметры Compose](https://docs.docker.com/reference/compose-file/container-spec/#driver_opts)
 
@@ -52,7 +52,7 @@ Compose именует интерфейс LiveKit в сети `edge` как `edg
    docker compose exec -T server xeoncraft-admin invite create --uses 2
    ```
 
-4. Собрать установщик. Запустить его на хосте и в ВМ. Выбрать «Тестовый сервер» для встроенного узла Tailscale или ввести свой HTTPS-адрес из `tailscale serve status` через «Другой адрес». Вход откроется в том же окне. Зарегистрировать два аккаунта по инвайту на два использования. Проверить каталог и восстановление сессии после закрытия и запуска.
+4. Собрать установщик. Запустить его на хосте и в ВМ. По умолчанию выбран «Основной сервер» (`https://xeoncraft.tech`); для локальной проверки выберите «Тестовый сервер» (встроенный узел Tailscale) или введите свой HTTPS-адрес из `tailscale serve status` через «Другой адрес». Вход откроется в том же окне. Зарегистрировать два аккаунта по инвайту на два использования. Проверить каталог и восстановление сессии после закрытия и запуска.
 
    ```powershell
    pnpm --dir apps/desktop/ui install --frozen-lockfile
@@ -104,16 +104,20 @@ HMR, если нужен для разработки UI, запускается 
 4. Скрыть первый клиент в трей и отправить сообщение со второго. Проверить одно системное уведомление. Затем отключить сеть первого клиента, отправить ещё одно сообщение и восстановить сеть. Сообщение должно появиться в истории. Для него системного уведомления быть не должно.
 5. Во вкладке «Голос» нажать «Проверить звук», убедиться в наличии тестового сигнала и реакции индикатора на речь. Во время активной проверки переключить режимы шумоподавления («Выкл», «Стандарт», «RNNoise») и сменить микрофон — убедиться, что изменения сразу отражаются и в loopback-звуке, и на индикаторе уровня. Убавить входящий звук и проверить его уровень у первого клиента. Убавить микрофон и проверить его уровень у второго клиента. Проверить переподключение и убедиться, что значения сохранились после перезапуска клиента.
 
-## Публичный профиль — домашний проброс или будущий VPS
+## Публичный профиль — основной VPS (`xeoncraft.tech`)
 
-Один публичный домен приложения обслуживает REST, прикладной WS и сигналинг LiveKit. Caddy получает доверенный сертификат. У хоста должен быть достижимый публичный адрес, а у домашнего профиля — проброс нужных портов роутера. На VPS те же порты разрешаются физическим или облачным межсетевым экраном. [Порты LiveKit](https://docs.livekit.io/transport/self-hosting/ports-firewall/) · [LiveKit на VM](https://docs.livekit.io/transport/self-hosting/vm/) · [Automatic HTTPS в Caddy](https://caddyserver.com/docs/automatic-https)
+Один публичный домен `xeoncraft.tech` обслуживает REST, прикладной WS и сигналинг LiveKit. Caddy получает доверенный сертификат автоматически по TLS-ALPN-01 на внешнем порту 443 (отображаемом на внутренний `8080`, без публикации порта 80). На VPS открываются только `22/tcp` (SSH), `443/tcp` (HTTPS/WSS), `7882/udp` (LiveKit ICE UDP mux) и `7881/tcp` (LiveKit ICE/TCP). [Порты LiveKit](https://docs.livekit.io/transport/self-hosting/ports-firewall/) · [LiveKit на VM](https://docs.livekit.io/transport/self-hosting/vm/) · [Automatic HTTPS в Caddy](https://caddyserver.com/docs/automatic-https)
 
-Для прямого входа Caddy на Linux с Docker Engine задайте в `.env` адреса своего узла и домен. В примере сертификат выпускается через TLS-ALPN на внешнем порту 443, который Compose отображает на внутренний 8080. `LIVEKIT_BIND_IP` должен принадлежать интерфейсу сервера. `LIVEKIT_NODE_IP` должен быть достижим с клиентских устройств. [Внутренний HTTPS-порт Caddy](https://caddyserver.com/docs/caddyfile/options#https-port) · [Настройка ACME в Caddy](https://caddyserver.com/docs/caddyfile/directives/tls)
+На основном VPS (Ubuntu 24.04, Docker Engine >= 28.0, Docker Compose >= 2.33) рабочий каталог — `/opt/xeoncraft`. Файл `/opt/xeoncraft/.env` (`chmod 600`, шаблон в [deploy/.env.vps.example](../deploy/.env.vps.example)) задаёт прямой профиль и образ из приватного GHCR, с отдельным случайным `LIVEKIT_API_SECRET`:
 
 ```dotenv
+COMPOSE_PROJECT_NAME=xeoncraft
+COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+XEON_SERVER_IMAGE=ghcr.io/zajjhfy/xeoncraft-server:latest
+
 XEON_CADDY_HOST=0.0.0.0
 XEON_CADDY_PORT=443
-CADDY_SITE=https://chat.example.org
+CADDY_SITE=https://xeoncraft.tech
 CADDY_INGRESS=direct
 CADDY_HTTPS_PORT=8080
 CADDY_TLS='tls {
@@ -121,19 +125,36 @@ CADDY_TLS='tls {
         disable_http_challenge
     }
 }'
+
+LIVEKIT_BIND_IP=<публичный IPv4 VPS>
+LIVEKIT_NODE_IP=<публичный IPv4 VPS>
+LIVEKIT_API_KEY=xeoncraft
+LIVEKIT_API_SECRET=<отдельный случайный секрет >= 32 символов>
 ```
+
+Для стабильной работы UDP-буферов LiveKit на хосте заданы параметры sysctl `/etc/sysctl.d/99-xeoncraft-livekit.conf` (`net.core.rmem_max=7500000`, `net.core.wmem_max=7500000`). Для скачивания обновлений из приватного GHCR на VPS выполняется одноразовый вход `docker login ghcr.io` с PAT, имеющим право `read:packages`.
+
+### Автоматический бэкап SQLite на VPS
+
+Скрипт [deploy/backup-sqlite.sh](../deploy/backup-sqlite.sh) создаёт согласованный проверенный снимок через `deploy/transfer.py backup` под блокировкой `flock` в `/opt/xeoncraft/backups/` (`chmod 700`, файлы `chmod 600`) и автоматически удаляет старые копии сверх лимита. На VPS настроено еженедельное задание `/etc/cron.d/xeoncraft-backup` (воскресенье, 03:30 UTC, хранятся последние 8 еженедельных копий):
+
+```text
+30 3 * * 0 root /opt/xeoncraft/deploy/backup-sqlite.sh weekly 8 >> /var/log/xeoncraft-backup.log 2>&1
+```
+
+Перед каждым автоматическим обновлением сервера через CI тот же скрипт запускается с префиксом `pre-deploy` (хранятся последние 10 предрелизных копий).
 
 В режиме `direct` лимитер входа использует фактический IP соединения с Caddy. Заголовки `X-Forwarded-For` и `X-Real-IP` клиента для этого лимитера игнорируются. Этот профиль предполагает прямой вход без внешнего прокси и сохранение IP клиента при публикации контейнерного порта. Профиль Tailscale использует `CADDY_INGRESS=tailscale` и существующую доверенную цепочку Serve.
 
 | Порт | Назначение |
 |---|---|
-| `443/tcp` | HTTPS и WSS приложения. При включённом TURN/TLS на общем IP — разбор TLS по SNI через Caddy Layer 4 и отдельное TURN-имя. |
-| `80/tcp` | HTTP-проверка ACME и редирект, если этот метод выпуска сертификата включён. |
-| `7882/udp` | ICE UDP mux. Сервер объявляет адрес, доступный извне. |
-| `7881/tcp` | ICE/TCP, если включён. |
+| `443/tcp` | HTTPS и WSS приложения (TLS-ALPN-01). При включённом TURN/TLS на общем IP — разбор TLS по SNI через Caddy Layer 4 и отдельное TURN-имя. |
+| `80/tcp` | Не публикуется при TLS-ALPN-01 (`disable_http_challenge`). Нужен только при включении HTTP-проверки ACME. |
+| `7882/udp` | ICE UDP mux. Сервер объявляет публичный IPv4 VPS. |
+| `7881/tcp` | ICE/TCP. |
 | `3478/udp` | TURN/UDP, если включён. |
 
-Проверить публичный DNS, достижимость портов снаружи, доступ из LAN при split DNS или hairpin NAT, если оба маршрута нужны, и двусторонний звук. Отдельный сценарий с заблокированным UDP подтверждает TURN/TLS по выбранной ICE-паре. При первом стабильном прототипе этот профиль допускается проверять на доступном тестовом стенде. Фактический переезд ожидает появления публичного узла и домена.
+После переезда локальный домашний сервер Tailscale и основной сервер на VPS работают независимо со своими томами и секретами. Отдельный сценарий с заблокированным UDP подтверждает необходимость TURN/TLS при появлении ограниченных сетей.
 
 ## Резервная копия, отсечка и перенос
 
@@ -209,27 +230,38 @@ docker compose up -d --no-deps --wait server
 
 ## Выпуск обновлений клиента
 
-Исходный код хранится в приватном репозитории `zajjhfy/xeoncraft-1`, а готовые установщики Windows (`*-setup.exe`), файлы подписей (`.sig`) и манифест `latest.json` публикуются в публичном репозитории `zajjhfy/xeoncraft-2` через [релизный workflow](../.github/workflows/release.yml).
+Исходный код хранится в приватном репозитории `zajjhfy/xeoncraft-1`. Релизный workflow [.github/workflows/release.yml](../.github/workflows/release.yml) объединяет проверку кода, автоматический деплой сервера на VPS через приватный GHCR (`ghcr.io/zajjhfy/xeoncraft-server`) и сборку/публикацию Windows-установщика (`*-setup.exe`, `.sig`, `latest.json`) в публичный репозиторий `zajjhfy/xeoncraft-2`.
 
-### Одноразовая настройка секретов в GitHub
+### Одноразовая настройка секретов в GitHub и на VPS
 
-В настройках приватного репозитория `zajjhfy/xeoncraft-1` (**Settings → Secrets and variables → Actions → Secrets**) задайте два секрета:
+В настройках приватного репозитория `zajjhfy/xeoncraft-1` (**Settings → Secrets and variables → Actions → Secrets**) задайте секреты:
 
-- `TAURI_SIGNING_PRIVATE_KEY` — содержимое приватного ключа подписи (локально генерируется в `.local/updater-signing/xeoncraft.key`, в Git не коммитится). Публичный ключ уже прописан в [tauri.conf.json](../apps/desktop/src-tauri/tauri.conf.json).
+- `TAURI_SIGNING_PRIVATE_KEY` — содержимое приватного ключа подписи клиента (локально генерируется в `.local/updater-signing/xeoncraft.key`, в Git не коммитится). Публичный ключ уже прописан в [tauri.conf.json](../apps/desktop/src-tauri/tauri.conf.json).
 - `RELEASES_REPO_TOKEN` — Personal Access Token с правами записи в публичный репозиторий `zajjhfy/xeoncraft-2` (`Contents: Read and write` для Fine-grained PAT или `public_repo` для Classic PAT).
+- `VPS_SSH_KEY` — приватный Ed25519 deploy-ключ для доступа GitHub Actions по SSH на основной VPS (его публичная часть добавлена в `/root/.ssh/authorized_keys` на VPS).
+- `VPS_SSH_KNOWN_HOSTS` — строка host key VPS (`ssh-keyscan -t ed25519 xeoncraft.tech`) для строгой проверки отпечатка хоста (`StrictHostKeyChecking=yes`).
 
-При необходимости предзаполнения адреса сервера в релизной сборке задайте `XEON_PREFILL_SERVER` (и при желании `XEON_LOCK_SERVER=1`) в **Settings → Secrets and variables → Actions → Variables**.
+При необходимости переопределения параметров подключения к VPS или предзаполнения адреса клиента задайте переменные в **Settings → Secrets and variables → Actions → Variables**: `VPS_HOST` (по умолчанию `xeoncraft.tech`), `VPS_USER` (по умолчанию `root`), `VPS_PORT` (по умолчанию `22`), `XEON_PREFILL_SERVER`, `XEON_LOCK_SERVER`.
+
+На самом VPS один раз выполните вход в приватный GHCR с Classic PAT (scope `read:packages`), чтобы `docker compose pull server` мог скачивать образы:
+
+```bash
+echo "<GHCR_READ_PAT>" | docker login ghcr.io -u zajjhfy --password-stdin
+```
 
 ### Порядок выпуска новой версии
 
-1. Если обновление меняет API сервера или добавляет миграции SQLite, сначала сделайте резервную копию и обновите сервер.
-2. Закоммитьте все рабочие правки и запустите из корня репозитория скрипт выпуска:
+1. Закоммитьте все рабочие правки и запустите из корня репозитория скрипт выпуска:
 
    ```powershell
    python deploy/release.py 0.9.1
    ```
 
    Скрипт проверит чистоту рабочей копии и отсутствие тега, обновит версию в [Cargo.toml](../Cargo.toml), [apps/desktop/ui/package.json](../apps/desktop/ui/package.json) и [Cargo.lock](../Cargo.lock), создаст коммит и тег `v0.9.1` и отправит их в `origin`. Для проверки без изменений доступен флаг `--dry-run`, для локального коммита без отправки — `--no-push`.
-3. Workflow `.github/workflows/release.yml` проверит совпадение версий и тега, прогонит все UI/Rust проверки, соберёт и подпишет NSIS-установщик Windows, сформирует `latest.json` и опубликует релиз в `zajjhfy/xeoncraft-2`. Новые пользователи скачивают установщик со страницы [Releases](https://github.com/zajjhfy/xeoncraft-2/releases/latest), а установленные клиенты получают уведомление и кнопку «Обновить».
+2. Workflow [.github/workflows/release.yml](../.github/workflows/release.yml) выполняет шаги последовательно:
+   - Проверяет совпадение версий и тега и прогоняет все обязательные проверки из [docs/AGENTS.md](AGENTS.md) (UI lint/typecheck/test/build, `cargo fmt`, `cargo clippy`, `cargo test`, `export-ts --check`, валидацию `docker-compose.yml` и `docker-compose.prod.yml`).
+   - Сравнивает `git diff` с прошлого релизного тега `v*`: если менялись серверные файлы (`crates/server/`, `crates/protocol/`, `deploy/server.Dockerfile`, `deploy/Caddyfile`, `deploy/livekit.yaml`, `docker-compose.yml`, `docker-compose.prod.yml`) или при ручном запуске `workflow_dispatch` включён флаг `force_server_deploy`, собирает и публикует образ `ghcr.io/zajjhfy/xeoncraft-server` (`:latest`, `:vX.Y.Z`, `:sha-...`), синхронизирует конфиги в `/opt/xeoncraft`, снимает предрелизный бэкап SQLite (`deploy/backup-sqlite.sh pre-deploy`), выполняет `docker compose pull server && docker compose up -d --no-deps --wait server` (не перезапуская LiveKit), при изменении `Caddyfile` мягко перезагружает Caddy и проверяет `https://xeoncraft.tech/health/ready` и `https://xeoncraft.tech/api/v1/server`.
+   - Если менялся только клиент (`apps/desktop/` и bump версии в корневом `Cargo.toml`/`Cargo.lock`), сборка и деплой сервера на VPS пропускаются.
+   - После успешного деплоя сервера (или сразу, если он пропущен) собирает и подписывает NSIS-установщик Windows, формирует `latest.json` и публикует релиз в `zajjhfy/xeoncraft-2`. Новые пользователи скачивают установщик со страницы [Releases](https://github.com/zajjhfy/xeoncraft-2/releases/latest), а установленные клиенты получают уведомление и кнопку «Обновить».
 
 

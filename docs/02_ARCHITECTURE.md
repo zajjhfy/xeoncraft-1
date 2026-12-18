@@ -2,7 +2,7 @@
 
 ## Компоненты
 
-В MVP работают один процесс Axum, одна локальная база SQLite и один узел LiveKit. Весь серверный стек размещается в одном `docker-compose.yml`. На первом этапе Docker работает на домашнем ПК, Tailscale предоставляет частный доступ с хоста, из гостевой ВМ и с устройств участников.
+В MVP работают один процесс Axum, одна локальная база SQLite и один узел LiveKit. Весь серверный стек размещается в одном `docker-compose.yml` (для VPS поверх него подключается оверлей [docker-compose.prod.yml](../docker-compose.prod.yml) с готовым образом сервера из GHCR). Основной сервер работает на публичном VPS (`https://xeoncraft.tech`) в прямом профиле Caddy, а домашний ПК с Tailscale остаётся независимым тестовым стендом для локальных проверок.
 
 ```mermaid
 flowchart LR
@@ -56,7 +56,7 @@ flowchart LR
 | Трей, хоткей, уведомления и права окон | [Нативный фон](../apps/desktop/src-tauri/src/background.rs), [окна и CSP](../apps/desktop/src-tauri/src/desktop.rs), [регистрация IPC](../apps/desktop/src-tauri/build.rs), [capabilities](../apps/desktop/src-tauri/capabilities), [фильтр уведомлений](../apps/desktop/ui/src/features/chat-notifications.ts). | [Тесты уведомлений](../apps/desktop/ui/src/features/chat-notifications.test.ts) и [ручная приёмка](05_DEPLOYMENT.md#приёмка-аудиоуправления-и-фона). |
 | Автообновление клиента | [Нативный updater](../apps/desktop/src-tauri/src/updater.rs), [конфигурация Tauri](../apps/desktop/src-tauri/tauri.conf.json), [модель обновлений UI](../apps/desktop/ui/src/features/app-updater.ts), [элементы обновления](../apps/desktop/ui/src/features/update-controls.tsx) и [релизный CI](../.github/workflows/release.yml). | [Тесты обновлений UI](../apps/desktop/ui/src/features/app-updater.test.ts), тесты `updater.rs` и [процедура выпуска](05_DEPLOYMENT.md#выпуск-обновлений-клиента). |
 | Экран сервера и внешний вид | [Вход React](../apps/desktop/ui/src/main.tsx), [экран сервера](../apps/desktop/ui/src/features/server.tsx), [UI-компоненты](../apps/desktop/ui/src/components/ui) и [стили](../apps/desktop/ui/src/style.css). | [Сценарии экрана сервера](#экран-сервера) и UI-проверки из [DoD](AGENTS.md#definition-of-done). |
-| Docker, HTTPS и перенос данных | [Compose](../docker-compose.yml), [Caddy](../deploy/Caddyfile), [LiveKit](../deploy/livekit.yaml), [модуль снимков](../crates/server/src/backup.rs) и [команда переноса](../deploy/transfer.py). | [Тесты копии](../crates/server/tests/backup.rs), [smoke переноса](../deploy/migration_smoke.py) и [CI](../.github/workflows/slice-one.yml). |
+| Docker, HTTPS и перенос данных | [Compose](../docker-compose.yml), [prod-оверлей VPS](../docker-compose.prod.yml), [Caddy](../deploy/Caddyfile), [LiveKit](../deploy/livekit.yaml), [модуль снимков](../crates/server/src/backup.rs), [команда переноса](../deploy/transfer.py) и [скрипт бэкапа](../deploy/backup-sqlite.sh). | [Тесты копии](../crates/server/tests/backup.rs), [smoke переноса](../deploy/migration_smoke.py), [CI](../.github/workflows/slice-one.yml) и [релизный CD](../.github/workflows/release.yml). |
 
 Сервер собирает зависимости и маршруты в точке запуска. Модуль владеет своей операцией и транзакцией, а смежные модули обращаются к его сервисному интерфейсу. `auth` создаёт и проверяет сессии, `channels` определяет доступные каналы, `messages` записывает и читает сообщения, `realtime` обслуживает подключения и публикует события, `voice` изолирует RoomService и подпись JWT. CLI использует те же операции доступа и модель хранения.
 
@@ -70,7 +70,7 @@ SQLite работает на локальном томе с WAL, внешним�
 
 | Режим | Поведение |
 |---|---|
-| Пользовательский, по умолчанию | Первый запуск показывает выбранный тестовый сервер Tailscale и недоступный основной. «Другой адрес» открывает ручной ввод. После подтверждения сохраняется один профиль. После выхода доступны вход на тот же сервер и шестерёнка выбора сервера. |
+| Пользовательский, по умолчанию | Первый запуск показывает выбранный по умолчанию основной сервер (`https://xeoncraft.tech`) и тестовый сервер Tailscale второй опцией. «Другой адрес» открывает ручной ввод. После подтверждения сохраняется один профиль. После выхода доступны вход на тот же сервер и шестерёнка выбора сервера. |
 | Предзаполненный | Первый запуск выбирает адрес из параметров сборки. Его можно отредактировать перед подтверждением или после выхода. |
 | Фиксированный | Адрес сборки обязателен. Элемент управления сменой адреса скрыт, команды Tauri применения другого адреса отклоняют запрос. |
 
@@ -169,4 +169,4 @@ HTTPS сигналинга и безопасный контекст микроф
 
 Доступ к микрофону ограничен рабочим окном с локальными ресурсами. На Windows и macOS решение принимает платформенный механизм разрешений. На Linux нативный обработчик разрешает запрос микрофона из рабочего окна, поскольку необработанный запрос WebKitGTK отклоняется. UI запрашивает микрофон при входе в комнату. Камера и захват экрана отклоняются. [Разрешение захвата WebKitGTK](https://webkitgtk.org/reference/webkit2gtk/2.41.3/class.UserMediaPermissionRequest.html)
 
-Будущий публичный профиль сохраняет один адрес приложения для API и сигналинга. Caddy получает сертификат для публичного имени, а медиа публикуется отдельно. TURN/TLS при необходимости использует отдельное TURN-имя и совместимую L4-маршрутизацию на общем порту. Сопоставление адресов, восстановление БД и смена клиентского адреса описаны в [05_DEPLOYMENT.md](05_DEPLOYMENT.md).
+Публичный профиль на основном VPS (`https://xeoncraft.tech`) сохраняет один адрес приложения для API и сигналинга. Caddy получает сертификат для публичного имени, а медиа публикуется отдельно. TURN/TLS при необходимости использует отдельное TURN-имя и совместимую L4-маршрутизацию на общем порту. Сопоставление адресов, восстановление БД, бэкапы, CD через GHCR и смена клиентского адреса описаны в [05_DEPLOYMENT.md](05_DEPLOYMENT.md).

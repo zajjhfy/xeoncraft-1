@@ -1,6 +1,6 @@
 # Xeoncraft
 
-Приватный десктопный клиент с текстовыми каналами, голосовыми комнатами и входом по инвайту. Серверный стек включает Axum, SQLite, LiveKit и Caddy. Основной сценарий домашнего доступа использует Tailscale.
+Приватный десктопный клиент с текстовыми каналами, голосовыми комнатами и входом по инвайту. Серверный стек включает Axum, SQLite, LiveKit и Caddy. Основной сервер работает на публичном VPS (`https://xeoncraft.tech`), а домашний стенд через Tailscale остаётся для локальных проверок.
 
 ## Собрать клиент
 
@@ -13,13 +13,13 @@ pnpm --dir apps/desktop/ui desktop:build
 
 Запускайте команды из корня репозитория. При стандартном каталоге сборки пакеты появляются в `target/release/bundle/`. Windows-установщик находится в подкаталоге `nsis/`.
 
-Автоматическая сборка и публикация обновлений Windows настроена в [релизном workflow](.github/workflows/release.yml) с выкладкой в публичный репозиторий `zajjhfy/xeoncraft-2`. Подробная инструкция приведена в [разделе выпуска обновлений](docs/05_DEPLOYMENT.md#выпуск-обновлений-клиента).
+Автоматический релизный конвейер настроен в [релизном workflow](.github/workflows/release.yml): при изменениях сервера он собирает и публикует образ в приватный GHCR (`ghcr.io/zajjhfy/xeoncraft-server`), обновляет основной VPS (`https://xeoncraft.tech`) с предварительным бэкапом SQLite и проверкой готовности, а затем собирает и публикует Windows-установщик в публичный репозиторий `zajjhfy/xeoncraft-2`. Подробная инструкция приведена в [разделе выпуска обновлений](docs/05_DEPLOYMENT.md#выпуск-обновлений-клиента).
 
 После обновления [логотипа экрана сервера](apps/desktop/ui/src/assets/xeoncraft-mark.svg) сгенерируйте иконки командой `pnpm --dir apps/desktop/ui exec tauri icon src/assets/xeoncraft-mark.svg --output ../../../.local/branding-icons`. Скопируйте оттуда `icon.png`, `icon.ico` и `icon.icns` в [каталог иконок Tauri](apps/desktop/src-tauri/icons).
 
 ## Запустить сервер
 
-Начните с [.env.example](.env.example). Настройка адресов, первый инвайт, персональный вход и операции с SQLite описаны в руководстве по развёртыванию. [Первый запуск через Tailscale](docs/05_DEPLOYMENT.md#первый-запуск-на-windows-через-tailscale) · [Резервная копия и перенос](docs/05_DEPLOYMENT.md#резервная-копия-отсечка-и-перенос)
+Для локального тестового стенда через Tailscale начните с [.env.example](.env.example). Для основного VPS с готовым образом из GHCR используются [docker-compose.prod.yml](docker-compose.prod.yml), [deploy/.env.vps.example](deploy/.env.vps.example) и [deploy/backup-sqlite.sh](deploy/backup-sqlite.sh). Настройка адресов, первый инвайт, персональный вход, автодеплой и операции с SQLite описаны в руководстве по развёртыванию. [Основной VPS](docs/05_DEPLOYMENT.md#публичный-профиль--основной-vps-xeoncrafttech) · [Первый запуск через Tailscale](docs/05_DEPLOYMENT.md#первый-запуск-на-windows-через-tailscale) · [Резервная копия и перенос](docs/05_DEPLOYMENT.md#резервная-копия-отсечка-и-перенос)
 
 ## Продолжить работу
 
