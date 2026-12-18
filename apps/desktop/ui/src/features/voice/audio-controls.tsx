@@ -204,13 +204,24 @@ export function AudioControls({
 
 function AudioTest({ view, call }: { view: ReturnType<VoiceCall["getView"]>; call: VoiceCall }) {
   const sessionRef = useRef<MicrophoneTest | null>(null);
+  const restoreDeafenRef = useRef(false);
   const [state, setState] = useState<MicrophoneTestView>(idleMicrophoneTestView);
 
   useEffect(() => () => {
     const session = sessionRef.current;
     sessionRef.current = null;
     session?.stop();
-  }, []);
+    if (restoreDeafenRef.current) {
+      restoreDeafenRef.current = false;
+      void call.setDeafened(false);
+    }
+  }, [call]);
+
+  function restoreDeafen() {
+    if (!restoreDeafenRef.current) return;
+    restoreDeafenRef.current = false;
+    void call.setDeafened(false);
+  }
 
   useEffect(() => {
     sessionRef.current?.setVolumes(view.volumes);
@@ -232,8 +243,10 @@ function AudioTest({ view, call }: { view: ReturnType<VoiceCall["getView"]>; cal
     if (sessionRef.current?.isActive()) {
       sessionRef.current.stop();
       sessionRef.current = null;
+      restoreDeafen();
       return;
     }
+    restoreDeafenRef.current = !call.getView().deafened;
     void call.setDeafened(true);
     const session = new MicrophoneTest(
       {
@@ -250,6 +263,7 @@ function AudioTest({ view, call }: { view: ReturnType<VoiceCall["getView"]>; cal
     void session.start().finally(() => {
       if (sessionRef.current === session && !session.isActive()) {
         sessionRef.current = null;
+        restoreDeafen();
       }
     });
   }
