@@ -59,13 +59,13 @@ pub(crate) fn setup(app: &App) {
 }
 
 fn install_tray(app: &App) -> tauri::Result<MenuItem<Wry>> {
-    let open = MenuItem::with_id(app, SHOW, "Открыть Xeoncraft", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, SHOW, "Открыть xeoncraft", true, None::<&str>)?;
     let microphone = MenuItem::with_id(app, MUTE, "Выключить микрофон", false, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT, "Завершить работу", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &microphone, &quit])?;
     let tray = TrayIconBuilder::with_id(TRAY)
         .menu(&menu)
-        .tooltip("Xeoncraft")
+        .tooltip("xeoncraft")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             SHOW => show_window(app),
@@ -93,7 +93,7 @@ fn install_tray(app: &App) -> tauri::Result<MenuItem<Wry>> {
     Ok(microphone)
 }
 
-fn show_window(app: &AppHandle) {
+pub(crate) fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_window(SHELL) {
         let _ = window.show();
         let _ = window.unminimize();
@@ -416,7 +416,7 @@ pub(crate) fn notify_chat_message(
         .app_handle()
         .notification()
         .builder()
-        .title("Xeoncraft")
+        .title("xeoncraft")
         .body(body)
         .show()
         .map_err(|_| NativeError::Notification)

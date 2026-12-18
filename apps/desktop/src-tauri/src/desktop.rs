@@ -364,6 +364,9 @@ async fn start(app: AppHandle, saved: Option<SavedProfile>) -> Result<(), Native
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            background::show_window(app);
+        }))
         .plugin(tauri_plugin_notification::init())
         .on_window_event(background::window_event)
         .setup(|app| {
@@ -394,7 +397,7 @@ pub fn run() {
                 }),
             });
             WindowBuilder::new(app, SHELL)
-                .title("Xeoncraft")
+                .title(app.package_info().name.as_str())
                 .inner_size(980.0, 660.0)
                 .min_inner_size(570.0, 490.0)
                 .visible(false)

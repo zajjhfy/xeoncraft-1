@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Xeoncraft использует микрофон, когда вы входите в голосовой канал.</string>
+  <string>xeoncraft использует микрофон, когда вы входите в голосовой канал.</string>
 </dict>
 </plist>

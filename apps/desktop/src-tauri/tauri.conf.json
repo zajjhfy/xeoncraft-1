@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Xeoncraft",
+  "productName": "xeoncraft",
   "identifier": "app.xeoncraft.desktop",
   "build": {
     "beforeBuildCommand": "pnpm build",

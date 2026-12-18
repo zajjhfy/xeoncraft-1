@@ -13,6 +13,8 @@ pnpm --dir apps/desktop/ui desktop:build
 
 Запускайте команды из корня репозитория. При стандартном каталоге сборки пакеты появляются в `target/release/bundle/`. Windows-установщик находится в подкаталоге `nsis/`.
 
+После обновления [логотипа экрана сервера](apps/desktop/ui/src/assets/xeoncraft-mark.svg) сгенерируйте иконки командой `pnpm --dir apps/desktop/ui exec tauri icon src/assets/xeoncraft-mark.svg --output ../../../.local/branding-icons`. Скопируйте оттуда `icon.png`, `icon.ico` и `icon.icns` в [каталог иконок Tauri](apps/desktop/src-tauri/icons).
+
 ## Запустить сервер
 
 Начните с [.env.example](.env.example). Настройка адресов, первый инвайт, персональный вход и операции с SQLite описаны в руководстве по развёртыванию. [Первый запуск через Tailscale](docs/05_DEPLOYMENT.md#первый-запуск-на-windows-через-tailscale) · [Резервная копия и перенос](docs/05_DEPLOYMENT.md#резервная-копия-отсечка-и-перенос)

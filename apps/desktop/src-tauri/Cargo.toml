@@ -16,6 +16,7 @@ serde_json.workspace = true
 tauri = { version = "2", features = ["tray-icon", "unstable"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
+tauri-plugin-single-instance = "2"
 tempfile = "3"
 url = "2"
 
