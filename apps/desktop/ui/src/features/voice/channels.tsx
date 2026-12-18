@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronUp, Headphones, HeadphoneOff, Mic, MicOff, Plus, Settings, Volume2 } from "lucide-react";
+import { AudioLines, Check, ChevronDown, ChevronUp, Headphones, HeadphoneOff, Mic, MicOff, Plus, Settings, Signal, Volume2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatConnection } from "../../api/realtime";
 import { Button } from "../../components/ui/button";
@@ -7,6 +7,8 @@ import { onToggleDeafen, onToggleMicrophone, setTrayMicrophone } from "../../nat
 import { ServerAvatar } from "../server-avatar";
 import { useSession } from "../session";
 import { VoiceCall } from "./call";
+import { noiseSuppressionModes } from "./noise-suppression";
+import type { NoiseSuppressionMode } from "./noise-suppression";
 
 export function useVoiceRooms(connection: ChatConnection, profile: ServerProfile, token: string) {
   const expire = useSession((state) => state.expireSession);
@@ -136,34 +138,190 @@ export function VoiceChannels({ channels, voice, members, disabled, onCreate, on
   );
 }
 
+const noiseShortLabels: Record<NoiseSuppressionMode, string> = {
+  rnnoise: "RNNoise",
+  standard: "Стандарт",
+  off: "Выкл",
+};
+
+function pingQuality(connected: boolean, pingMs: number | undefined): "good" | "fair" | "poor" | "pending" {
+  if (!connected || pingMs === undefined) return "pending";
+  if (pingMs < 80) return "good";
+  if (pingMs < 180) return "fair";
+  return "poor";
+}
+
+function VoiceNoiseMenu({ voice, anchor, trigger, disabled, close }: {
+  voice: VoiceRooms;
+  anchor: HTMLElement;
+  trigger: HTMLButtonElement;
+  disabled: boolean;
+  close: () => void;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  const { call, callView } = voice;
+  const { audio, noiseSuppression, noiseSuppressionStorageError, phase } = callView;
+  const selectionDisabled = disabled || Boolean(audio?.busy) || phase !== "connected";
+
+  useLayoutEffect(() => {
+    const element = panel.current;
+    if (!element) return;
+    function position() {
+      if (!element || !anchor.isConnected) return;
+      const bounds = anchor.getBoundingClientRect();
+      const { offsetWidth: width, offsetHeight: height } = element;
+      const left = Math.max(8, Math.min(bounds.right - width, window.innerWidth - width - 8));
+      const preferredTop = bounds.top - height - 8;
+      const top = preferredTop >= 8
+        ? preferredTop
+        : Math.min(bounds.bottom + 8, window.innerHeight - height - 8);
+      element.style.left = `${left}px`;
+      element.style.top = `${Math.max(8, top)}px`;
+    }
+    function dismiss(event: PointerEvent) {
+      if (event.target instanceof Node && !element?.contains(event.target) && !anchor.contains(event.target)) {
+        close();
+      }
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.stopPropagation();
+      close();
+      trigger.focus();
+    }
+    position();
+    element.focus();
+    const observer = new ResizeObserver(position);
+    observer.observe(element);
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }, [anchor, close, trigger]);
+
+  return (
+    <div
+      ref={panel}
+      className="voice-quick-popover"
+      role="dialog"
+      aria-label="Шумоподавление микрофона"
+      tabIndex={-1}
+    >
+      <div className="voice-quick-section">
+        <p className="voice-quick-heading">Шумоподавление</p>
+        <div className="voice-device-list" role="menu" aria-label="Режим шумоподавления">
+          {[...noiseSuppressionModes].reverse().map(({ value, label }) => {
+            const selected = value === noiseSuppression;
+            return (
+              <button
+                key={value}
+                type="button"
+                className="voice-device-option"
+                role="menuitemradio"
+                aria-checked={selected}
+                disabled={selectionDisabled}
+                title={label}
+                onClick={() => { void call.selectNoiseSuppression(value); }}
+              >
+                <span className="voice-device-label">{label}</span>
+                {selected && <Check size={14} className="voice-device-check" aria-hidden="true" />}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      {noiseSuppressionStorageError && (
+        <p className="error voice-quick-error" role="alert">Не удалось сохранить шумоподавление.</p>
+      )}
+      {audio?.noiseSuppressionError && (
+        <p className="notice voice-quick-error" role="status">{audio.noiseSuppressionError}</p>
+      )}
+    </div>
+  );
+}
+
 export function VoiceCallStatus({ voice, channels, disabled }: {
   voice: VoiceRooms;
   channels: Channel[];
   disabled: boolean;
 }) {
   const { call, callView } = voice;
-  const { phase, ice, playbackBlocked } = callView;
+  const { phase, pingMs, playbackBlocked, noiseSuppression, audio } = callView;
+  const [noiseMenu, setNoiseMenu] = useState<{ anchor: HTMLElement; trigger: HTMLButtonElement } | null>(null);
+  const closeNoiseMenu = useCallback(() => setNoiseMenu(null), []);
+
   if (phase === "idle") return null;
   const name = channels.find(({ id }) => id === callView.channelId)?.name;
+  const connected = phase === "connected";
+  const quality = pingQuality(connected, pingMs);
+  const pingText = connected && pingMs !== undefined ? `${pingMs} мс` : "— мс";
+  const pingLabel = connected && pingMs !== undefined
+    ? `Пинг: ${pingMs} мс`
+    : phase === "reconnecting"
+      ? "Переподключение голосового канала"
+      : "Измерение задержки соединения";
+  const currentNoiseLabel = noiseSuppressionModes.find(({ value }) => value === noiseSuppression)?.label
+    ?? noiseShortLabels[noiseSuppression];
+  const noiseDisabled = disabled || Boolean(audio?.busy) || !connected;
+
   return (
     <section className="voice-call" aria-label="Голос">
       <div className="voice-call-heading">
-        <span className="presence-dot" data-active={phase === "connected"} aria-hidden="true" />
+        <span className="presence-dot" data-active={connected} aria-hidden="true" />
         <strong className="truncate" title={name}>{name}</strong>
         <Button
           variant="ghost" className="voice-leave" aria-label="Выйти из голосового"
           disabled={disabled || phase === "leaving"} onClick={call.leave}
         >Выйти</Button>
       </div>
-      <p className="voice-status" role="status">{{
-        joining: "Подключаем голос…", connected: "В голосовом канале",
-        reconnecting: "Переподключаем голос…", leaving: "Выходим…",
-      }[phase]}</p>
-      {phase === "connected" && ice && (
-        <p className="voice-status" title="Выбранная пара ICE">ICE · {ice}</p>
-      )}
-      {phase === "connected" && playbackBlocked && (
+      <div className="voice-call-controls">
+        <span
+          className="voice-ping"
+          data-quality={quality}
+          role="status"
+          title={pingLabel}
+          aria-label={pingLabel}
+        >
+          <Signal size={13} aria-hidden="true" />
+          <span>{pingText}</span>
+        </span>
+        <button
+          type="button"
+          className="voice-noise-trigger"
+          data-active={noiseSuppression !== "off" ? "true" : undefined}
+          aria-label={`Шумоподавление: ${currentNoiseLabel}`}
+          title={`Шумоподавление: ${currentNoiseLabel}`}
+          aria-haspopup="dialog"
+          aria-expanded={connected && noiseMenu !== null}
+          disabled={noiseDisabled}
+          onClick={(event) => {
+            const trigger = event.currentTarget;
+            setNoiseMenu((current) => (current ? null : { anchor: trigger, trigger }));
+          }}
+        >
+          <AudioLines size={13} aria-hidden="true" />
+          <span>{noiseShortLabels[noiseSuppression]}</span>
+          <ChevronUp size={11} aria-hidden="true" />
+        </button>
+      </div>
+      {connected && playbackBlocked && (
         <Button variant="ghost" className="voice-play" onClick={call.play}>Разрешить звук</Button>
+      )}
+      {connected && noiseMenu && (
+        <VoiceNoiseMenu
+          voice={voice}
+          anchor={noiseMenu.anchor}
+          trigger={noiseMenu.trigger}
+          disabled={disabled}
+          close={closeNoiseMenu}
+        />
       )}
     </section>
   );

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpError, voiceToken } from "../../api/client";
-import { VoiceCall, selectedIcePair } from "./call";
+import { VoiceCall, connectionPingMs, selectedIcePair } from "./call";
 
 const fake = vi.hoisted(() => ({
   microphone: {
@@ -162,6 +162,28 @@ describe("voice call", () => {
     ]) as unknown as RTCStatsReport;
     expect(selectedIcePair(report)).toBe("UDP · host → srflx");
     expect(selectedIcePair(undefined)).toBeUndefined();
+  });
+
+  it("extracts connection ping in milliseconds from selected candidate pair or remote inbound stats", async () => {
+    const pairReport = new Map([
+      ["transport", { type: "transport", selectedCandidatePairId: "pair" }],
+      ["pair", { type: "candidate-pair", currentRoundTripTime: 0.0236 }],
+    ]) as unknown as RTCStatsReport;
+    expect(connectionPingMs(pairReport)).toBe(24);
+
+    const fallbackReport = new Map([
+      ["inbound", { type: "remote-inbound-rtp", roundTripTime: 0.0482 }],
+    ]) as unknown as RTCStatsReport;
+    expect(connectionPingMs(fallbackReport)).toBe(48);
+    expect(connectionPingMs(undefined)).toBeUndefined();
+
+    fake.microphone.getRTCStatsReport.mockResolvedValue(pairReport);
+    const call = new VoiceCall(profile, "session", vi.fn());
+    await call.join("room");
+    await vi.waitFor(() => expect(call.getView().pingMs).toBe(24));
+    fake.handlers.get("reconnecting")?.();
+    expect(call.getView().pingMs).toBeUndefined();
+    await call.leave();
   });
 
   it("toggles global mute/deafen outside a call, couples deafen to mute, and applies state on join", async () => {

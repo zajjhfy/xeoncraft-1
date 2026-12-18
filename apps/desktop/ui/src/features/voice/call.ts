@@ -18,6 +18,7 @@ type CallView = {
   error?: string;
   playbackBlocked?: boolean;
   ice?: string;
+  pingMs?: number;
   audio?: AudioView;
 };
 
@@ -70,17 +71,39 @@ function saveDevices(devices: SavedDevices): void {
   }
 }
 
-export function selectedIcePair(stats: RTCStatsReport | undefined): string | undefined {
+function selectedCandidatePair(stats: RTCStatsReport | undefined) {
   if (!stats) return undefined;
   const rows = [...stats.values()];
   const transport = rows.find((row) => row.type === "transport" && row.selectedCandidatePairId);
-  const pair = transport ? stats.get(transport.selectedCandidatePairId)
+  return transport ? stats.get(transport.selectedCandidatePairId)
     : rows.find((row) => row.type === "candidate-pair" && row.nominated && row.state === "succeeded");
-  if (!pair) return undefined;
+}
+
+export function selectedIcePair(stats: RTCStatsReport | undefined): string | undefined {
+  const pair = selectedCandidatePair(stats);
+  if (!stats || !pair) return undefined;
   const local = stats.get(pair.localCandidateId);
   const remote = stats.get(pair.remoteCandidateId);
   if (!local?.protocol || !local.candidateType || !remote?.candidateType) return undefined;
   return `${local.protocol.toUpperCase()} · ${local.candidateType} → ${remote.candidateType}`;
+}
+
+export function connectionPingMs(stats: RTCStatsReport | undefined): number | undefined {
+  if (!stats) return undefined;
+  const pair = selectedCandidatePair(stats);
+  const pairRtt = typeof pair?.currentRoundTripTime === "number" ? pair.currentRoundTripTime : undefined;
+  if (pairRtt !== undefined && Number.isFinite(pairRtt) && pairRtt >= 0) {
+    return Math.round(pairRtt * 1000);
+  }
+  const rows = [...stats.values()];
+  const remoteInbound = rows.find(
+    (row) => row.type === "remote-inbound-rtp"
+      && typeof row.roundTripTime === "number"
+      && Number.isFinite(row.roundTripTime)
+      && row.roundTripTime >= 0,
+  );
+  if (remoteInbound) return Math.round(remoteInbound.roundTripTime * 1000);
+  return undefined;
 }
 
 function callError(error: unknown): string {
@@ -164,7 +187,7 @@ export class VoiceCall {
     this.current = call;
     this.update({ phase: "joining", channelId });
     const reconnecting = () => {
-      if (!signal.aborted) this.update({ ...this.view, phase: "reconnecting", ice: undefined });
+      if (!signal.aborted) this.update({ ...this.view, phase: "reconnecting", ice: undefined, pingMs: undefined });
     };
     room
       .on(RoomEvent.TrackSubscribed, (track) => {
@@ -183,7 +206,7 @@ export class VoiceCall {
         if (!signal.aborted) {
           this.update({ ...this.view, phase: "connected" });
           void audio.reconnect();
-          void this.refreshIce(call);
+          void this.refreshStats(call);
         }
       })
       .on(RoomEvent.Disconnected, () => {
@@ -232,8 +255,8 @@ export class VoiceCall {
       await audio.start(microphone, mutedForSetup);
       signal.throwIfAborted();
       this.update({ ...this.view, phase: "connected", channelId, playbackBlocked: !room.canPlaybackAudio });
-      call.stats = setInterval(() => { void this.refreshIce(call); }, 3000);
-      void this.refreshIce(call);
+      call.stats = setInterval(() => { void this.refreshStats(call); }, 2000);
+      void this.refreshStats(call);
     } catch (error) {
       if (signal.aborted) return;
       if (error instanceof HttpError && error.status === 401) {
@@ -354,12 +377,15 @@ export class VoiceCall {
     this.update(error ? { phase: "idle", channelId: call.channelId, error } : IDLE);
   }
 
-  private async refreshIce(call: Call) {
+  private async refreshStats(call: Call) {
     try {
       const stats = await call.microphone?.getRTCStatsReport();
       if (!call.scope.signal.aborted && this.view.phase === "connected") {
         const ice = selectedIcePair(stats);
-        if (ice !== this.view.ice) this.update({ ...this.view, ice });
+        const pingMs = connectionPingMs(stats);
+        if (ice !== this.view.ice || pingMs !== this.view.pingMs) {
+          this.update({ ...this.view, ice, pingMs });
+        }
       }
     } catch {
       // Stats may be unavailable while a peer connection is being replaced.
