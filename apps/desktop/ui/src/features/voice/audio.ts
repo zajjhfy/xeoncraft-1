@@ -1,13 +1,14 @@
 import { Room, supportsAudioOutputSelection } from "livekit-client";
 import type { LocalAudioTrack, RemoteTrack } from "livekit-client";
-import { MicrophoneGain } from "./microphone-gain";
+import {
+  applyMicrophoneGain, applyMicrophoneNoiseSuppression, DEFAULT_AUDIO_DEVICE,
+  NOISE_SUPPRESSION_ERROR, RNNOISE_FALLBACK, setWebRtcSuppression, updateMicrophoneGain,
+} from "./microphone-pipeline";
 import type { NoiseSuppressionMode } from "./noise-suppression";
 
+export { DEFAULT_AUDIO_DEVICE };
 export type DeviceKind = "audioinput" | "audiooutput";
 export type AudioDevice = { id: string; label: string };
-export const DEFAULT_AUDIO_DEVICE = "default";
-const NOISE_SUPPRESSION_ERROR = "Не удалось применить выбранное шумоподавление.";
-const RNNOISE_FALLBACK = "RNNoise недоступно. Используется стандартное шумоподавление (WebRTC).";
 
 export type AudioView = {
   muted: boolean;
@@ -164,10 +165,7 @@ export class VoiceAudio {
     if (this.signal.aborted) return;
     for (const element of this.elements.values()) element.volume = volumes.output / 100;
     if (applyMicrophone && this.microphone) {
-      const processor = this.microphone.getProcessor();
-      if (processor && "setGain" in processor && typeof processor.setGain === "function") {
-        processor.setGain(volumes.microphone / 100);
-      } else {
+      if (!updateMicrophoneGain(this.microphone, volumes.microphone)) {
         void this.enqueue(() => this.applyMicrophoneGain(), "Не удалось изменить громкость микрофона.");
       }
     }
@@ -277,69 +275,27 @@ export class VoiceAudio {
   private async applyNoiseSuppression() {
     const microphone = this.microphone;
     if (!microphone || this.signal.aborted) return;
-    if (this.noiseSuppression !== "rnnoise") {
-      await this.setWebRtcSuppression(microphone, this.noiseSuppression === "standard");
-      this.update({ noiseSuppressionError: undefined });
-      return;
-    }
-    try {
-      if (microphone.getProcessor()?.name !== "rnnoise") {
-        const { RnnoiseProcessor } = await import("./rnnoise");
-        const processor = await RnnoiseProcessor.create(this.signal, () => {
-          void this.enqueue(async () => {
-            if (this.noiseSuppression === "rnnoise" && microphone.getProcessor() === processor) {
-              await this.setWebRtcSuppression(microphone, true);
-              this.update({ noiseSuppressionError: RNNOISE_FALLBACK });
-            }
-          }, NOISE_SUPPRESSION_ERROR);
-        });
-        this.signal.throwIfAborted();
-        processor.setGain(this.volumes.microphone / 100);
-        await microphone.setProcessor(processor);
-      }
-      this.signal.throwIfAborted();
-      await this.setCaptureSuppression(microphone, false);
-      this.update({ noiseSuppressionError: undefined });
-    } catch {
-      this.signal.throwIfAborted();
-      await this.setWebRtcSuppression(microphone, true);
-      this.update({ noiseSuppressionError: RNNOISE_FALLBACK });
-    }
-  }
-
-  private async setWebRtcSuppression(microphone: LocalAudioTrack, enabled: boolean) {
-    await this.setCaptureSuppression(microphone, enabled);
-    this.signal.throwIfAborted();
-    if (microphone.getProcessor()?.name === "rnnoise") await microphone.stopProcessor();
-    await this.applyMicrophoneGain();
+    const notice = await applyMicrophoneNoiseSuppression({
+      microphone,
+      mode: this.noiseSuppression,
+      microphoneVolume: this.volumes.microphone,
+      signal: this.signal,
+      onRuntimeFallback: (processor) => {
+        void this.enqueue(async () => {
+          if (this.noiseSuppression === "rnnoise" && microphone.getProcessor() === processor) {
+            await setWebRtcSuppression(microphone, true, this.volumes.microphone, this.signal);
+            this.update({ noiseSuppressionError: RNNOISE_FALLBACK });
+          }
+        }, NOISE_SUPPRESSION_ERROR);
+      },
+    });
+    this.update({ noiseSuppressionError: notice });
   }
 
   private async applyMicrophoneGain() {
     const microphone = this.microphone;
     if (!microphone || this.signal.aborted) return;
-    const processor = microphone.getProcessor();
-    const gain = this.volumes.microphone / 100;
-    if (processor && "setGain" in processor && typeof processor.setGain === "function") {
-      processor.setGain(gain);
-    } else if (!processor && gain !== 1) {
-      await microphone.setProcessor(new MicrophoneGain(gain));
-    }
-  }
-
-  private async setCaptureSuppression(microphone: LocalAudioTrack, enabled: boolean) {
-    const previous = microphone.constraints;
-    const next = { ...previous, noiseSuppression: enabled };
-    if (previous.noiseSuppression !== enabled) await microphone.applyConstraints(next);
-    this.signal.throwIfAborted();
-    const active = microphone.getSourceTrackSettings().noiseSuppression;
-    // Chromium can accept applyConstraints while keeping the original audio processing.
-    if (active === undefined || active === enabled) return;
-    try {
-      await microphone.restartTrack(next);
-    } catch (error) {
-      if (!this.signal.aborted) await microphone.restartTrack({ ...previous }).catch(() => undefined);
-      throw error;
-    }
+    await applyMicrophoneGain(microphone, this.volumes.microphone, this.signal);
   }
 
   private async setOutput(id: string) {

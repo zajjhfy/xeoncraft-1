@@ -4,6 +4,8 @@ import { Button } from "../../components/ui/button";
 import type { VoiceShortcuts } from "../../generated/protocol";
 import type { VolumeLevels } from "./audio";
 import type { VoiceCall } from "./call";
+import { idleMicrophoneTestView, MicrophoneTest } from "./microphone-test";
+import type { MicrophoneTestView } from "./microphone-test";
 import { noiseSuppressionModes } from "./noise-suppression";
 import {
   captureShortcutFromEvent, defaultVoiceShortcuts, formatShortcut,
@@ -201,95 +203,70 @@ export function AudioControls({
 }
 
 function AudioTest({ view, call }: { view: ReturnType<VoiceCall["getView"]>; call: VoiceCall }) {
-  const active = useRef<AbortController>(null);
-  const micGainRef = useRef<GainNode | null>(null);
-  const outputGainRef = useRef<GainNode | null>(null);
-  const [testing, setTesting] = useState(false);
-  const [meter, setMeter] = useState(0);
-  const [error, setError] = useState("");
-  useEffect(() => () => active.current?.abort(), []);
+  const sessionRef = useRef<MicrophoneTest | null>(null);
+  const [state, setState] = useState<MicrophoneTestView>(idleMicrophoneTestView);
+
+  useEffect(() => () => {
+    const session = sessionRef.current;
+    sessionRef.current = null;
+    session?.stop();
+  }, []);
 
   useEffect(() => {
-    if (micGainRef.current) micGainRef.current.gain.value = view.volumes.microphone / 100;
-  }, [view.volumes.microphone]);
+    sessionRef.current?.setVolumes(view.volumes);
+  }, [view.volumes]);
 
   useEffect(() => {
-    if (outputGainRef.current) outputGainRef.current.gain.value = view.volumes.output / 100;
-  }, [view.volumes.output]);
+    void sessionRef.current?.setNoiseSuppression(view.noiseSuppression);
+  }, [view.noiseSuppression]);
 
-  async function test() {
-    if (active.current) {
-      active.current.abort();
+  useEffect(() => {
+    void sessionRef.current?.setInput(view.input);
+  }, [view.input]);
+
+  useEffect(() => {
+    void sessionRef.current?.setOutput(view.output);
+  }, [view.output]);
+
+  function toggleTest() {
+    if (sessionRef.current?.isActive()) {
+      sessionRef.current.stop();
+      sessionRef.current = null;
       return;
     }
     void call.setDeafened(true);
-    const controller = new AbortController();
-    const { signal } = controller;
-    active.current = controller;
-    setTesting(true);
-    setError("");
-    let context: AudioContext | undefined;
-    let stream: MediaStream | undefined;
-    let frame = 0;
-    try {
-      context = new AudioContext();
-      await context.resume();
-      const input = view.input;
-      stream = await navigator.mediaDevices.getUserMedia({ audio: {
-        deviceId: input && input !== "default" ? { exact: input } : undefined,
-        noiseSuppression: view.noiseSuppression === "standard",
-      } });
-      signal.throwIfAborted();
-      const output = view.output;
-      if (output && output !== "default" && "setSinkId" in context && typeof context.setSinkId === "function") {
-        await context.setSinkId(output);
+    const session = new MicrophoneTest(
+      {
+        input: view.input,
+        output: view.output,
+        noiseSuppression: view.noiseSuppression,
+        volumes: view.volumes,
+      },
+      (next) => {
+        if (sessionRef.current === session) setState(next);
+      },
+    );
+    sessionRef.current = session;
+    void session.start().finally(() => {
+      if (sessionRef.current === session && !session.isActive()) {
+        sessionRef.current = null;
       }
-      signal.throwIfAborted();
-      const source = context.createMediaStreamSource(stream);
-      const micGain = context.createGain();
-      micGain.gain.value = view.volumes.microphone / 100;
-      const analyser = context.createAnalyser();
-      const outputGain = context.createGain();
-      outputGain.gain.value = view.volumes.output / 100;
-      micGainRef.current = micGain;
-      outputGainRef.current = outputGain;
-      source.connect(micGain).connect(analyser).connect(outputGain).connect(context.destination);
-
-      const samples = new Float32Array(analyser.fftSize);
-      function measure() {
-        analyser.getFloatTimeDomainData(samples);
-        const rms = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
-        setMeter(Math.min(1, rms * 6));
-        frame = requestAnimationFrame(measure);
-      }
-      measure();
-      await new Promise<void>((resolve) => {
-        signal.addEventListener("abort", () => resolve(), { once: true });
-      });
-    } catch {
-      if (!signal.aborted) setError("Не удалось проверить звук. Проверьте устройства и разрешение микрофона.");
-    } finally {
-      cancelAnimationFrame(frame);
-      micGainRef.current = null;
-      outputGainRef.current = null;
-      stream?.getTracks().forEach((track) => track.stop());
-      if (context) void context.close().catch(() => undefined);
-      active.current = null;
-      setTesting(false);
-      setMeter(0);
-    }
+    });
   }
+
+  const notice = state.notice && state.notice !== view.audio?.noiseSuppressionError ? state.notice : undefined;
 
   return (
     <>
       <div className="audio-test">
-        <meter min={0} max={1} value={meter} aria-label="Уровень микрофона" />
+        <meter min={0} max={1} value={state.meter} aria-label="Уровень микрофона" />
         <span>Проверка микрофона</span>
-        <Button variant="ghost" onClick={() => { void test(); }}>
-          <Volume2 size={17} aria-hidden="true" />{testing ? "Остановить" : "Проверить звук"}
+        <Button variant="ghost" onClick={toggleTest}>
+          <Volume2 size={17} aria-hidden="true" />{state.active ? "Остановить" : "Проверить звук"}
         </Button>
       </div>
-      {error && <p className="error" role="alert">{error}</p>}
+      {notice && <p className="notice" role="status">{notice}</p>}
+      {state.error && <p className="error" role="alert">{state.error}</p>}
     </>
   );
 }

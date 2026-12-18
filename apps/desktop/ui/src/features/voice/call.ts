@@ -1,4 +1,4 @@
-import { createLocalAudioTrack, Room, RoomEvent, setLogLevel, Track } from "livekit-client";
+import { Room, RoomEvent, setLogLevel, Track } from "livekit-client";
 import type { LocalAudioTrack } from "livekit-client";
 import { HttpError, voiceToken } from "../../api/client";
 import type { ServerProfile } from "../../generated/protocol";
@@ -6,6 +6,7 @@ import {
   audioDeviceChoices, canSelectAudioOutput, DEFAULT_AUDIO_DEVICE, defaultVolumes, VoiceAudio,
 } from "./audio";
 import type { AudioDevice, AudioView, DeviceKind, VolumeLevels } from "./audio";
+import { captureMicrophoneTrack } from "./microphone-pipeline";
 import { readNoiseSuppression, saveNoiseSuppression } from "./noise-suppression";
 import type { NoiseSuppressionMode } from "./noise-suppression";
 
@@ -216,24 +217,13 @@ export class VoiceCall {
     void room.startAudio().catch(() => undefined);
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error("Microphone API unavailable");
-      const captureOptions = this.devices.input !== DEFAULT_AUDIO_DEVICE
-        ? { deviceId: this.devices.input, noiseSuppression: noiseSuppression === "standard" }
-        : { noiseSuppression: noiseSuppression === "standard" };
-      let microphone: LocalAudioTrack;
-      try {
-        microphone = await createLocalAudioTrack(captureOptions);
-      } catch (captureError) {
-        if (
-          this.devices.input !== DEFAULT_AUDIO_DEVICE
-          && captureError instanceof Error
-          && (captureError.name === "NotFoundError" || captureError.name === "OverconstrainedError")
-        ) {
-          this.devices = { ...this.devices, input: DEFAULT_AUDIO_DEVICE };
-          saveDevices(this.devices);
-          microphone = await createLocalAudioTrack({ noiseSuppression: noiseSuppression === "standard" });
-        } else {
-          throw captureError;
-        }
+      const { track: microphone, fallbackToDefault } = await captureMicrophoneTrack(
+        this.devices.input,
+        noiseSuppression,
+      );
+      if (fallbackToDefault) {
+        this.devices = { ...this.devices, input: DEFAULT_AUDIO_DEVICE };
+        saveDevices(this.devices);
       }
       if (signal.aborted) {
         microphone.stop();
