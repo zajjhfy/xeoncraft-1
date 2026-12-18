@@ -897,23 +897,23 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                   {unreadDivider}
                   <article id={`message-${message.id}`}
                     className={mentioned ? "chat-message chat-message-mentioned" : "chat-message"} tabIndex={-1}>
+                    {reply?.status === "deleted" && (
+                      <div className="chat-reply is-deleted">
+                        <CornerDownRight size={13} aria-hidden="true" />Оригинальное сообщение удалено
+                      </div>
+                    )}
+                    {reply?.status === "available" && (
+                      <button type="button" className="chat-reply" disabled={loadingEarlier} onClick={() => jumpToMessage(reply.id)}>
+                        <CornerDownRight size={13} aria-hidden="true" />
+                        <span><strong>{resolveAuthor(reply.author).display_name}</strong> {reply.body.trim() || "Изображение"}</span>
+                      </button>
+                    )}
                     <button type="button" className="profile-avatar-button" aria-haspopup="dialog"
                       aria-label={`Открыть профиль ${author.display_name}`}
                       onClick={(event) => openProfile(author.id, event.currentTarget)}>
                       <ServerAvatar user={author} />
                     </button>
                     <div>
-                      {reply?.status === "deleted" && (
-                        <div className="chat-reply is-deleted">
-                          <CornerDownRight size={13} aria-hidden="true" />Оригинальное сообщение удалено
-                        </div>
-                      )}
-                      {reply?.status === "available" && (
-                        <button type="button" className="chat-reply" disabled={loadingEarlier} onClick={() => jumpToMessage(reply.id)}>
-                          <CornerDownRight size={13} aria-hidden="true" />
-                          <span><strong>{resolveAuthor(reply.author).display_name}</strong> {reply.body.trim() || "Изображение"}</span>
-                        </button>
-                      )}
                       <div className="chat-message-meta">
                         {mentioned && <span className="sr-only">Вас упомянули</span>}
                         <strong>
