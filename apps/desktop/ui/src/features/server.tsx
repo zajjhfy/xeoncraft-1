@@ -600,7 +600,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
       )}
       {settingsModal && (
         <SettingsDialog
-          user={data.user} call={voice.call} view={voice.callView}
+          user={data.user} call={voice.call} view={voice.callView} sounds={sounds}
           shortcuts={voiceShortcuts} setShortcuts={updateVoiceShortcuts}
           shortcutStorageError={shortcutStorageError}
           onShortcutRecordingChange={setRecordingShortcut}

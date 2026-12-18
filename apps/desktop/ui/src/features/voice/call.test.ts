@@ -306,21 +306,18 @@ describe("voice call", () => {
     const sounds = {
       play: vi.fn<(effect: SoundEffect) => Promise<boolean>>(async () => true),
       setOutputDevice: vi.fn<(deviceId: string) => void>(),
-      setVolume: vi.fn<(percent: number) => void>(),
     };
     const storage = new Map<string, string>([
       ["xeoncraft.voice.devices", JSON.stringify({ input: "default", output: "out-1" })],
-      ["xeoncraft.voice.volumes", JSON.stringify({ input: 100, microphone: 100, output: 75 })],
     ]);
     vi.stubGlobal("localStorage", {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value),
     });
 
-    // Startup restores saved output/volume without playing any sound.
+    // Startup restores saved output device without playing any sound.
     const call = new VoiceCall(profile, "session", vi.fn(), sounds, "self-user");
     expect(sounds.setOutputDevice).toHaveBeenCalledWith("out-1");
-    expect(sounds.setVolume).toHaveBeenCalledWith(75);
     expect(sounds.play).not.toHaveBeenCalled();
 
     // Outside a call: mute/unmute, deafen/undeafen (no double sounds), unmute-from-deafen, silent mic test.
@@ -383,9 +380,7 @@ describe("voice call", () => {
     expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["voice_disconnect"]);
     sounds.play.mockClear();
 
-    // Normal leave also plays voice_disconnect; volume changes sync to SoundPlayer.
-    call.setVolume("output", 35);
-    expect(sounds.setVolume).toHaveBeenLastCalledWith(35);
+    // Normal leave also plays voice_disconnect.
     await call.join("room");
     await call.leave();
     expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["user_join", "voice_disconnect"]);

@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
-import { NOTIFICATION_SOUND_COOLDOWN_MS, SOUND_EFFECT_URLS, SoundEffects } from "./sound-effects";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  defaultSoundVolumes, isDefaultSoundVolumes, NOTIFICATION_SOUND_COOLDOWN_MS, readSoundVolumes,
+  SOUND_EFFECT_ITEMS, SOUND_EFFECT_URLS, SOUND_VOLUMES_STORAGE_KEY, SoundEffects,
+} from "./sound-effects";
 import type { AudioElementLike, SoundEffect } from "./sound-effects";
 
 class FakeAudio implements AudioElementLike {
@@ -28,6 +31,8 @@ class FakeAudio implements AudioElementLike {
   }
 }
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe("sound effects", () => {
   it("preloads all eight sound assets with auto preload and valid asset paths", () => {
     const created: FakeAudio[] = [];
@@ -37,12 +42,14 @@ describe("sound effects", () => {
         created.push(audio);
         return audio;
       },
+      initialVolumes: defaultSoundVolumes(),
     });
 
     sounds.preload();
 
     const effects = Object.keys(SOUND_EFFECT_URLS) as SoundEffect[];
     expect(effects).toHaveLength(8);
+    expect(SOUND_EFFECT_ITEMS).toHaveLength(8);
     expect(created).toHaveLength(8);
     for (const audio of created) {
       expect(audio.src.length).toBeGreaterThan(0);
@@ -53,7 +60,7 @@ describe("sound effects", () => {
     expect(created).toHaveLength(8);
   });
 
-  it("plays effects, resets playback position, scales volume, and avoids overlapping toggle sounds", async () => {
+  it("plays effects, combines master and per-effect volumes, mutes at 0%, and avoids overlapping toggle sounds", async () => {
     const bySrc = new Map<string, FakeAudio>();
     const sounds = new SoundEffects({
       createAudio: (src) => {
@@ -61,9 +68,11 @@ describe("sound effects", () => {
         bySrc.set(src, audio);
         return audio;
       },
+      initialVolumes: defaultSoundVolumes(),
     });
     sounds.preload();
-    sounds.setVolume(40);
+    sounds.setMasterVolume(50);
+    sounds.setEffectVolume("micro_mute", 80);
 
     expect(await sounds.play("micro_mute")).toBe(true);
     const muteAudio = bySrc.get(SOUND_EFFECT_URLS.micro_mute)!;
@@ -75,6 +84,7 @@ describe("sound effects", () => {
     muteAudio.currentTime = 0.25;
     expect(await sounds.play("micro_unmute")).toBe(true);
     expect(muteAudio.pause).toHaveBeenCalledTimes(1);
+    expect(unmuteAudio.volume).toBeCloseTo(0.5);
     expect(unmuteAudio.play).toHaveBeenCalledTimes(1);
     expect(unmuteAudio.currentTime).toBe(0);
 
@@ -83,6 +93,61 @@ describe("sound effects", () => {
     expect(await sounds.play("micro_unmute")).toBe(true);
     expect(unmuteAudio.currentTime).toBe(0);
     expect(unmuteAudio.play).toHaveBeenCalledTimes(2);
+
+    // Setting an effect or master volume to 0% skips playback cleanly.
+    sounds.setEffectVolume("micro_mute", 0);
+    expect(await sounds.play("micro_mute")).toBe(false);
+    expect(muteAudio.play).toHaveBeenCalledTimes(1);
+
+    sounds.setMasterVolume(0);
+    expect(await sounds.play("micro_unmute")).toBe(false);
+    expect(unmuteAudio.play).toHaveBeenCalledTimes(2);
+  });
+
+  it("persists and restores sound volumes, validates inputs, supports reset, and reports storage errors", () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    });
+
+    const sounds = new SoundEffects({ createAudio: () => undefined });
+    const listener = vi.fn();
+    const unsubscribe = sounds.subscribe(listener);
+
+    expect(isDefaultSoundVolumes(sounds.getSettings().volumes)).toBe(true);
+    sounds.setMasterVolume(65);
+    sounds.setEffectVolume("notification", 30);
+    sounds.setMasterVolume(101);
+    sounds.setEffectVolume("deafen", -5);
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(isDefaultSoundVolumes(sounds.getSettings().volumes)).toBe(false);
+
+    const restored = readSoundVolumes();
+    expect(restored.master).toBe(65);
+    expect(restored.effects.notification).toBe(30);
+    expect(restored.effects.deafen).toBe(100);
+
+    // Corrupt storage falls back to defaults safely.
+    storage.set(SOUND_VOLUMES_STORAGE_KEY, JSON.stringify({ master: "bad", effects: { user_join: 45, user_leave: 999 } }));
+    const partial = readSoundVolumes();
+    expect(partial.master).toBe(100);
+    expect(partial.effects.user_join).toBe(45);
+    expect(partial.effects.user_leave).toBe(100);
+
+    sounds.resetVolumes();
+    expect(isDefaultSoundVolumes(sounds.getSettings().volumes)).toBe(true);
+    expect(sounds.getSettings().storageError).toBe(false);
+
+    // Storage failure sets storageError while keeping the updated in-memory volume.
+    vi.stubGlobal("localStorage", {
+      getItem: () => null,
+      setItem: () => { throw new Error("QuotaExceededError"); },
+    });
+    sounds.setMasterVolume(40);
+    expect(sounds.getSettings().volumes.master).toBe(40);
+    expect(sounds.getSettings().storageError).toBe(true);
+    unsubscribe();
   });
 
   it("routes audio to the selected output device via setSinkId and falls back cleanly on errors", async () => {
@@ -93,6 +158,7 @@ describe("sound effects", () => {
         bySrc.set(src, audio);
         return audio;
       },
+      initialVolumes: defaultSoundVolumes(),
     });
     sounds.preload();
     sounds.setOutputDevice("headphones-1");
@@ -123,12 +189,13 @@ describe("sound effects", () => {
     // When setSinkId is unsupported, playback still succeeds without throwing.
     const noSinkSounds = new SoundEffects({
       createAudio: (src) => new FakeAudio(src, false),
+      initialVolumes: defaultSoundVolumes(),
     });
     noSinkSounds.setOutputDevice("headphones-1");
     expect(await noSinkSounds.play("undeafen")).toBe(true);
   });
 
-  it("throttles notification sound within the cooldown window without affecting other effects", async () => {
+  it("throttles notification sound within cooldown while preview bypasses cooldown", async () => {
     let clock = 10_000;
     const bySrc = new Map<string, FakeAudio>();
     const sounds = new SoundEffects({
@@ -139,29 +206,31 @@ describe("sound effects", () => {
       },
       now: () => clock,
       notificationCooldownMs: NOTIFICATION_SOUND_COOLDOWN_MS,
+      initialVolumes: defaultSoundVolumes(),
     });
 
     expect(await sounds.play("notification")).toBe(true);
     clock += 400;
     expect(await sounds.play("notification")).toBe(false);
+    expect(await sounds.preview("notification")).toBe(true);
     expect(await sounds.play("user_join")).toBe(true);
     clock += NOTIFICATION_SOUND_COOLDOWN_MS - 401;
     expect(await sounds.play("notification")).toBe(false);
     clock += 1;
     expect(await sounds.play("notification")).toBe(true);
 
-    expect(bySrc.get(SOUND_EFFECT_URLS.notification)?.play).toHaveBeenCalledTimes(2);
+    expect(bySrc.get(SOUND_EFFECT_URLS.notification)?.play).toHaveBeenCalledTimes(3);
     expect(bySrc.get(SOUND_EFFECT_URLS.user_join)?.play).toHaveBeenCalledTimes(1);
   });
 
   it("handles missing Audio API, playback rejection, and dispose safely", async () => {
-    const unavailable = new SoundEffects({ createAudio: () => undefined });
+    const unavailable = new SoundEffects({ createAudio: () => undefined, initialVolumes: defaultSoundVolumes() });
     unavailable.preload();
     expect(await unavailable.play("micro_mute")).toBe(false);
 
     const broken = new FakeAudio("broken.mp3");
     broken.play.mockRejectedValueOnce(new Error("Autoplay blocked"));
-    const failing = new SoundEffects({ createAudio: () => broken });
+    const failing = new SoundEffects({ createAudio: () => broken, initialVolumes: defaultSoundVolumes() });
     expect(await failing.play("voice_disconnect")).toBe(false);
 
     failing.dispose();

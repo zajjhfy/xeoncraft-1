@@ -1766,7 +1766,7 @@ button.chat-reply:hover { color: var(--server-text); }
 .settings-header h1 { font-size: 18px; }
 .settings-header p { color: var(--server-muted); font-size: 12px; }
 .settings-body { flex: 1; padding: 20px; overflow: auto; }
-.settings-voice, .settings-profile-form { display: grid; gap: 16px; }
+.settings-voice, .settings-sounds, .settings-profile-form { display: grid; gap: 16px; }
 .settings-avatar {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -1980,6 +1980,38 @@ button.chat-reply:hover { color: var(--server-text); }
 .shortcut-reset:hover { color: var(--server-text); background: var(--server-selected); border-color: var(--server-selected-border); }
 .audio-test { flex-wrap: wrap; color: var(--server-muted); font-size: 12px; }
 .audio-test meter { width: 42px; accent-color: var(--server-accent); }
+.sound-list {
+  padding: 4px 12px;
+  border: 1px solid var(--server-border);
+  border-radius: 10px;
+  background: var(--server-sidebar);
+}
+.sound-list-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding-block: 9px;
+}
+.sound-list-row + .sound-list-row { border-top: 1px solid var(--server-border); }
+.sound-preview {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--server-border);
+  border-radius: 7px;
+  background: var(--server-raised);
+  color: var(--server-muted);
+  cursor: pointer;
+}
+.sound-preview:hover:not(:disabled) {
+  color: var(--server-accent);
+  background: var(--server-selected);
+  border-color: var(--server-selected-border);
+}
+.sound-preview:disabled { opacity: .45; cursor: default; }
+.sound-reset-row { display: flex; justify-content: flex-end; }
 
 @media (max-width: 650px) {
   .settings-sidebar, .settings-header, .settings-body { padding-inline: 12px; }

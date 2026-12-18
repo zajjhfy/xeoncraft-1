@@ -1,4 +1,4 @@
-import { Mic, Settings, Users, X } from "lucide-react";
+import { Mic, Settings, Users, Volume2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { HttpError } from "../api/client";
@@ -8,23 +8,27 @@ import type { AccountProfile, UpdateProfileRequest, VoiceShortcuts } from "../ge
 import { ProfileFields } from "./profile-fields";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
+import { SoundControls } from "./sound-controls";
+import type { SoundEffects } from "./sound-effects";
 import { AudioControls } from "./voice/audio-controls";
 import type { VoiceCall } from "./voice/call";
 
 const sections = {
   profile: { title: "Профиль", description: "Аватар, имя, статус и описание для участников сервера", Icon: Users },
   voice: { title: "Голос", description: "Устройства ввода и вывода, громкость и шумоподавление", Icon: Mic },
+  sounds: { title: "Звуки", description: "Громкость звуковых эффектов интерфейса и уведомлений", Icon: Volume2 },
   appearance: { title: "Внешний вид", description: "Тема оформления", Icon: Settings },
 };
 export type SettingsSection = keyof typeof sections;
 
 export function SettingsDialog({
-  user, call, view, shortcuts, setShortcuts, shortcutStorageError, onShortcutRecordingChange, contrast, setContrast,
+  user, call, view, sounds, shortcuts, setShortcuts, shortcutStorageError, onShortcutRecordingChange, contrast, setContrast,
   initialSection = "profile", onProfileSaved, close,
 }: {
   user: AccountProfile;
   call: VoiceCall;
   view: ReturnType<VoiceCall["getView"]>;
+  sounds: SoundEffects;
   shortcuts: VoiceShortcuts;
   setShortcuts: (next: VoiceShortcuts) => void;
   shortcutStorageError: boolean;
@@ -104,6 +108,7 @@ export function SettingsDialog({
                 disabled={view.phase !== "idle" && view.phase !== "connected"}
               />
             )}
+            {section === "sounds" && <SoundControls sounds={sounds} />}
             {section === "appearance" && (
               <fieldset className="settings-options theme-options">
                 <legend>Тема оформления</legend>

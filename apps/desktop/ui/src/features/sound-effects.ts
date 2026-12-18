@@ -18,10 +18,19 @@ export type SoundEffect =
   | "voice_disconnect"
   | "notification";
 
+export type SoundVolumes = {
+  master: number;
+  effects: Record<SoundEffect, number>;
+};
+
+export type SoundSettingsView = {
+  volumes: SoundVolumes;
+  storageError: boolean;
+};
+
 export type SoundPlayer = {
   play: (effect: SoundEffect) => Promise<boolean>;
   setOutputDevice: (deviceId: string) => void;
-  setVolume: (percent: number) => void;
 };
 
 export type AudioElementLike = {
@@ -40,9 +49,11 @@ export type SoundEffectsOptions = {
   createAudio?: (src: string) => AudioElementLike | undefined;
   now?: () => number;
   notificationCooldownMs?: number;
+  initialVolumes?: SoundVolumes;
 };
 
 export const NOTIFICATION_SOUND_COOLDOWN_MS = 1200;
+export const SOUND_VOLUMES_STORAGE_KEY = "xeoncraft.sounds.volumes";
 
 export const SOUND_EFFECT_URLS: Readonly<Record<SoundEffect, string>> = {
   micro_mute: microMuteSound,
@@ -55,8 +66,76 @@ export const SOUND_EFFECT_URLS: Readonly<Record<SoundEffect, string>> = {
   notification: notificationSound,
 };
 
+export const SOUND_EFFECT_ITEMS: readonly { effect: SoundEffect; label: string }[] = [
+  { effect: "micro_mute", label: "Выключение микрофона" },
+  { effect: "micro_unmute", label: "Включение микрофона" },
+  { effect: "deafen", label: "Выключение наушников" },
+  { effect: "undeafen", label: "Включение наушников" },
+  { effect: "user_join", label: "Вход в голосовой канал" },
+  { effect: "user_leave", label: "Выход участника из канала" },
+  { effect: "voice_disconnect", label: "Отключение от голосового канала" },
+  { effect: "notification", label: "Уведомление о сообщении" },
+];
+
 const ALL_EFFECTS = Object.keys(SOUND_EFFECT_URLS) as SoundEffect[];
 const TOGGLE_EFFECTS = new Set<SoundEffect>(["micro_mute", "micro_unmute", "deafen", "undeafen"]);
+
+function validVolume(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 100;
+}
+
+export function defaultSoundVolumes(): SoundVolumes {
+  return {
+    master: 100,
+    effects: {
+      micro_mute: 100,
+      micro_unmute: 100,
+      deafen: 100,
+      undeafen: 100,
+      user_join: 100,
+      user_leave: 100,
+      voice_disconnect: 100,
+      notification: 100,
+    },
+  };
+}
+
+export function isDefaultSoundVolumes(volumes: SoundVolumes): boolean {
+  return volumes.master === 100 && ALL_EFFECTS.every((effect) => volumes.effects[effect] === 100);
+}
+
+export function readSoundVolumes(): SoundVolumes {
+  const defaults = defaultSoundVolumes();
+  try {
+    if (typeof localStorage === "undefined") return defaults;
+    const raw: unknown = JSON.parse(localStorage.getItem(SOUND_VOLUMES_STORAGE_KEY) ?? "null");
+    if (!raw || typeof raw !== "object") return defaults;
+    const saved = raw as { master?: unknown; effects?: Record<string, unknown> };
+    const effects = { ...defaults.effects };
+    if (saved.effects && typeof saved.effects === "object") {
+      for (const effect of ALL_EFFECTS) {
+        const value = saved.effects[effect];
+        if (validVolume(value)) effects[effect] = value;
+      }
+    }
+    return {
+      master: validVolume(saved.master) ? saved.master : defaults.master,
+      effects,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveSoundVolumes(volumes: SoundVolumes): boolean {
+  try {
+    if (typeof localStorage === "undefined") return true;
+    localStorage.setItem(SOUND_VOLUMES_STORAGE_KEY, JSON.stringify(volumes));
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function defaultCreateAudio(src: string): AudioElementLike | undefined {
   if (typeof Audio === "undefined") return undefined;
@@ -70,27 +149,36 @@ function normalizeSinkId(deviceId: string): string {
   return trimmed && trimmed !== DEFAULT_AUDIO_DEVICE ? trimmed : "";
 }
 
-function clampVolume(percent: number): number {
-  if (!Number.isFinite(percent)) return 1;
-  return Math.max(0, Math.min(1, percent / 100));
-}
-
 export class SoundEffects implements SoundPlayer {
   private readonly createAudio: (src: string) => AudioElementLike | undefined;
   private readonly now: () => number;
   private readonly notificationCooldownMs: number;
   private readonly elements = new Map<SoundEffect, AudioElementLike>();
   private readonly appliedSinks = new WeakMap<AudioElementLike, string>();
+  private readonly listeners = new Set<() => void>();
   private desiredSinkId = "";
   private sinkSelectionSupported = true;
-  private volume = 1;
+  private volumes: SoundVolumes;
+  private storageError = false;
+  private settingsView: SoundSettingsView;
   private lastNotificationAt: number | undefined;
 
   constructor(options: SoundEffectsOptions = {}) {
     this.createAudio = options.createAudio ?? defaultCreateAudio;
     this.now = options.now ?? (() => Date.now());
     this.notificationCooldownMs = options.notificationCooldownMs ?? NOTIFICATION_SOUND_COOLDOWN_MS;
+    this.volumes = options.initialVolumes
+      ? { master: options.initialVolumes.master, effects: { ...options.initialVolumes.effects } }
+      : readSoundVolumes();
+    this.settingsView = { volumes: this.volumes, storageError: this.storageError };
   }
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  getSettings = (): SoundSettingsView => this.settingsView;
 
   preload(): void {
     for (const effect of ALL_EFFECTS) {
@@ -107,15 +195,36 @@ export class SoundEffects implements SoundPlayer {
     }
   }
 
-  setVolume(percent: number): void {
-    this.volume = clampVolume(percent);
-    for (const element of this.elements.values()) {
-      element.volume = this.volume;
-    }
+  setMasterVolume = (percent: number): void => {
+    if (!validVolume(percent)) return;
+    this.applyVolumes({ master: percent, effects: { ...this.volumes.effects } });
+  };
+
+  setEffectVolume = (effect: SoundEffect, percent: number): void => {
+    if (!validVolume(percent)) return;
+    this.applyVolumes({
+      master: this.volumes.master,
+      effects: { ...this.volumes.effects, [effect]: percent },
+    });
+  };
+
+  resetVolumes = (): void => {
+    this.applyVolumes(defaultSoundVolumes());
+  };
+
+  effectiveVolume(effect: SoundEffect): number {
+    return (this.volumes.master * this.volumes.effects[effect]) / 10_000;
   }
 
-  play(effect: SoundEffect): Promise<boolean> {
-    if (effect === "notification") {
+  preview = (effect: SoundEffect): Promise<boolean> => {
+    return this.play(effect, { ignoreCooldown: true });
+  };
+
+  play(effect: SoundEffect, options?: { ignoreCooldown?: boolean }): Promise<boolean> {
+    const level = this.effectiveVolume(effect);
+    if (level <= 0) return Promise.resolve(false);
+
+    if (effect === "notification" && !options?.ignoreCooldown) {
       const currentTime = this.now();
       if (
         this.lastNotificationAt !== undefined
@@ -143,7 +252,7 @@ export class SoundEffects implements SoundPlayer {
       }
     }
 
-    element.volume = this.volume;
+    element.volume = level;
     const needsSinkSync = this.sinkSelectionSupported
       && typeof element.setSinkId === "function"
       && this.appliedSinks.get(element) !== this.desiredSinkId;
@@ -166,6 +275,16 @@ export class SoundEffects implements SoundPlayer {
     this.elements.clear();
   }
 
+  private applyVolumes(next: SoundVolumes): void {
+    this.volumes = next;
+    this.storageError = !saveSoundVolumes(next);
+    for (const [effect, element] of this.elements) {
+      element.volume = this.effectiveVolume(effect);
+    }
+    this.settingsView = { volumes: this.volumes, storageError: this.storageError };
+    for (const listener of this.listeners) listener();
+  }
+
   private ensureElement(effect: SoundEffect): AudioElementLike | undefined {
     const existing = this.elements.get(effect);
     if (existing) return existing;
@@ -177,7 +296,7 @@ export class SoundEffects implements SoundPlayer {
     }
     if (!element) return undefined;
     element.preload = "auto";
-    element.volume = this.volume;
+    element.volume = this.effectiveVolume(effect);
     this.appliedSinks.set(element, "");
     this.elements.set(effect, element);
     try {

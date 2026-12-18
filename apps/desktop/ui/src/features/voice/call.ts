@@ -174,7 +174,6 @@ export class VoiceCall {
     this.participantVolumeStorageKey = `xeoncraft.voice.participant-volumes.${profile.server_id}`;
     this.participantVolumes = readParticipantVolumes(this.participantVolumeStorageKey);
     this.sounds?.setOutputDevice(this.devices.output);
-    this.sounds?.setVolume(this.volumes.output);
   }
 
   getView = () => this.view;
@@ -453,7 +452,6 @@ export class VoiceCall {
     } catch {
       this.volumeStorageError = true;
     }
-    if (kind === "output") this.sounds?.setVolume(value);
     this.current?.audio.setVolumes(this.volumes);
     this.update(this.view);
   };
