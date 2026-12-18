@@ -6,9 +6,13 @@ use axum::{
     response::Response,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use image::{ImageFormat, Rgba, RgbaImage};
 use protocol::{
     ApiError, ErrorCode, ServerInfo,
-    auth::{AVATAR_SIZE, AccountProfile, RedeemRequest, Role, SessionGrant},
+    auth::{
+        AVATAR_SIZE, AccountProfile, MAX_AVATAR_SOURCE_BYTES, MIN_AVATAR_DIMENSION, RedeemRequest,
+        Role, SessionGrant,
+    },
     channels::Bootstrap,
 };
 use serde::de::DeserializeOwned;
@@ -104,6 +108,188 @@ fn png_avatar(size: u32) -> String {
         .unwrap();
     writer.finish().unwrap();
     STANDARD.encode(png)
+}
+
+fn encoded_image(width: u32, height: u32, format: ImageFormat) -> String {
+    let image = RgbaImage::from_pixel(width, height, Rgba([60, 140, 80, 255]));
+    let mut bytes = Vec::new();
+    match format {
+        ImageFormat::Jpeg => {
+            image::DynamicImage::ImageRgba8(image)
+                .to_rgb8()
+                .write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Jpeg)
+                .unwrap();
+        }
+        other => {
+            image
+                .write_to(&mut std::io::Cursor::new(&mut bytes), other)
+                .unwrap();
+        }
+    }
+    STANDARD.encode(bytes)
+}
+
+fn apng_avatar(size: u32) -> String {
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, size, size);
+    encoder.set_animated(2, 0).unwrap();
+    let mut writer = encoder.write_header().unwrap();
+    let frame = vec![128; (size * size) as usize];
+    writer.write_image_data(&frame).unwrap();
+    writer.write_image_data(&frame).unwrap();
+    writer.finish().unwrap();
+    STANDARD.encode(png)
+}
+
+fn animated_webp_avatar() -> String {
+    // Minimal RIFF/WEBP with VP8X animation flag (0x02) + ANIM chunk.
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&0u32.to_le_bytes()); // patched below
+    bytes.extend_from_slice(b"WEBP");
+    bytes.extend_from_slice(b"VP8X");
+    bytes.extend_from_slice(&10u32.to_le_bytes());
+    bytes.push(0x02); // animation bit
+    bytes.extend_from_slice(&[0u8; 3]);
+    // Canvas width - 1 = 127 (128 px), height - 1 = 127 (128 px), 24-bit LE each
+    bytes.extend_from_slice(&[127, 0, 0, 127, 0, 0]);
+    bytes.extend_from_slice(b"ANIM");
+    bytes.extend_from_slice(&6u32.to_le_bytes());
+    bytes.extend_from_slice(&[0u8; 6]);
+    let riff_size = (bytes.len() - 8) as u32;
+    bytes[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    STANDARD.encode(bytes)
+}
+
+#[tokio::test]
+async fn avatar_validation_enforces_static_formats_min_size_and_replaces_old_version() {
+    let (_dir, config, db) = fixture().await;
+    let code = auth::issue_code(&db.pool, InviteFor::Registration { uses: 1 }, 5)
+        .await
+        .unwrap();
+    let grant = auth::redeem(&db.pool, registration(&code)).await.unwrap();
+    let app = http::router(db, &config).await.unwrap();
+
+    // Reject too small, GIF, animated PNG, animated WebP, corrupt, and >8 MiB payloads.
+    for bad in [
+        png_avatar(MIN_AVATAR_DIMENSION - 1),
+        encoded_image(
+            MIN_AVATAR_DIMENSION,
+            MIN_AVATAR_DIMENSION - 1,
+            ImageFormat::Png,
+        ),
+        encoded_image(256, 256, ImageFormat::Gif),
+        apng_avatar(256),
+        animated_webp_avatar(),
+        STANDARD.encode(b"not an image"),
+    ] {
+        let reply = send(
+            &app,
+            account_request(
+                Method::POST,
+                "/api/v1/profile",
+                Some(&grant.token),
+                json!({ "avatar": { "action": "replace", "png": bad } }),
+            ),
+            PROXY,
+        )
+        .await;
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json_body::<ApiError>(reply).await.code,
+            ErrorCode::InvalidAvatar
+        );
+    }
+
+    let oversized = STANDARD.encode(vec![0u8; MAX_AVATAR_SOURCE_BYTES + 1]);
+    let too_big = send(
+        &app,
+        account_request(
+            Method::POST,
+            "/api/v1/profile",
+            Some(&grant.token),
+            json!({ "avatar": { "action": "replace", "png": oversized } }),
+        ),
+        PROXY,
+    )
+    .await;
+    assert_eq!(too_big.status(), StatusCode::BAD_REQUEST);
+
+    // Static JPEG >= 128x128 normalizes to 512x512 PNG.
+    let jpeg_reply = send(
+        &app,
+        account_request(
+            Method::POST,
+            "/api/v1/profile",
+            Some(&grant.token),
+            json!({ "avatar": { "action": "replace", "png": encoded_image(320, 200, ImageFormat::Jpeg) } }),
+        ),
+        PROXY,
+    )
+    .await;
+    assert_eq!(jpeg_reply.status(), StatusCode::OK);
+    let first_id = json_body::<AccountProfile>(jpeg_reply)
+        .await
+        .user
+        .avatar_id
+        .unwrap();
+
+    // Static WebP >= 128x128 replaces old avatar and invalidates the old UUID.
+    let webp_reply = send(
+        &app,
+        account_request(
+            Method::POST,
+            "/api/v1/profile",
+            Some(&grant.token),
+            json!({ "avatar": { "action": "replace", "png": encoded_image(256, 256, ImageFormat::WebP) } }),
+        ),
+        PROXY,
+    )
+    .await;
+    assert_eq!(webp_reply.status(), StatusCode::OK);
+    let second_id = json_body::<AccountProfile>(webp_reply)
+        .await
+        .user
+        .avatar_id
+        .unwrap();
+    assert_ne!(first_id, second_id);
+
+    let old_avatar = send(
+        &app,
+        account_request(
+            Method::GET,
+            &format!("/api/v1/avatars/{first_id}"),
+            Some(&grant.token),
+            Value::Null,
+        ),
+        PROXY,
+    )
+    .await;
+    assert_eq!(old_avatar.status(), StatusCode::NOT_FOUND);
+
+    let new_avatar = send(
+        &app,
+        account_request(
+            Method::GET,
+            &format!("/api/v1/avatars/{second_id}"),
+            Some(&grant.token),
+            Value::Null,
+        ),
+        PROXY,
+    )
+    .await;
+    assert_eq!(new_avatar.status(), StatusCode::OK);
+    assert_eq!(new_avatar.headers()["Content-Type"], "image/png");
+    let body = to_bytes(new_avatar.into_body(), MAX_AVATAR_SOURCE_BYTES)
+        .await
+        .unwrap();
+    let header = png::Decoder::new(std::io::Cursor::new(body))
+        .read_info()
+        .unwrap();
+    assert_eq!(
+        (header.info().width, header.info().height),
+        (AVATAR_SIZE, AVATAR_SIZE)
+    );
 }
 
 #[tokio::test]

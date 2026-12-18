@@ -20,7 +20,7 @@ export type SettingsSection = keyof typeof sections;
 
 export function SettingsDialog({
   user, call, view, shortcuts, setShortcuts, shortcutStorageError, onShortcutRecordingChange, contrast, setContrast,
-  initialSection = "profile", close,
+  initialSection = "profile", onProfileSaved, close,
 }: {
   user: AccountProfile;
   call: VoiceCall;
@@ -32,6 +32,7 @@ export function SettingsDialog({
   contrast: boolean;
   setContrast: (contrast: boolean) => void;
   initialSection?: SettingsSection;
+  onProfileSaved?: (profile: AccountProfile) => void;
   close: () => void;
 }) {
   const panel = useRef<HTMLDialogElement>(null);
@@ -93,7 +94,7 @@ export function SettingsDialog({
           </header>
           <div className="settings-body">
             <div hidden={section !== "profile"}>
-              <EditProfile user={user} onBusy={setBusy} />
+              <EditProfile user={user} onBusy={setBusy} onProfileSaved={onProfileSaved} />
             </div>
             {section === "voice" && (
               <AudioControls
@@ -123,7 +124,11 @@ export function SettingsDialog({
   );
 }
 
-function EditProfile({ user, onBusy }: { user: AccountProfile; onBusy: (busy: boolean) => void }) {
+function EditProfile({ user, onBusy, onProfileSaved }: {
+  user: AccountProfile;
+  onBusy: (busy: boolean) => void;
+  onProfileSaved?: (profile: AccountProfile) => void;
+}) {
   const save = useSession((state) => state.saveProfile);
   const baseline = {
     display_name: user.display_name === user.nickname ? "" : user.display_name,
@@ -152,7 +157,8 @@ function EditProfile({ user, onBusy }: { user: AccountProfile; onBusy: (busy: bo
     onBusy(true);
     setError("");
     try {
-      await save(values);
+      const updated = await save(values);
+      if (updated) onProfileSaved?.(updated);
       setDraft({});
       showToast("Успешно сохранено");
     } catch (failure) {

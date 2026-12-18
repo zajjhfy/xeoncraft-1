@@ -1,8 +1,14 @@
 import { Paperclip } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
-import { AVATAR_SIZE, MAX_BIO_LENGTH, MAX_DISPLAY_NAME_LENGTH, MAX_STATUS_LENGTH } from "../generated/protocol";
+import { showToast } from "../components/ui/toast";
+import {
+  MAX_BIO_LENGTH, MAX_DISPLAY_NAME_LENGTH, MAX_STATUS_LENGTH, MIN_AVATAR_DIMENSION,
+} from "../generated/protocol";
 import type { UpdateProfileRequest, User } from "../generated/protocol";
+import { AVATAR_ACCEPTED_TYPES, releaseAvatarSource, validateAvatarFile } from "./avatar-crop";
+import type { ValidatedAvatarSource } from "./avatar-crop";
+import { AvatarCropDialog } from "./avatar-crop-dialog";
 import { ServerAvatar } from "./server-avatar";
 
 type Props = {
@@ -14,40 +20,29 @@ type Props = {
   user?: User;
 };
 
-const imageTypes = ["image/png", "image/jpeg", "image/webp"];
-const maxSourceBytes = 10 * 1024 * 1024;
-const dimensions = `${AVATAR_SIZE} × ${AVATAR_SIZE}`;
+const minDimensions = `${MIN_AVATAR_DIMENSION} × ${MIN_AVATAR_DIMENSION}`;
 
 function limitText(value: string, limit: number): string {
   return Array.from(value).slice(0, limit).join("");
 }
 
-async function encodeAvatar(file: File): Promise<string> {
-  if (!imageTypes.includes(file.type) || file.size > maxSourceBytes) {
-    throw new Error("Выберите PNG, JPEG или WebP размером до 10 МБ.");
-  }
-  const image = await createImageBitmap(file).catch(() => {
-    throw new Error("Не удалось открыть выбранное изображение.");
-  });
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = AVATAR_SIZE;
-  try {
-    if (image.width !== AVATAR_SIZE || image.height !== AVATAR_SIZE) {
-      throw new Error(`Размер изображения должен быть ${dimensions} пикселей.`);
-    }
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("Не удалось подготовить изображение.");
-    context.drawImage(image, 0, 0);
-    return canvas.toDataURL("image/png").slice("data:image/png;base64,".length);
-  } finally {
-    image.close();
-  }
-}
-
 export function ProfileFields({ disabled, value, onChange, onPending, nickname, user }: Props) {
-  const [avatarError, setAvatarError] = useState("");
+  const [cropSource, setCropSource] = useState<ValidatedAvatarSource | null>(null);
+  const cropSourceRef = useRef<ValidatedAvatarSource | null>(null);
   const preview = useRef<HTMLImageElement>(null);
   const png = value.avatar?.action === "replace" ? value.avatar.png : undefined;
+
+  useEffect(() => {
+    cropSourceRef.current = cropSource;
+  }, [cropSource]);
+
+  useEffect(() => () => {
+    if (cropSourceRef.current) {
+      releaseAvatarSource(cropSourceRef.current);
+      cropSourceRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     if (!png || !preview.current) return;
     const bytes = Uint8Array.from(atob(png), (character) => character.charCodeAt(0));
@@ -56,14 +51,26 @@ export function ProfileFields({ disabled, value, onChange, onPending, nickname, 
     return () => URL.revokeObjectURL(url);
   }, [png]);
 
+  function closeCropper() {
+    setCropSource((current) => {
+      if (current) releaseAvatarSource(current);
+      return null;
+    });
+  }
+
   async function choose(file: File) {
-    setAvatarError("");
     onPending(true);
     try {
-      const png = await encodeAvatar(file);
-      onChange({ ...value, avatar: { action: "replace", png } });
+      const validated = await validateAvatarFile(file);
+      setCropSource((previous) => {
+        if (previous) releaseAvatarSource(previous);
+        return validated;
+      });
     } catch (failure) {
-      setAvatarError(failure instanceof Error ? failure.message : "Не удалось подготовить аватар.");
+      showToast(
+        failure instanceof Error ? failure.message : "Не удалось открыть выбранное изображение.",
+        { variant: "error" },
+      );
     } finally {
       onPending(false);
     }
@@ -79,14 +86,14 @@ export function ProfileFields({ disabled, value, onChange, onPending, nickname, 
             }} />}
             <span>
               <strong>Аватарка профиля</strong>
-              <span className="field-hint">PNG, JPEG или WebP · {dimensions} пикселей</span>
+              <span className="field-hint">PNG, JPEG или WebP · до 8 МБ, от {minDimensions}</span>
             </span>
             <Paperclip size={18} aria-hidden="true" />
           </>
-        ) : <>Аватар <span className="field-hint">Необязательно · {dimensions} пикселей</span></>}
+        ) : <>Аватар <span className="field-hint">Необязательно · PNG, JPEG или WebP, от {minDimensions}, до 8 МБ</span></>}
         <input
           className={user ? "sr-only" : undefined}
-          type="file" accept={imageTypes.join(",")} disabled={disabled}
+          type="file" accept={AVATAR_ACCEPTED_TYPES.join(",")} disabled={disabled}
           onChange={(event) => {
             const file = event.currentTarget.files?.[0];
             event.currentTarget.value = "";
@@ -102,15 +109,31 @@ export function ProfileFields({ disabled, value, onChange, onPending, nickname, 
       )}
       {value.avatar?.action === "remove" && <p role="status">Аватар будет удалён</p>}
       {(value.avatar || user?.avatar_id) && (
-        <Button
-          className="justify-self-start" variant="ghost" disabled={disabled}
-          onClick={() => {
-            setAvatarError("");
-            onChange({ ...value, avatar: value.avatar ? undefined : { action: "remove" } });
-          }}
-        >{value.avatar ? "Отменить изменение аватара" : "Удалить аватар"}</Button>
+        <div className="avatar-actions">
+          {value.avatar && (
+            <Button
+              variant="ghost" disabled={disabled}
+              onClick={() => onChange({ ...value, avatar: undefined })}
+            >Отменить изменение аватара</Button>
+          )}
+          {user?.avatar_id && value.avatar?.action !== "remove" && (
+            <Button
+              variant="ghost" disabled={disabled}
+              onClick={() => onChange({ ...value, avatar: { action: "remove" } })}
+            >Удалить аватар</Button>
+          )}
+        </div>
       )}
-      {avatarError && <p className="error" role="alert">{avatarError}</p>}
+      {cropSource && (
+        <AvatarCropDialog
+          source={cropSource}
+          onCancel={closeCropper}
+          onApply={(croppedPng) => {
+            onChange({ ...value, avatar: { action: "replace", png: croppedPng } });
+            closeCropper();
+          }}
+        />
+      )}
     </div>
   );
 

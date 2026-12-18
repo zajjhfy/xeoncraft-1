@@ -22,7 +22,11 @@ export type AvatarUpdate = { "action": "remove" } | { "action": "replace", png: 
 
 export type UpdateProfileRequest = { display_name?: string, status?: string, bio?: string, avatar?: AvatarUpdate, };
 
-export const AVATAR_SIZE = 1000;
+export const AVATAR_SIZE = 512;
+
+export const MIN_AVATAR_DIMENSION = 128;
+
+export const MAX_AVATAR_SOURCE_BYTES = 8388608;
 
 export const MAX_DISPLAY_NAME_LENGTH = 32;
 

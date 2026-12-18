@@ -31,11 +31,15 @@ function useAvatarSource(profile: ServerProfile | undefined, token: string | nul
     let image = images.get(key);
     if (!image) {
       const controller = new AbortController();
-      const source = readAvatar(profile, token, id, controller.signal).then(
+      const created: AvatarImage = { readers: 0, controller, source: Promise.resolve(undefined) };
+      created.source = readAvatar(profile, token, id, controller.signal).then(
         (blob) => controller.signal.aborted ? undefined : URL.createObjectURL(blob),
-        () => undefined,
+        () => {
+          if (images.get(key) === created) images.delete(key);
+          return undefined;
+        },
       );
-      image = { readers: 0, controller, source };
+      image = created;
       images.set(key, image);
     }
     const entry = image;

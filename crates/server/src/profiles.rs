@@ -1,15 +1,20 @@
 use crate::auth;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, imageops::FilterType};
 use protocol::auth::{
-    AVATAR_SIZE, AccountProfile, AvatarUpdate, MAX_BIO_LENGTH, MAX_DISPLAY_NAME_LENGTH,
-    MAX_STATUS_LENGTH, MemberSummary, UpdateProfileRequest,
+    AVATAR_SIZE, AccountProfile, AvatarUpdate, MAX_AVATAR_SOURCE_BYTES, MAX_BIO_LENGTH,
+    MAX_DISPLAY_NAME_LENGTH, MAX_STATUS_LENGTH, MIN_AVATAR_DIMENSION, MemberSummary,
+    UpdateProfileRequest,
 };
 use sqlx::{Executor, Sqlite, SqlitePool};
 use std::io::Cursor;
 use uuid::Uuid;
 
-const MAX_PNG_BYTES: usize = 4 * 1024 * 1024;
-const MAX_BASE64_BYTES: usize = MAX_PNG_BYTES.div_ceil(3) * 4;
+const MAX_AVATAR_BYTES: usize = MAX_AVATAR_SOURCE_BYTES;
+const MAX_BASE64_BYTES: usize = MAX_AVATAR_BYTES.div_ceil(3) * 4;
+const MAX_AVATAR_INPUT_SIDE: u32 = 8192;
+const MAX_AVATAR_INPUT_PIXELS: u64 = 24 * 1024 * 1024;
+const MAX_AVATAR_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
 pub(crate) const MAX_PROFILE_BODY_BYTES: usize = MAX_BASE64_BYTES + 16 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -83,7 +88,7 @@ impl Avatar {
         if base64.len() > MAX_BASE64_BYTES {
             return Err(InputError::InvalidAvatar);
         }
-        let png = tokio::task::spawn_blocking(move || normalize_png(&base64))
+        let png = tokio::task::spawn_blocking(move || normalize_avatar(&base64))
             .await?
             .ok_or(InputError::InvalidAvatar)?;
         Ok(Self {
@@ -93,36 +98,89 @@ impl Avatar {
     }
 }
 
-fn normalize_png(base64: &str) -> Option<Vec<u8>> {
-    let input = STANDARD.decode(base64).ok()?;
-    if input.len() > MAX_PNG_BYTES {
-        return None;
-    }
+fn is_animated_png(input: &[u8]) -> Option<bool> {
     let mut decoder = png::Decoder::new(Cursor::new(input));
     decoder.set_limits(png::Limits {
-        bytes: 8 * 1024 * 1024,
+        bytes: MAX_AVATAR_ALLOC_BYTES as usize,
     });
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = decoder.read_info().ok()?;
-    let header = reader.info();
-    if (header.width, header.height) != (AVATAR_SIZE, AVATAR_SIZE)
-        || header.animation_control.is_some()
+    let reader = decoder.read_info().ok()?;
+    Some(reader.info().animation_control.is_some())
+}
+
+fn is_animated_webp(input: &[u8]) -> Option<bool> {
+    let decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(input)).ok()?;
+    Some(decoder.has_animation())
+}
+
+fn normalize_avatar(base64: &str) -> Option<Vec<u8>> {
+    let input = STANDARD.decode(base64).ok()?;
+    if input.len() > MAX_AVATAR_BYTES {
+        return None;
+    }
+    let format = image::guess_format(&input).ok()?;
+    match format {
+        ImageFormat::Png => {
+            if is_animated_png(&input)? {
+                return None;
+            }
+        }
+        ImageFormat::Jpeg => {}
+        ImageFormat::WebP => {
+            if is_animated_webp(&input)? {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+
+    let mut reader = ImageReader::with_format(Cursor::new(&input), format);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_AVATAR_INPUT_SIDE);
+    limits.max_image_height = Some(MAX_AVATAR_INPUT_SIDE);
+    limits.max_alloc = Some(MAX_AVATAR_ALLOC_BYTES);
+    reader.limits(limits);
+
+    let mut decoder = reader.into_decoder().ok()?;
+    let (raw_width, raw_height) = decoder.dimensions();
+    if raw_width < MIN_AVATAR_DIMENSION
+        || raw_height < MIN_AVATAR_DIMENSION
+        || raw_width > MAX_AVATAR_INPUT_SIDE
+        || raw_height > MAX_AVATAR_INPUT_SIDE
+        || u64::from(raw_width) * u64::from(raw_height) > MAX_AVATAR_INPUT_PIXELS
+        || decoder.total_bytes() > MAX_AVATAR_ALLOC_BYTES
     {
         return None;
     }
-    let mut pixels = vec![0; reader.output_buffer_size()?];
-    let frame = reader.next_frame(&mut pixels).ok()?;
-    reader.finish().ok()?;
+    let orientation = decoder.orientation().ok();
+    let mut decoded = DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(orientation) = orientation {
+        decoded.apply_orientation(orientation);
+    }
+
+    let width = decoded.width();
+    let height = decoded.height();
+    if width < MIN_AVATAR_DIMENSION || height < MIN_AVATAR_DIMENSION {
+        return None;
+    }
+
+    let normalized = if (width, height) == (AVATAR_SIZE, AVATAR_SIZE) {
+        decoded
+    } else {
+        let side = width.min(height);
+        let x = (width - side) / 2;
+        let y = (height - side) / 2;
+        decoded.crop_imm(x, y, side, side).resize_exact(
+            AVATAR_SIZE,
+            AVATAR_SIZE,
+            FilterType::Lanczos3,
+        )
+    };
+
     let mut output = Vec::new();
-    let mut encoder = png::Encoder::new(&mut output, AVATAR_SIZE, AVATAR_SIZE);
-    encoder.set_color(frame.color_type);
-    encoder.set_depth(frame.bit_depth);
-    let mut writer = encoder.write_header().ok()?;
-    writer
-        .write_image_data(&pixels[..frame.buffer_size()])
+    normalized
+        .write_to(&mut Cursor::new(&mut output), ImageFormat::Png)
         .ok()?;
-    writer.finish().ok()?;
-    (output.len() <= MAX_PNG_BYTES).then_some(output)
+    (output.len() <= MAX_AVATAR_BYTES).then_some(output)
 }
 
 #[derive(sqlx::FromRow)]

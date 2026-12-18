@@ -22,7 +22,9 @@ pub enum RedeemRequest {
     },
 }
 
-pub const AVATAR_SIZE: u32 = 1000;
+pub const AVATAR_SIZE: u32 = 512;
+pub const MIN_AVATAR_DIMENSION: u32 = 128;
+pub const MAX_AVATAR_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_DISPLAY_NAME_LENGTH: usize = 32;
 pub const MAX_STATUS_LENGTH: usize = 80;
 pub const MAX_BIO_LENGTH: usize = 500;

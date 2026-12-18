@@ -1,7 +1,7 @@
 use protocol::auth::{
-    AVATAR_SIZE, AccountProfile, AvatarUpdate, MAX_BIO_LENGTH, MAX_DISPLAY_NAME_LENGTH,
-    MAX_STATUS_LENGTH, MemberSummary, RedeemRequest, Role, SessionGrant, UpdateProfileRequest,
-    User,
+    AVATAR_SIZE, AccountProfile, AvatarUpdate, MAX_AVATAR_SOURCE_BYTES, MAX_BIO_LENGTH,
+    MAX_DISPLAY_NAME_LENGTH, MAX_STATUS_LENGTH, MIN_AVATAR_DIMENSION, MemberSummary, RedeemRequest,
+    Role, SessionGrant, UpdateProfileRequest, User,
 };
 use protocol::channels::{
     Bootstrap, Channel, ChannelKind, ChannelReadState, CreateChannelRequest,
@@ -53,6 +53,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         declaration::<AvatarUpdate>(),
         declaration::<UpdateProfileRequest>(),
         format!("export const AVATAR_SIZE = {AVATAR_SIZE};"),
+        format!("export const MIN_AVATAR_DIMENSION = {MIN_AVATAR_DIMENSION};"),
+        format!("export const MAX_AVATAR_SOURCE_BYTES = {MAX_AVATAR_SOURCE_BYTES};"),
         format!("export const MAX_DISPLAY_NAME_LENGTH = {MAX_DISPLAY_NAME_LENGTH};"),
         format!("export const MAX_STATUS_LENGTH = {MAX_STATUS_LENGTH};"),
         format!("export const MAX_BIO_LENGTH = {MAX_BIO_LENGTH};"),

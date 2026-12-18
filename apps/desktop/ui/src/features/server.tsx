@@ -140,6 +140,7 @@ function SignIn() {
         </form>
         </div>
       </section>
+      <ToastViewport />
     </main>
   );
 }
@@ -274,7 +275,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   const isAdmin = data.user.role === "admin";
   const editingChannel = isAdmin ? channels.find((channel) => channel.id === editingChannelId) : undefined;
   const voice = useVoiceRooms(connection, profile, token);
-  const { members, loadFailed } = useMemberDirectory(profile, token, connection);
+  const { members, loadFailed, upsertMember } = useMemberDirectory(profile, token, connection);
   const self = members?.get(data.user.id) ?? { ...data.user, status: data.user.status ?? undefined };
   const activity = presence?.ownMode === "invisible" ? "invisible" : presence?.activity.get(self.id) ?? "offline";
   const selfStatus = visibleSelfStatus(self.status, activity);
@@ -585,6 +586,13 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
           onShortcutRecordingChange={setRecordingShortcut}
           contrast={contrast} setContrast={setContrast}
           initialSection={settingsModal.initialSection}
+          onProfileSaved={(updated) => upsertMember({
+            id: updated.id,
+            display_name: updated.display_name,
+            nickname: updated.nickname,
+            avatar_id: updated.avatar_id,
+            status: updated.status ?? undefined,
+          })}
           close={() => {
             const { anchor } = settingsModal;
             setSettingsModal(undefined);

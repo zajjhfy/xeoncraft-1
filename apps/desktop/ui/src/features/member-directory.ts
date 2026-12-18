@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { HttpError, listMembers } from "../api/client";
 import type { ChatConnection } from "../api/realtime";
 import type { MemberSummary, ServerProfile } from "../generated/protocol";
@@ -10,16 +10,21 @@ export function useMemberDirectory(profile: ServerProfile, token: string, connec
   const [members, setMembers] = useState<ReadonlyMap<string, MemberSummary>>();
   const [loadFailed, setLoadFailed] = useState(false);
   const expireSession = useSession((state) => state.expireSession);
+  const inFlightRef = useRef<{ controller: AbortController; updates: Map<string, MemberSummary> } | undefined>(undefined);
+
+  const upsertMember = useCallback((member: MemberSummary) => {
+    inFlightRef.current?.updates.set(member.id, member);
+    setMembers((current) => current && new Map(current).set(member.id, member));
+  }, []);
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let inFlight: { controller: AbortController; updates: Map<string, MemberSummary> } | undefined;
 
     async function refresh() {
       clearTimeout(timer);
-      inFlight?.controller.abort();
+      inFlightRef.current?.controller.abort();
       const request = { controller: new AbortController(), updates: new Map<string, MemberSummary>() };
-      inFlight = request;
+      inFlightRef.current = request;
       try {
         const roster = await listMembers(profile, token, request.controller.signal);
         if (request.controller.signal.aborted) return;
@@ -36,16 +41,14 @@ export function useMemberDirectory(profile: ServerProfile, token: string, connec
         }
         setLoadFailed(true);
       } finally {
-        if (inFlight === request) inFlight = undefined;
+        if (inFlightRef.current === request) inFlightRef.current = undefined;
       }
       timer = setTimeout(refresh, REFRESH_INTERVAL);
     }
 
     const unsubscribe = connection.subscribe((update) => {
       if (update.type === "member.updated") {
-        const { member } = update;
-        inFlight?.updates.set(member.id, member);
-        setMembers((current) => current && new Map(current).set(member.id, member));
+        upsertMember(update.member);
       } else if (update.type === "ready") {
         void refresh();
       }
@@ -53,10 +56,11 @@ export function useMemberDirectory(profile: ServerProfile, token: string, connec
     void refresh();
     return () => {
       unsubscribe();
-      inFlight?.controller.abort();
+      inFlightRef.current?.controller.abort();
+      inFlightRef.current = undefined;
       clearTimeout(timer);
     };
-  }, [connection, expireSession, profile, token]);
+  }, [connection, expireSession, profile, token, upsertMember]);
 
-  return { members, loadFailed };
+  return { members, loadFailed, upsertMember };
 }

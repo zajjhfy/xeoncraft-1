@@ -16,7 +16,7 @@ type SessionState = {
   openServer: () => Promise<void>;
   expireSession: (token: string) => Promise<void>;
   signIn: (request: RedeemRequest) => Promise<void>;
-  saveProfile: (request: UpdateProfileRequest) => Promise<void>;
+  saveProfile: (request: UpdateProfileRequest) => Promise<AccountProfile | undefined>;
   syncUser: (user: AccountProfile) => void;
   signOut: () => Promise<void>;
 };
@@ -27,7 +27,7 @@ function signInMessage(error: unknown): string {
       case "CODE_INVALID": return "Код недействителен, уже использован или просрочен.";
       case "INVALID_REQUEST": return "Проверьте код и поля профиля.";
       case "NICKNAME_TAKEN": return "Этот ник уже занят. Выберите другой.";
-      case "INVALID_AVATAR": return "Загрузите изображение размером 1000 × 1000 пикселей.";
+      case "INVALID_AVATAR": return "Сервер отклонил изображение. Выберите статичный PNG, JPEG или WebP от 128 × 128 до 8 МБ.";
       case "ORIGIN_FORBIDDEN": return "Сервер отклонил запрос из этой сборки клиента.";
       case "RATE_LIMITED": return error.retryAfter
         ? `Слишком много попыток. Повторите через ${error.retryAfter} сек.`
@@ -110,10 +110,11 @@ export const useSession = create<SessionState>((set, get) => ({
   },
   saveProfile: async (request) => {
     const { desktop, token, data } = get();
-    if (!desktop || !token || !data) return;
+    if (!desktop || !token || !data) return undefined;
     try {
       const user = await updateProfile(desktop.profile, token, request);
       if (get().token === token) set((state) => (state.data ? { data: { ...state.data, user } } : {}));
+      return user;
     } catch (failure) {
       if (failure instanceof HttpError && failure.status === 401) await get().expireSession(token);
       throw failure;
