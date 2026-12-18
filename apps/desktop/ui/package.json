@@ -12,7 +12,8 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "desktop:build": "cd .. && tauri build"
+    "desktop:build": "cd .. && tauri build",
+    "desktop:release-windows": "cd .. && tauri build --bundles nsis --config src-tauri/tauri.release.conf.json"
   },
   "dependencies": {
     "@sapphi-red/web-noise-suppressor": "0.4.2",

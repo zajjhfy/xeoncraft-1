@@ -108,7 +108,7 @@ export type ServerProfile = { origin: string, server_id: string, };
 
 export type ProbeResult = { origin: string, info: ServerInfo, };
 
-export type NativeError = "invalid_url" | "unreachable" | "invalid_response" | "incompatible_version" | "server_changed" | "confirmation_required" | "profile_locked" | "session_active" | "credential_store" | "local_settings" | "window" | "notification";
+export type NativeError = "invalid_url" | "unreachable" | "invalid_response" | "incompatible_version" | "server_changed" | "confirmation_required" | "profile_locked" | "session_active" | "credential_store" | "local_settings" | "window" | "notification" | "update_check_failed" | "update_not_available" | "update_install_failed" | "update_busy";
 
 export type SetupInfo = { origin: string | null, test_origin: string, locked: boolean, startup_error: NativeError | null, can_return: boolean, };
 
@@ -118,8 +118,18 @@ export const TOGGLE_MICROPHONE_EVENT = "xeoncraft://toggle-microphone";
 
 export const TOGGLE_DEAFEN_EVENT = "xeoncraft://toggle-deafen";
 
+export const UPDATE_PROGRESS_EVENT = "xeoncraft://update-progress";
+
 export type VoiceShortcuts = { mute: string | null, deafen: string | null, };
 
 export type BackgroundInfo = { tray_available: boolean, global_shortcuts_available: boolean, mute_shortcut: string | null, deafen_shortcut: string | null, };
 
 export type TrayMicrophone = { available: boolean, muted: boolean, };
+
+export type UpdateInfo = { current_version: string, version: string, notes: string | null, published_at: string | null, };
+
+export type UpdateCheckResult = { current_version: string, available: UpdateInfo | null, };
+
+export type UpdateStage = "downloading" | "installing";
+
+export type UpdateProgress = { stage: UpdateStage, downloaded_bytes: number, total_bytes: number | null, percent: number | null, };

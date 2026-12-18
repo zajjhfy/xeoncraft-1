@@ -13,6 +13,8 @@ pnpm --dir apps/desktop/ui desktop:build
 
 Запускайте команды из корня репозитория. При стандартном каталоге сборки пакеты появляются в `target/release/bundle/`. Windows-установщик находится в подкаталоге `nsis/`.
 
+Автоматическая сборка и публикация обновлений Windows настроена в [релизном workflow](.github/workflows/release.yml) с выкладкой в публичный репозиторий `zajjhfy/xeoncraft-2`. Подробная инструкция приведена в [разделе выпуска обновлений](docs/05_DEPLOYMENT.md#выпуск-обновлений-клиента).
+
 После обновления [логотипа экрана сервера](apps/desktop/ui/src/assets/xeoncraft-mark.svg) сгенерируйте иконки командой `pnpm --dir apps/desktop/ui exec tauri icon src/assets/xeoncraft-mark.svg --output ../../../.local/branding-icons`. Скопируйте оттуда `icon.png`, `icon.ico` и `icon.icns` в [каталог иконок Tauri](apps/desktop/src-tauri/icons).
 
 ## Запустить сервер

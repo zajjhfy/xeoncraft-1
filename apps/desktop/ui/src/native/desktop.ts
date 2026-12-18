@@ -1,8 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT } from "../generated/protocol";
+import {
+  TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT, UPDATE_PROGRESS_EVENT,
+} from "../generated/protocol";
 import type {
-  BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, SetupInfo, TrayMicrophone, VoiceShortcuts,
+  BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, SetupInfo, TrayMicrophone,
+  UpdateCheckResult, UpdateProgress, VoiceShortcuts,
 } from "../generated/protocol";
 
 export const setupInfo = () => invoke<SetupInfo>("setup_info");
@@ -20,10 +23,21 @@ export const systemIdle = () => invoke<boolean | null>("system_idle");
 export const hideToTray = () => invoke<void>("hide_to_tray");
 export const setTrayMicrophone = (state: TrayMicrophone) => invoke<void>("set_tray_microphone", { state });
 export const notifyChatMessage = (channel: string, mention: boolean) => invoke<void>("notify_chat_message", { channel, mention });
+export const appVersion = () => invoke<string>("app_version");
+export const checkUpdate = () => invoke<UpdateCheckResult>("check_update");
+export const installUpdate = () => invoke<void>("install_update");
 export const onToggleMicrophone = (toggle: () => void) =>
   listen<null>(TOGGLE_MICROPHONE_EVENT, toggle, { target: { kind: "Webview", label: "main" } });
 export const onToggleDeafen = (toggle: () => void) =>
   listen<null>(TOGGLE_DEAFEN_EVENT, toggle, { target: { kind: "Webview", label: "main" } });
+export const onUpdateProgress = (
+  listener: (progress: UpdateProgress) => void,
+  label: "main" | "setup" = "main",
+) => listen<UpdateProgress>(
+  UPDATE_PROGRESS_EVENT,
+  (event) => listener(event.payload),
+  { target: { kind: "Webview", label } },
+);
 
 const messages: Record<NativeError, string> = {
   invalid_url: "Введите полный HTTPS-адрес сервера без пути и параметров.",
@@ -38,6 +52,10 @@ const messages: Record<NativeError, string> = {
   local_settings: "Не удалось прочитать или сохранить локальные настройки.",
   window: "Не удалось открыть окно приложения.",
   notification: "Не удалось показать системное уведомление.",
+  update_check_failed: "Не удалось проверить наличие обновлений.",
+  update_not_available: "Установлена актуальная версия клиента.",
+  update_install_failed: "Не удалось скачать или установить обновление.",
+  update_busy: "Обновление уже выполняется.",
 };
 
 export function nativeMessage(error: unknown): string {

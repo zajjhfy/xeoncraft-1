@@ -2,5 +2,15 @@
   "identifier": "setup",
   "description": "Set up one server profile",
   "webviews": ["setup"],
-  "permissions": ["allow-setup-info", "allow-probe-server", "allow-activate-server", "allow-cancel-switch"]
+  "permissions": [
+    "allow-setup-info",
+    "allow-probe-server",
+    "allow-activate-server",
+    "allow-cancel-switch",
+    "allow-app-version",
+    "allow-check-update",
+    "allow-install-update",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
 }

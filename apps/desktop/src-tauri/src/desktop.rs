@@ -1,6 +1,7 @@
 use crate::{
     background, probe,
     profile::{self, SavedProfile},
+    updater::{self, UpdaterState},
 };
 use protocol::native::{DesktopBootstrap, NativeError, ProbeResult, ServerProfile, SetupInfo};
 use std::{
@@ -368,6 +369,7 @@ pub fn run() {
             background::show_window(app);
         }))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(background::window_event)
         .setup(|app| {
             let locked = option_env!("XEON_LOCK_SERVER") == Some("1");
@@ -385,6 +387,7 @@ pub fn run() {
                 Ok(saved) => (saved, None),
                 Err(error) => (None, Some(error)),
             };
+            app.manage(UpdaterState::default());
             app.manage(Runtime {
                 path,
                 prefilled,
@@ -427,6 +430,9 @@ pub fn run() {
             background::set_tray_microphone,
             background::notify_chat_message,
             crate::idle::system_idle,
+            updater::app_version,
+            updater::check_update,
+            updater::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("run Xeoncraft desktop");

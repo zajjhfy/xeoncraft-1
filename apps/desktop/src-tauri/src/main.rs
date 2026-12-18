@@ -5,6 +5,7 @@ mod desktop;
 mod idle;
 mod probe;
 mod profile;
+mod updater;
 
 fn main() {
     desktop::run();

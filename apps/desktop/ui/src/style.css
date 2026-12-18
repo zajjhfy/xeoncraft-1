@@ -2031,6 +2031,205 @@ button.chat-reply:hover { color: var(--server-text); }
 .sound-preview:disabled { opacity: .45; cursor: default; }
 .sound-reset-row { display: flex; justify-content: flex-end; }
 
+.update-toolbar-button {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+  border: 1px solid var(--server-selected-border);
+  border-radius: 8px;
+  background: var(--server-selected);
+  color: var(--server-accent);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color .14s ease, border-color .14s ease, filter .14s ease;
+}
+.update-toolbar-button:hover:not(:disabled) {
+  border-color: var(--server-accent);
+  filter: brightness(1.08);
+}
+.update-toolbar-button:active:not(:disabled) {
+  filter: brightness(0.95);
+}
+.update-toolbar-button:disabled {
+  opacity: .75;
+  cursor: wait;
+}
+.update-toolbar-button svg { flex: none; }
+.server-menu-actions .server-menu-update {
+  border-color: var(--server-selected-border);
+  background: var(--server-selected);
+  color: var(--server-accent);
+}
+.server-menu-actions .server-menu-update:hover:not(:disabled) {
+  border-color: var(--server-accent);
+  filter: brightness(1.08);
+}
+.settings-nav-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--server-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--server-accent) 22%, transparent);
+}
+.update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 11px 13px;
+  border: 1px solid var(--server-selected-border);
+  border-radius: 10px;
+  background: var(--server-selected);
+}
+.update-banner-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+.update-banner-copy strong {
+  color: var(--server-accent);
+  font-size: 13px;
+  font-weight: 650;
+}
+.update-banner-copy span {
+  color: var(--server-body);
+  font-size: 12px;
+}
+.update-banner-action {
+  min-height: 34px;
+  padding-inline: 12px;
+  font-size: 13px;
+}
+.settings-updates { display: grid; gap: 14px; }
+.update-card {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--server-border);
+  border-radius: 12px;
+  background: var(--server-sidebar);
+}
+.update-card[data-available="true"] {
+  border-color: var(--server-selected-border);
+}
+.update-card-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.update-card-icon {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--server-border);
+  border-radius: 10px;
+  background: var(--server-raised);
+  color: var(--server-muted);
+}
+.update-card[data-available="true"] .update-card-icon {
+  border-color: var(--server-selected-border);
+  background: var(--server-selected);
+  color: var(--server-accent);
+}
+.update-card-info {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.update-card-info strong {
+  color: var(--server-text);
+  font-size: 14px;
+  font-weight: 650;
+}
+.update-card-info span {
+  color: var(--server-muted);
+  font-size: 12px;
+}
+.update-card[data-available="true"] .update-card-info span {
+  color: var(--server-accent);
+}
+.update-progress { display: grid; gap: 6px; }
+.update-progress-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--server-raised);
+}
+.update-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--server-accent);
+  transition: width .16s ease;
+}
+.update-progress-fill[data-indeterminate="true"] {
+  width: 42%;
+  animation: update-indeterminate 1.2s ease-in-out infinite;
+}
+@keyframes update-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
+}
+.update-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--server-dim);
+  font: 11px ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.update-notes {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--server-border);
+  border-radius: 9px;
+  background: var(--server-surface);
+}
+.update-notes-label {
+  color: var(--server-dim);
+  font: 600 10px/14px ui-monospace, monospace;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+.update-notes-body {
+  color: var(--server-body);
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.update-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.update-card-actions button {
+  min-height: 36px;
+  padding-inline: 14px;
+  font-size: 13px;
+}
+
+@media (max-width: 760px) {
+  .update-toolbar-button {
+    padding: 0 9px;
+  }
+  .update-toolbar-button span {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .update-progress-fill[data-indeterminate="true"] { animation: none; }
+}
+
 @media (max-width: 650px) {
   .settings-sidebar, .settings-header, .settings-body { padding-inline: 12px; }
   .theme-options button, .settings-option-row button { padding-inline: 6px; }

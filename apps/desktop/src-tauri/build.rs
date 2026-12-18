@@ -17,6 +17,9 @@ fn main() {
             "set_tray_microphone",
             "notify_chat_message",
             "system_idle",
+            "app_version",
+            "check_update",
+            "install_update",
         ]),
     ))
     .expect("prepare Tauri build");

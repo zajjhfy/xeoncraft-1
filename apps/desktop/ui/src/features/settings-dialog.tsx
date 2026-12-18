@@ -1,15 +1,17 @@
-import { Mic, Settings, Users, Volume2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowDownToLine, Mic, Settings, Users, Volume2, X } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
 import { HttpError } from "../api/client";
 import { Button } from "../components/ui/button";
 import { showToast } from "../components/ui/toast";
 import type { AccountProfile, UpdateProfileRequest, VoiceShortcuts } from "../generated/protocol";
+import type { AppUpdater } from "./app-updater";
 import { ProfileFields } from "./profile-fields";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
 import { SoundControls } from "./sound-controls";
 import type { SoundEffects } from "./sound-effects";
+import { UpdateControls } from "./update-controls";
 import { AudioControls } from "./voice/audio-controls";
 import type { VoiceCall } from "./voice/call";
 
@@ -18,17 +20,19 @@ const sections = {
   voice: { title: "Голос", description: "Устройства ввода и вывода, громкость и шумоподавление", Icon: Mic },
   sounds: { title: "Звуки", description: "Громкость звуковых эффектов интерфейса и уведомлений", Icon: Volume2 },
   appearance: { title: "Внешний вид", description: "Тема оформления", Icon: Settings },
+  updates: { title: "Обновления", description: "Версия клиента и установка новых сборок", Icon: ArrowDownToLine },
 };
 export type SettingsSection = keyof typeof sections;
 
 export function SettingsDialog({
-  user, call, view, sounds, shortcuts, setShortcuts, shortcutStorageError, onShortcutRecordingChange, contrast, setContrast,
+  user, call, view, sounds, updater, shortcuts, setShortcuts, shortcutStorageError, onShortcutRecordingChange, contrast, setContrast,
   initialSection = "profile", onProfileSaved, close,
 }: {
   user: AccountProfile;
   call: VoiceCall;
   view: ReturnType<VoiceCall["getView"]>;
   sounds: SoundEffects;
+  updater: AppUpdater;
   shortcuts: VoiceShortcuts;
   setShortcuts: (next: VoiceShortcuts) => void;
   shortcutStorageError: boolean;
@@ -44,6 +48,10 @@ export function SettingsDialog({
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [busy, setBusy] = useState(false);
   const [recordingShortcut, setRecordingShortcut] = useState(false);
+  const updateState = useSyncExternalStore(updater.subscribe, updater.getState);
+  const hasUpdate = Boolean(updateState.available);
+  const installingUpdate = updateState.phase === "downloading" || updateState.phase === "installing";
+  const locked = busy || installingUpdate;
   const { title, description } = sections[section];
 
   const handleShortcutRecording = (recording: boolean) => {
@@ -64,11 +72,11 @@ export function SettingsDialog({
       onClick={(event) => {
         const startedInside = insidePress.current;
         insidePress.current = false;
-        if (!busy && !startedInside && event.target === event.currentTarget) panel.current?.close();
+        if (!locked && !startedInside && event.target === event.currentTarget) panel.current?.close();
       }}
       onCancel={(event) => {
         event.stopPropagation();
-        if (busy || recordingShortcut) event.preventDefault();
+        if (locked || recordingShortcut) event.preventDefault();
       }}
       onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
       <div className="settings-layout">
@@ -78,9 +86,13 @@ export function SettingsDialog({
             {(Object.keys(sections) as SettingsSection[]).map((id) => {
               const { Icon, title } = sections[id];
               return (
-                <button key={id} type="button" aria-pressed={section === id} disabled={busy}
+                <button key={id} type="button" aria-pressed={section === id} disabled={locked}
                   onClick={() => setSection(id)}>
-                  <Icon size={17} aria-hidden="true" />{title}
+                  <Icon size={17} aria-hidden="true" />
+                  <span>{title}</span>
+                  {id === "updates" && hasUpdate && (
+                    <span className="settings-nav-dot" aria-label="Доступно обновление" />
+                  )}
                 </button>
               );
             })}
@@ -93,7 +105,7 @@ export function SettingsDialog({
         <section className="settings-panel">
           <header className="settings-header">
             <div><h1 id="settings-title">{title}</h1><p>{description}</p></div>
-            <Button className="access-action" variant="ghost" aria-label="Закрыть настройки" disabled={busy}
+            <Button className="access-action" variant="ghost" aria-label="Закрыть настройки" disabled={locked}
               onClick={() => panel.current?.close()}><X size={18} aria-hidden="true" /></Button>
           </header>
           <div className="settings-body">
@@ -122,6 +134,7 @@ export function SettingsDialog({
                 </div>
               </fieldset>
             )}
+            {section === "updates" && <UpdateControls updater={updater} />}
           </div>
         </section>
       </div>

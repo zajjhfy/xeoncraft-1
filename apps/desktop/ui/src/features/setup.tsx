@@ -5,6 +5,8 @@ import serverMark from "../assets/xeoncraft-mark.svg?no-inline";
 import { Button } from "../components/ui/button";
 import type { ProbeResult, SetupInfo } from "../generated/protocol";
 import { activateServer, cancelSwitch, nativeMessage, probeServer, setupInfo } from "../native/desktop";
+import { AppUpdater } from "./app-updater";
+import { UpdateCompactBanner } from "./update-controls";
 
 export function Setup() {
   const [settings, setSettings] = useState<SetupInfo>();
@@ -13,6 +15,12 @@ export function Setup() {
   const [verified, setVerified] = useState<ProbeResult>();
   const [error, setError] = useState("");
   const [waiting, setWaiting] = useState(false);
+  const [updater] = useState(() => new AppUpdater("setup"));
+
+  useEffect(() => {
+    updater.start();
+    return () => updater.dispose();
+  }, [updater]);
 
   useEffect(() => {
     void setupInfo().then((info) => {
@@ -77,6 +85,7 @@ export function Setup() {
           <p>Выберите сервер для подключения клиента</p>
         </header>
         <form onSubmit={check} className="access-body space-y-3">
+          <UpdateCompactBanner updater={updater} disabled={waiting} />
           <div className="server-choice" aria-disabled="true">
             <img src={serverMark} alt="" width={36} height={36} />
             <div><strong>Основной сервер</strong><small>Пока недоступен</small></div>

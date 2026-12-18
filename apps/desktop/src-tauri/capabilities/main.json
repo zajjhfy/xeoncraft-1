@@ -13,6 +13,9 @@
     "allow-set-tray-microphone",
     "allow-notify-chat-message",
     "allow-system-idle",
+    "allow-app-version",
+    "allow-check-update",
+    "allow-install-update",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "notification:allow-is-permission-granted"

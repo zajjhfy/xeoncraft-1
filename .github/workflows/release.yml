@@ -1,0 +1,196 @@
+name: Release Windows desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: Release notes shown to users in the updater
+        required: false
+        default: ""
+        type: string
+      draft:
+        description: Create release as draft instead of publishing immediately
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASES_REPO: zajjhfy/xeoncraft-2
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify version and tag match
+        id: version
+        shell: pwsh
+        run: |
+          $cargoToml = Get-Content -Raw Cargo.toml
+          if ($cargoToml -notmatch '(?ms)\[workspace\.package\].*?^\s*version\s*=\s*"([^"]+)"') {
+            throw "Could not read workspace version from Cargo.toml"
+          }
+          $cargoVersion = $Matches[1]
+          $uiVersion = (Get-Content -Raw apps/desktop/ui/package.json | ConvertFrom-Json).version
+          if ($cargoVersion -ne $uiVersion) {
+            throw "Version mismatch: Cargo.toml has $cargoVersion, apps/desktop/ui/package.json has $uiVersion"
+          }
+          $expectedTag = "v$cargoVersion"
+          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne $expectedTag) {
+            throw "Git tag '${{ github.ref_name }}' must match Cargo.toml version '$expectedTag'"
+          }
+          "version=$cargoVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$expectedTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.24.0
+      - name: Install Rust and project dependencies
+        run: |
+          rustup show active-toolchain
+          npm install --global pnpm@11.25.0
+          pnpm --dir apps/desktop/ui install --frozen-lockfile
+      - name: Check frontend and prepare bundled assets
+        run: |
+          pnpm --dir apps/desktop/ui lint
+          pnpm --dir apps/desktop/ui typecheck
+          pnpm --dir apps/desktop/ui test
+          pnpm --dir apps/desktop/ui build
+      - name: Check Rust workspace and wire contracts
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+          cargo run --locked -p protocol --bin export-ts -- --check
+
+  publish-windows:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify required release secrets
+        shell: pwsh
+        env:
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          RELEASES_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_KEY)) {
+            throw "Missing secret TAURI_SIGNING_PRIVATE_KEY in repository Actions secrets."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:RELEASES_TOKEN)) {
+            throw "Missing secret RELEASES_REPO_TOKEN in repository Actions secrets."
+          }
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.24.0
+      - name: Install Rust and project dependencies
+        run: |
+          rustup show active-toolchain
+          npm install --global pnpm@11.25.0
+          pnpm --dir apps/desktop/ui install --frozen-lockfile
+      - name: Build signed Windows NSIS installer
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          OPTIONAL_PREFILL_SERVER: ${{ vars.XEON_PREFILL_SERVER }}
+          OPTIONAL_LOCK_SERVER: ${{ vars.XEON_LOCK_SERVER }}
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:OPTIONAL_PREFILL_SERVER)) {
+            $env:XEON_PREFILL_SERVER = $env:OPTIONAL_PREFILL_SERVER
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:OPTIONAL_LOCK_SERVER)) {
+            $env:XEON_LOCK_SERVER = $env:OPTIONAL_LOCK_SERVER
+          }
+          pnpm --dir apps/desktop/ui desktop:release-windows
+      - name: Prepare updater manifest (latest.json)
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          RELEASE_NOTES: ${{ github.event.inputs.notes }}
+        run: |
+          $nsisDir = "target/release/bundle/nsis"
+          $installer = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $installer) {
+            throw "Windows NSIS installer (*-setup.exe) was not found in $nsisDir"
+          }
+          $sigPath = "$($installer.FullName).sig"
+          if (-not (Test-Path $sigPath)) {
+            throw "Updater signature file ($sigPath) was not generated. Verify TAURI_SIGNING_PRIVATE_KEY."
+          }
+          $signature = (Get-Content -Raw $sigPath).Trim()
+          $notes = if ([string]::IsNullOrWhiteSpace($env:RELEASE_NOTES)) {
+            "Xeoncraft $env:RELEASE_TAG для Windows."
+          } else {
+            $env:RELEASE_NOTES.Trim()
+          }
+          $encodedName = [System.Uri]::EscapeDataString($installer.Name)
+          $manifest = [ordered]@{
+            version = $env:RELEASE_VERSION
+            notes = $notes
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $signature
+                url = "https://github.com/$env:RELEASES_REPO/releases/download/$env:RELEASE_TAG/$encodedName"
+              }
+            }
+          }
+          $outDir = "$env:RUNNER_TEMP/release-assets"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          Copy-Item $installer.FullName -Destination $outDir
+          Copy-Item $sigPath -Destination $outDir
+          $json = $manifest | ConvertTo-Json -Depth 4
+          [System.IO.File]::WriteAllText((Join-Path $outDir "latest.json"), "$json`n", [System.Text.UTF8Encoding]::new($false))
+          "RELEASE_NOTES_TEXT=$notes" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Publish release to public releases repository
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          IS_DRAFT: ${{ github.event.inputs.draft }}
+        run: |
+          $outDir = "$env:RUNNER_TEMP/release-assets"
+          $assets = Get-ChildItem -Path $outDir -File | ForEach-Object { $_.FullName }
+          $title = "Xeoncraft $env:RELEASE_TAG"
+          $notes = $env:RELEASE_NOTES_TEXT
+
+          $ErrorActionPreference = "Continue"
+          gh release view $env:RELEASE_TAG --repo $env:RELEASES_REPO *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+
+          if ($exists) {
+            gh release upload $env:RELEASE_TAG @assets --repo $env:RELEASES_REPO --clobber
+            if ($env:IS_DRAFT -ne "true") {
+              gh release edit $env:RELEASE_TAG --repo $env:RELEASES_REPO --title $title --notes $notes --draft=false
+            } else {
+              gh release edit $env:RELEASE_TAG --repo $env:RELEASES_REPO --title $title --notes $notes
+            }
+          } else {
+            $args = @(
+              "release", "create", $env:RELEASE_TAG
+              "--repo", $env:RELEASES_REPO
+              "--target", "main"
+              "--title", $title
+              "--notes", $notes
+            )
+            if ($env:IS_DRAFT -eq "true") {
+              $args += "--draft"
+            }
+            $args += $assets
+            gh @args
+          }

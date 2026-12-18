@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 pub const TOGGLE_MICROPHONE_EVENT: &str = "xeoncraft://toggle-microphone";
 pub const TOGGLE_DEAFEN_EVENT: &str = "xeoncraft://toggle-deafen";
+pub const UPDATE_PROGRESS_EVENT: &str = "xeoncraft://update-progress";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +35,10 @@ pub enum NativeError {
     LocalSettings,
     Window,
     Notification,
+    UpdateCheckFailed,
+    UpdateNotAvailable,
+    UpdateInstallFailed,
+    UpdateBusy,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS)]
@@ -73,4 +78,35 @@ pub struct BackgroundInfo {
 pub struct TrayMicrophone {
     pub available: bool,
     pub muted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub version: String,
+    pub notes: Option<String>,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub available: Option<UpdateInfo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateStage {
+    Downloading,
+    Installing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UpdateProgress {
+    pub stage: UpdateStage,
+    #[ts(type = "number")]
+    pub downloaded_bytes: u64,
+    #[ts(type = "number | null")]
+    pub total_bytes: Option<u64>,
+    pub percent: Option<u8>,
 }

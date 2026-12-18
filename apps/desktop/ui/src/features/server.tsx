@@ -1,4 +1,4 @@
-import { ArrowRight, ChevronDown, Hash, KeyRound, LogOut, Minimize2, Plus, Search, Server, Settings, Users } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, ChevronDown, Hash, KeyRound, LogOut, Minimize2, Plus, Search, Server, Settings, Users } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, FormEvent, KeyboardEvent, PointerEvent } from "react";
 import serverMark from "../assets/xeoncraft-mark.svg?no-inline";
@@ -12,6 +12,7 @@ import type {
 } from "../generated/protocol";
 import { backgroundInfo, hideToTray, nativeMessage, setVoiceShortcuts, switchServer } from "../native/desktop";
 import { visibleSelfStatus } from "./activity-status";
+import { AppUpdater } from "./app-updater";
 import { useChannelDirectory } from "./channel-directory";
 import { ChatNotifications } from "./chat-notifications";
 import { CreateChannelDialog } from "./create-channel-dialog";
@@ -33,13 +34,14 @@ import {
 } from "./sidebar-width";
 import { SoundEffects } from "./sound-effects";
 import { TextChannel } from "./text-channel";
+import { UpdateCompactBanner, UpdateToolbarButton } from "./update-controls";
 import { useVoiceRooms, VoiceCallStatus, VoiceChannels, VoiceQuickControls } from "./voice/channels";
 import { matchesShortcut, readVoiceShortcuts, saveVoiceShortcuts } from "./voice/shortcuts";
 
 const informationSlugs = new Set(["rules", "announcements"]);
 const themeKey = "xeoncraft.theme";
 
-function SignIn() {
+function SignIn({ updater }: { updater: AppUpdater }) {
   const { desktop, busy, error, notice, signIn } = useSession();
   const [purpose, setPurpose] = useState<RedeemRequest["purpose"]>("registration");
   const [code, setCode] = useState("");
@@ -88,6 +90,7 @@ function SignIn() {
           <h1 id="access-title">Вход на сервер</h1>
         </header>
         <div className="access-body">
+        <UpdateCompactBanner updater={updater} disabled={disabled} />
         <div className="settings-option-row" role="group" aria-label="Назначение кода">
           <Button
             variant="ghost"
@@ -213,7 +216,7 @@ function TextChannels({ title, channels, activeId, readStates, select, disabled,
   );
 }
 
-function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide, signOut, contrast, setContrast }: {
+function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide, signOut, contrast, setContrast, updater }: {
   data: Bootstrap;
   profile: ServerProfile;
   token: string;
@@ -223,6 +226,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   signOut: () => void;
   contrast: boolean;
   setContrast: (contrast: boolean) => void;
+  updater: AppUpdater;
 }) {
   const expireSession = useSession((state) => state.expireSession);
   const syncUser = useSession((state) => state.syncUser);
@@ -250,6 +254,8 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   ));
   const status = useSyncExternalStore(connection.subscribeStatus, connection.getStatus);
   const presence = useSyncExternalStore(connection.subscribePresence, connection.getPresence);
+  const updateState = useSyncExternalStore(updater.subscribe, updater.getState);
+  const serverMenu = useRef<HTMLDetailsElement>(null);
   const [activeId, setActiveId] = useState(() => data.channels.find((channel) => channel.kind === "text")?.id);
   const [openedIds, setOpenedIds] = useState(() => {
     const initial = data.channels.find((channel) => channel.kind === "text");
@@ -418,6 +424,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   const workspaceStyle = { "--sidebar-width": `${sidebarWidth}px` } as CSSProperties;
   const toolbar = (
     <>
+      <UpdateToolbarButton updater={updater} disabled={disabled} />
       <Button
         ref={membersToggle} variant="ghost" className="server-icon" aria-label="Участники" title="Участники"
         aria-expanded={membersOpen} aria-controls={membersOpen ? "server-members" : undefined}
@@ -458,7 +465,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
       }}
     >
       <header className="server-brand">
-        <details className="server-menu">
+        <details ref={serverMenu} className="server-menu">
           <summary aria-label="Меню сервера">
             <img src={serverMark} alt="" width={38} height={38} />
             <strong>xeoncraft</strong>
@@ -466,6 +473,20 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
           </summary>
           <div className="server-menu-actions">
             <p title={profile.origin}>{new URL(profile.origin).host}</p>
+            <Button
+              variant="ghost"
+              className={updateState.available ? "server-menu-update" : undefined}
+              disabled={disabled}
+              onClick={(event) => {
+                if (serverMenu.current) serverMenu.current.open = false;
+                closeProfile();
+                setSettingsModal({ anchor: event.currentTarget, initialSection: "updates" });
+                if (!updateState.available) void updater.check();
+              }}
+            >
+              <ArrowDownToLine size={16} aria-hidden="true" />
+              {updateState.available ? `Обновить до v${updateState.available.version}` : "Проверить обновления"}
+            </Button>
             {trayAvailable && (
               <Button variant="ghost" onClick={hide}><Minimize2 size={16} aria-hidden="true" />Скрыть в трей</Button>
             )}
@@ -600,7 +621,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
       )}
       {settingsModal && (
         <SettingsDialog
-          user={data.user} call={voice.call} view={voice.callView} sounds={sounds}
+          user={data.user} call={voice.call} view={voice.callView} sounds={sounds} updater={updater}
           shortcuts={voiceShortcuts} setShortcuts={updateVoiceShortcuts}
           shortcutStorageError={shortcutStorageError}
           onShortcutRecordingChange={setRecordingShortcut}
@@ -641,6 +662,7 @@ export function ServerScreen() {
   const { desktop, data, token, busy, error, notice, initialize, openServer, signOut } = useSession();
   const [background, setBackground] = useState<BackgroundInfo>();
   const [trayError, setTrayError] = useState("");
+  const [updater] = useState(() => new AppUpdater("main"));
   const [contrast, setContrast] = useState(() => {
     try { return localStorage.getItem(themeKey) === "contrast"; }
     catch { return false; }
@@ -654,6 +676,10 @@ export function ServerScreen() {
   useEffect(() => {
     void backgroundInfo().then(setBackground).catch(() => undefined);
   }, []);
+  useEffect(() => {
+    updater.start();
+    return () => updater.dispose();
+  }, [updater]);
 
   async function hide() {
     setTrayError("");
@@ -681,7 +707,7 @@ export function ServerScreen() {
       </main>
     );
   }
-  if (!data || !token) return <SignIn />;
+  if (!data || !token) return <SignIn updater={updater} />;
 
   return (
     <main className="server-page" data-theme={contrast ? "contrast" : undefined}>
@@ -690,7 +716,7 @@ export function ServerScreen() {
       <ChannelWorkspace
         data={data} profile={desktop.profile} token={token} disabled={busy}
         trayAvailable={background?.tray_available} hide={hide} signOut={signOut}
-        contrast={contrast} setContrast={chooseTheme}
+        contrast={contrast} setContrast={chooseTheme} updater={updater}
       />
       <ToastViewport />
     </main>

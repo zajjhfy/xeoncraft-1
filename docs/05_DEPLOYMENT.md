@@ -207,3 +207,30 @@ docker compose up -d --no-deps --wait server
 
 Локальный прогон CI восстанавливает копию в отдельный проект, проверяет сохранённые и отозванные сессии, порядок сообщений, продолжение `seq` и доставку по WSS. Для прямого HTTPS используется отдельный локальный CA. Для стенда Tailscale выполните `tailscale ping <имя-узла>` с доступных клиентов и зафиксируйте фактический путь из вывода. Повторите текстовый и голосовой тест на прямом пути и на доступном пути через ретранслятор. Публичный узел с доменом требует отдельного прогона DNS, выпуска TLS и TURN/TLS. [Типы соединений Tailscale](https://tailscale.com/docs/reference/connection-types)
 
+## Выпуск обновлений клиента
+
+Исходный код хранится в приватном репозитории `zajjhfy/xeoncraft-1`, а готовые установщики Windows (`*-setup.exe`), файлы подписей (`.sig`) и манифест `latest.json` публикуются в публичном репозитории `zajjhfy/xeoncraft-2` через [релизный workflow](../.github/workflows/release.yml).
+
+### Одноразовая настройка секретов в GitHub
+
+В настройках приватного репозитория `zajjhfy/xeoncraft-1` (**Settings → Secrets and variables → Actions → Secrets**) задайте два секрета:
+
+- `TAURI_SIGNING_PRIVATE_KEY` — содержимое приватного ключа подписи (локально генерируется в `.local/updater-signing/xeoncraft.key`, в Git не коммитится). Публичный ключ уже прописан в [tauri.conf.json](../apps/desktop/src-tauri/tauri.conf.json).
+- `RELEASES_REPO_TOKEN` — Personal Access Token с правами записи в публичный репозиторий `zajjhfy/xeoncraft-2` (`Contents: Read and write` для Fine-grained PAT или `public_repo` для Classic PAT).
+
+При необходимости предзаполнения адреса сервера в релизной сборке задайте `XEON_PREFILL_SERVER` (и при желании `XEON_LOCK_SERVER=1`) в **Settings → Secrets and variables → Actions → Variables**.
+
+### Порядок выпуска новой версии
+
+1. Если обновление меняет API сервера или добавляет миграции SQLite, сначала сделайте резервную копию и обновите сервер.
+2. Поднимите версию одинаково в [Cargo.toml](../Cargo.toml) (`[workspace.package].version`) и [apps/desktop/ui/package.json](../apps/desktop/ui/package.json) (`version`), затем закоммитьте изменения.
+3. Поставьте тег и отправьте его в `origin`:
+
+   ```powershell
+   git tag v0.2.0
+   git push origin main --tags
+   ```
+
+4. Workflow `.github/workflows/release.yml` проверит совпадение версий и тега, прогонит все UI/Rust проверки, соберёт и подпишет NSIS-установщик Windows, сформирует `latest.json` и опубликует релиз в `zajjhfy/xeoncraft-2`. Новые пользователи скачивают установщик со страницы [Releases](https://github.com/zajjhfy/xeoncraft-2/releases/latest), а установленные клиенты получают уведомление и кнопку «Обновить».
+
+
