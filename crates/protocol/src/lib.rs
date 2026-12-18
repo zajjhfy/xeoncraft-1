@@ -43,6 +43,9 @@ pub enum ErrorCode {
 #[derive(Debug, Serialize, Deserialize, TS)]
 pub struct ApiError {
     pub code: ErrorCode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry_after: Option<u32>,
 }
 
 #[cfg(test)]
@@ -78,7 +81,8 @@ mod tests {
         );
         assert_eq!(
             to_value(ApiError {
-                code: ErrorCode::CodeInvalid
+                code: ErrorCode::CodeInvalid,
+                retry_after: None,
             })
             .unwrap(),
             json!({"code": "CODE_INVALID"})

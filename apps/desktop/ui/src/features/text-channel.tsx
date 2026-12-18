@@ -27,7 +27,8 @@ import { useSession } from "./session";
 import { useTemporaryError } from "./use-temporary-error";
 
 type History = { messages: Message[]; nextBefore: string | null };
-type ScrollTarget = "bottom" | "unread" | { height: number; top: number } | { messageId: string };
+type MessageJump = { messageId: string; highlight: boolean };
+type ScrollTarget = "bottom" | "unread" | { height: number; top: number } | MessageJump;
 const time = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
 const date = new Intl.DateTimeFormat("ru", { dateStyle: "long" });
 const dayAndMonth = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long" });
@@ -83,6 +84,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
   const [images, setImages] = useState<DraftImage[]>([]);
   const [sendError, setSendError] = useTemporaryError();
   const [sending, setSending] = useState(false);
+  const [sendCooldown, setSendCooldown] = useState<{ until: number; seconds: number }>();
   const [previousAttempt, setPreviousAttempt] = useState<{ request: SendMessageRequest; images: DraftImage[] }>();
   const [replyId, setReplyId] = useState<string>();
   const [editing, setEditing] = useState<{ id: string; body: MentionDraft }>();
@@ -130,6 +132,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
   const pinsToggle = useRef<HTMLButtonElement>(null);
   const oldestCursor = useRef<string | null>(null);
   const scrollTarget = useRef<ScrollTarget | null>(null);
+  const jumpHighlight = useRef<Animation | null>(null);
   const body = draftBody(draft);
   const bytes = messageBytes(body);
   const tooLarge = bytes > MAX_MESSAGE_BODY_BYTES;
@@ -231,8 +234,22 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
   useEffect(() => {
     const scope = new AbortController();
     lifetime.current = scope;
-    return () => scope.abort();
+    return () => {
+      scope.abort();
+      jumpHighlight.current?.cancel();
+    };
   }, []);
+
+  useEffect(() => {
+    if (!sendCooldown) return;
+    const { until, seconds } = sendCooldown;
+    const delay = Math.max(0, until - performance.now() - (seconds - 1) * 1000);
+    const timer = window.setTimeout(() => {
+      const remaining = Math.ceil((until - performance.now()) / 1000);
+      setSendCooldown(remaining > 0 ? { until, seconds: remaining } : undefined);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [sendCooldown]);
 
   const append = useCallback((
     messages: Message[], initial?: MessagePage, rewind?: string, changes: readonly MessageChange[] = [],
@@ -253,7 +270,8 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
     });
   }, []);
 
-  const loadEarlier = async (before: string, targetId?: string) => {
+  const loadEarlier = async (before: string, target?: MessageJump) => {
+    const targetId = target?.messageId;
     if (historyInFlight.current) return;
     const signal = lifetime.current?.signal;
     historyInFlight.current = true;
@@ -272,8 +290,8 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
           found = targetId !== undefined && page.messages.some((message) => message.id === targetId);
         } while (targetId && !found && nextBefore !== null);
         const loaded = changes.reduce(applyMessageChange, messages);
-        if (targetId && loaded.some((message) => message.id === targetId)) {
-          scrollTarget.current = { messageId: targetId };
+        if (target && loaded.some((message) => message.id === target.messageId)) {
+          scrollTarget.current = target;
         } else {
           if (targetId) setHistoryError("Сообщение больше недоступно.");
           scrollTarget.current = viewport.current
@@ -509,7 +527,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
           element.scrollTop = 0;
         }
       } else if ("messageId" in target) {
-        focusMessage(target.messageId);
+        focusMessage(target.messageId, target.highlight);
       } else {
         element.scrollTop = target.top + element.scrollHeight - target.height;
       }
@@ -566,15 +584,25 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
     }
   }, [draft]);
 
-  function focusMessage(id: string) {
+  function focusMessage(id: string, highlight = false) {
     const element = document.getElementById(`message-${id}`);
-    element?.focus({ preventScroll: true });
-    element?.scrollIntoView({ block: "center" });
+    if (!element) return;
+    element.focus({ preventScroll: true });
+    element.scrollIntoView({ block: "center" });
+    if (highlight) {
+      jumpHighlight.current?.cancel();
+      const color = "color-mix(in srgb, var(--server-accent) 24%, var(--server-surface))";
+      jumpHighlight.current = element.animate([
+        { backgroundColor: color },
+        { backgroundColor: color, offset: 0.6 },
+        {},
+      ], { duration: 500, easing: "ease-out" });
+    }
   }
 
-  function jumpToMessage(id: string) {
-    if (history?.messages.some((message) => message.id === id)) focusMessage(id);
-    else if (history?.nextBefore) void loadEarlier(history.nextBefore, id);
+  function jumpToMessage(id: string, highlight = false) {
+    if (history?.messages.some((message) => message.id === id)) focusMessage(id, highlight);
+    else if (history?.nextBefore) void loadEarlier(history.nextBefore, { messageId: id, highlight });
     else setHistoryError("Сообщение больше недоступно.");
   }
 
@@ -676,7 +704,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled || sendInFlight.current || !canSend) return;
+    if (disabled || sendInFlight.current || !canSend || (sendCooldown && performance.now() < sendCooldown.until)) return;
     sendInFlight.current = true;
     setSending(true);
     setSendError("");
@@ -705,6 +733,9 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
       if (signal?.aborted) return;
       if (error instanceof HttpError && error.status === 401) {
         await expireSession(token);
+      } else if (error instanceof HttpError && error.status === 429) {
+        const delay = (error.retryAfter ?? 5) * 1000;
+        setSendCooldown({ until: performance.now() + delay, seconds: Math.ceil(delay / 1000) });
       } else {
         if (error instanceof HttpError && error.status === 409) setPreviousAttempt(undefined);
         if (error instanceof HttpError && error.code === "MESSAGE_NOT_FOUND" && replyId) applyChange({ deletedId: replyId });
@@ -745,7 +776,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                 id={`channel-pins-${channel.id}`} pins={pins} loading={pinsLoading} error={pinActionError || pinsError}
                 disabled={disabled} unpinningIds={busyIds} canJump={!!history && !loadingEarlier}
                 members={members} mentionsByNickname={mentionsByNickname} self={self}
-                onJump={jumpToMessage} onUnpin={(message) => togglePin(message, setPinActionError)}
+                onJump={(id) => jumpToMessage(id, true)} onUnpin={(message) => togglePin(message, setPinActionError)}
                 openProfile={openProfile} close={closePins}
               />
             )}
@@ -835,23 +866,25 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                         </button>
                         {" закрепляет "}
                         {reply?.status === "available" ? (
-                          <button type="button" className="chat-pin-notice-link" disabled={loadingEarlier} onClick={() => jumpToMessage(reply.id)}>
+                          <button type="button" className="chat-pin-notice-link" disabled={loadingEarlier} onClick={() => jumpToMessage(reply.id, true)}>
                             сообщение
                           </button>
                         ) : "сообщение (удалено)"}
                       </p>
                       <time dateTime={message.created_at} title={day}>{time.format(created)}</time>
                       {canDeleteMessage(message, self?.id, self?.role) && (
-                        <Button variant="ghost" className="pin-notice-delete" aria-label="Удалить оповещение о закреплении"
-                          title="Удалить оповещение о закреплении" disabled={disabled || busy} onClick={(event) => {
-                            if (event.shiftKey) void removeMessage(message);
-                            else {
-                              setDeleteError("");
-                              setDeleting(message);
-                            }
-                          }}>
-                          <Trash2 size={14} aria-hidden="true" />
-                        </Button>
+                        <div className="chat-message-actions" role="group" aria-label="Действия с оповещением о закреплении">
+                          <Button type="button" variant="ghost" className="is-danger" aria-label="Удалить оповещение о закреплении"
+                            title="Удалить оповещение о закреплении (Shift+клик без подтверждения)" disabled={disabled || busy} onClick={(event) => {
+                              if (event.shiftKey) void removeMessage(message);
+                              else {
+                                setDeleteError("");
+                                setDeleting(message);
+                              }
+                            }}>
+                            <Trash2 size={15} aria-hidden="true" />
+                          </Button>
+                        </div>
                       )}
                     </div>
                   </li>
@@ -1007,6 +1040,11 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
         <form className="chat-composer" onSubmit={submit}>
           {actionError && <p className="error" role="alert">{actionError}</p>}
           {sendError && <p className="error" role="alert">{sendError}</p>}
+          {sendCooldown && (
+            <p id={`chat-send-cooldown-${channel.id}`} className="error" role="status">
+              Слишком много сообщений. До следующей отправки: {sendCooldown.seconds} с.
+            </p>
+          )}
           <p className="chat-composer-status" role="status">
             {sending && <><LoaderCircle className="server-spinner" size={13} aria-hidden="true" />Отправляем…</>}
             {copied && <span>Текст скопирован</span>}
@@ -1048,7 +1086,10 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
             <MentionTextarea
               inputRef={composer} members={mentionMembers} rows={1} value={draft} disabled={disabled} readOnly={sending}
               aria-label="Сообщение" placeholder={`Написать в #${channel.name}`}
-              aria-invalid={tooLarge} aria-describedby={tooLarge ? `chat-size-error-${channel.id}` : undefined}
+              aria-invalid={tooLarge} aria-describedby={[
+                tooLarge && `chat-size-error-${channel.id}`,
+                sendCooldown && `chat-send-cooldown-${channel.id}`,
+              ].filter(Boolean).join(" ") || undefined}
               onPaste={(event) => {
                 const { files } = event.clipboardData;
                 if (files.length === 0) return;
@@ -1069,7 +1110,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
             {active && <EmojiButton label="Эмодзи" className="composer-emoji" disabled={disabled || sending} onSelect={insertEmoji} />}
             <Button
               type="submit" className="composer-send" aria-label={sendLabel} title={sendLabel}
-              disabled={disabled || sending || !canSend}
+              disabled={disabled || sending || !!sendCooldown || !canSend}
             >
               {sending ? <LoaderCircle className="server-spinner" size={17} aria-hidden="true" /> : <Send size={17} aria-hidden="true" />}
             </Button>

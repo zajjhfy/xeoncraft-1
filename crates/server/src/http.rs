@@ -689,9 +689,7 @@ impl RedeemLimiter {
         }
         if bucket.attempts >= self.max_attempts {
             let millis = (bucket.until - now).as_millis();
-            let mut error = ApiFailure::new(StatusCode::TOO_MANY_REQUESTS, ErrorCode::RateLimited);
-            error.retry_after = Some(millis.div_ceil(1000).max(1) as u64);
-            return Err(error);
+            return Err(ApiFailure::rate_limited(millis.div_ceil(1000).max(1) as u32));
         }
         bucket.attempts += 1;
         Ok(())
@@ -701,7 +699,7 @@ impl RedeemLimiter {
 struct ApiFailure {
     status: StatusCode,
     code: ErrorCode,
-    retry_after: Option<u64>,
+    retry_after: Option<u32>,
 }
 
 impl ApiFailure {
@@ -715,6 +713,13 @@ impl ApiFailure {
 
     fn invalid_request() -> Self {
         Self::new(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest)
+    }
+
+    fn rate_limited(retry_after: u32) -> Self {
+        Self {
+            retry_after: Some(retry_after),
+            ..Self::new(StatusCode::TOO_MANY_REQUESTS, ErrorCode::RateLimited)
+        }
     }
 
     fn invalid_avatar() -> Self {
@@ -737,7 +742,11 @@ impl ApiFailure {
 
 impl IntoResponse for ApiFailure {
     fn into_response(self) -> Response {
-        let mut result = (self.status, Json(ApiError { code: self.code })).into_response();
+        let body = ApiError {
+            code: self.code,
+            retry_after: self.retry_after,
+        };
+        let mut result = (self.status, Json(body)).into_response();
         if let Some(seconds) = self.retry_after {
             result
                 .headers_mut()
@@ -800,6 +809,7 @@ impl From<messages::MessageError> for ApiFailure {
                 Self::new(StatusCode::FORBIDDEN, ErrorCode::MessageForbidden)
             }
             MessageError::Conflict => Self::new(StatusCode::CONFLICT, ErrorCode::MessageConflict),
+            MessageError::RateLimited(seconds) => Self::rate_limited(seconds),
             MessageError::Internal(error) => Self::internal(error),
         }
     }

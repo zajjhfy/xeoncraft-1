@@ -672,23 +672,111 @@ async fn concurrent_retries_share_a_message_and_sequences_are_scoped_to_channels
     assert_eq!(message.author.display_name, "Дима");
     assert_eq!(message.seq, "3");
 
+    let author = auth::session_user(&test.pool, &test.token)
+        .await
+        .unwrap()
+        .unwrap();
+    let code = auth::issue_code(
+        &test.pool,
+        auth::InviteFor::DeviceLogin { user_id: author.id },
+        5,
+    )
+    .await
+    .unwrap();
+    let other_session = auth::redeem(&test.pool, RedeemRequest::DeviceLogin { code })
+        .await
+        .unwrap()
+        .token;
     let mut concurrent = tokio::task::JoinSet::new();
-    for _ in 0..10 {
+    for session in [&test.token, &other_session].into_iter().cycle().take(10) {
         let app = test.app.clone();
-        let token = test.token.clone();
+        let token = session.clone();
         let channel = test.text;
-        concurrent.spawn(async move {
-            send(&app, channel, &token, Uuid::new_v4(), "distinct")
-                .await
-                .status()
-        });
+        concurrent
+            .spawn(async move { send(&app, channel, &token, Uuid::new_v4(), "distinct").await });
     }
-    for code in concurrent.join_all().await {
-        assert_eq!(code, StatusCode::CREATED);
+    let mut created = 0;
+    for response in concurrent.join_all().await {
+        if response.status() == StatusCode::CREATED {
+            created += 1;
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        let retry_header: u32 = response.headers()["retry-after"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let error: ApiError = read_json(response).await;
+        assert_eq!(error.code, ErrorCode::RateLimited);
+        assert_eq!(error.retry_after, Some(retry_header));
+        assert!((1..=5).contains(&retry_header));
     }
+    assert_eq!(created, 3);
     let result = page(&test.app, test.text, &test.token, "").await;
-    assert_eq!(sequence(&result), (1..=13).collect::<Vec<_>>());
+    assert_eq!(sequence(&result), (1..=6).collect::<Vec<_>>());
     assert_eq!(result.messages[0].body, " exact ");
+    assert_eq!(send_to_text(id, " exact ").await.status(), StatusCode::OK);
+    assert_eq!(
+        send(
+            &test.app,
+            test.other,
+            &test.token,
+            Uuid::new_v4(),
+            "another channel"
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        send(
+            &test.app,
+            test.text,
+            &other_author,
+            Uuid::new_v4(),
+            "another author"
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+
+    let first = &result.messages[0];
+    let delete = test
+        .app
+        .clone()
+        .oneshot(request(
+            "DELETE",
+            path(test.text, &format!("/{}", first.id)),
+            Some(&test.token),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(delete.status(), StatusCode::NO_CONTENT);
+    let rejected_id = Uuid::new_v4();
+    assert_eq!(
+        send_to_text(rejected_id, "after expiry").await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    // Age just one slot to exercise the sliding window without sleeping.
+    sqlx::query("UPDATE message_send_rate SET sent_at = 0 WHERE rowid = (
+        SELECT rowid FROM message_send_rate WHERE channel_id = ? AND author_id = ? ORDER BY sent_at, rowid LIMIT 1
+    )")
+    .bind(test.text.to_string())
+    .bind(first.author.id.to_string())
+    .execute(&test.pool)
+    .await
+    .unwrap();
+    let after_expiry = send_to_text(rejected_id, "after expiry").await;
+    assert_eq!(after_expiry.status(), StatusCode::CREATED);
+    assert_eq!(read_json::<Message>(after_expiry).await.seq, "8");
+    assert_eq!(
+        send_to_text(Uuid::new_v4(), "still full").await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
 }
 
 #[tokio::test]
@@ -717,7 +805,13 @@ async fn cursor_pages_are_ordered_and_after_pages_keep_their_snapshot() {
         )
         .await;
     }
-    for _ in 0..105 {
+    for index in 0..105 {
+        if index % 5 == 0 {
+            sqlx::query("UPDATE message_send_rate SET sent_at = 0")
+                .execute(&test.pool)
+                .await
+                .unwrap();
+        }
         assert_eq!(
             send(&test.app, test.text, &test.token, Uuid::new_v4(), "item")
                 .await
@@ -738,6 +832,10 @@ async fn cursor_pages_are_ordered_and_after_pages_keep_their_snapshot() {
     assert_eq!(sequence(&first), [1, 2]);
     assert_eq!(first.next_after.as_deref(), Some("2"));
     assert_eq!(first.snapshot_seq, "105");
+    sqlx::query("UPDATE message_send_rate SET sent_at = 0")
+        .execute(&test.pool)
+        .await
+        .unwrap();
     assert_eq!(
         send(&test.app, test.text, &test.token, Uuid::new_v4(), "later")
             .await

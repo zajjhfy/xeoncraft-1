@@ -4,7 +4,7 @@ export type ServerInfo = { server_id: string, protocol_version: number, };
 
 export type ErrorCode = "INVALID_REQUEST" | "CODE_INVALID" | "NICKNAME_TAKEN" | "INVALID_AVATAR" | "PROFILE_NOT_FOUND" | "AVATAR_NOT_FOUND" | "SESSION_INVALID" | "ADMIN_REQUIRED" | "ORIGIN_FORBIDDEN" | "CHANNEL_NOT_FOUND" | "CHANNEL_NOT_TEXT" | "CHANNEL_NOT_VOICE" | "MESSAGE_NOT_FOUND" | "MESSAGE_FORBIDDEN" | "MESSAGE_CONFLICT" | "RATE_LIMITED" | "UNAVAILABLE";
 
-export type ApiError = { code: ErrorCode, };
+export type ApiError = { code: ErrorCode, retry_after?: number, };
 
 export type RedeemRequest = { "purpose": "registration", code: string, nickname: string, display_name?: string, status?: string, bio?: string, avatar_png?: string, } | { "purpose": "device_login", code: string, };
 

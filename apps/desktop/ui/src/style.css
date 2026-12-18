@@ -1149,6 +1149,7 @@ button.server-choice:hover:not(:disabled), .server-choice[aria-pressed="true"] {
 .chat-message-edited, .chat-pin-label { color: var(--server-dim); font-size: 11px; }
 .chat-pin-label { display: inline-flex; align-items: center; gap: 4px; color: var(--server-accent); }
 .chat-pin-notice {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1164,28 +1165,6 @@ button.server-choice:hover:not(:disabled), .server-choice[aria-pressed="true"] {
 .chat-pin-notice .profile-name-button { color: var(--server-text); vertical-align: baseline; }
 .chat-pin-notice-link { color: var(--server-accent); text-decoration: underline; }
 .chat-pin-notice time { flex: none; color: var(--server-dim); font: 11px/1 ui-monospace, monospace; }
-.chat-pin-notice .pin-notice-delete {
-  width: 24px;
-  height: 24px;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--server-muted);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity .1s ease, background-color .1s ease, color .1s ease;
-}
-.chat-pin-notice:hover .pin-notice-delete,
-.chat-pin-notice .pin-notice-delete:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-.chat-pin-notice .pin-notice-delete:hover:not(:disabled) {
-  color: #ffaaa7;
-  background: #312124;
-}
 .chat-message-actions {
   position: absolute;
   z-index: 1;
@@ -1203,7 +1182,7 @@ button.server-choice:hover:not(:disabled), .server-choice[aria-pressed="true"] {
   pointer-events: none;
   transition: opacity .1s ease;
 }
-.chat-message:hover .chat-message-actions, .chat-message:has(:focus-visible) .chat-message-actions,
+:is(.chat-message, .chat-pin-notice):is(:hover, :has(:focus-visible)) .chat-message-actions,
 .chat-message-actions:has([aria-expanded="true"]) {
   opacity: 1;
   pointer-events: auto;
@@ -1304,7 +1283,6 @@ button.chat-reply:hover { color: var(--server-text); }
 .delete-message-preview-content { min-width: 0; }
 @media (hover: none) {
   .chat-message-actions { position: static; grid-column: 2; justify-self: start; opacity: 1; pointer-events: auto; }
-  .chat-pin-notice .pin-notice-delete { opacity: 1; pointer-events: auto; }
 }
 .chat-composer { display: grid; gap: 5px; padding: 0 var(--chat-inset) 14px; }
 .chat-composer-status {

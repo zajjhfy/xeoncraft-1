@@ -61,8 +61,9 @@ async function request(
   });
   if (response.ok) return response;
   const error = (await response.json().catch(() => undefined)) as Partial<ApiError> | undefined;
-  const retryAfter = Number(response.headers.get("Retry-After"));
-  throw new HttpError(response.status, error?.code, retryAfter > 0 ? retryAfter : undefined);
+  const retryAfter = error?.retry_after ?? Number(response.headers.get("Retry-After"));
+  throw new HttpError(response.status, error?.code,
+    Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined);
 }
 
 export async function redeem(profile: ServerProfile, body: RedeemRequest): Promise<SessionGrant> {

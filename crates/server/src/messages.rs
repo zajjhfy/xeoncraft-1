@@ -13,6 +13,9 @@ use sha2::{Digest, Sha256};
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
+const SEND_WINDOW_MS: i64 = 5_000;
+const SEND_LIMIT: i64 = 5;
+
 const SELECT_MESSAGES: &str =
     "SELECT m.id, m.author_id, u.display_name, u.avatar_id, m.client_message_id, m.seq, m.body,
             m.created_at, m.is_pin_notice, m.edited_at, m.original_body_hash, m.pinned_at, m.pinned_by,
@@ -48,6 +51,8 @@ pub enum MessageError {
     Forbidden,
     #[error("client message ID conflicts with a previous send")]
     Conflict,
+    #[error("message send is limited for {0} seconds")]
+    RateLimited(u32),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -448,6 +453,23 @@ pub async fn send(
             return Err(MessageError::Forbidden);
         }
     }
+    let now = now_ms();
+    sqlx::query("DELETE FROM message_send_rate WHERE sent_at <= ?")
+        .bind(now - SEND_WINDOW_MS)
+        .execute(&mut *transaction)
+        .await?;
+    let (count, oldest): (i64, Option<i64>) = sqlx::query_as(
+        "SELECT COUNT(*), MIN(sent_at) FROM message_send_rate WHERE channel_id = ? AND author_id = ?",
+    )
+    .bind(channel_id.to_string())
+    .bind(author.id.to_string())
+    .fetch_one(&mut *transaction)
+    .await?;
+    if let Some(oldest) = oldest.filter(|_| count >= SEND_LIMIT) {
+        let remaining_ms = oldest + SEND_WINDOW_MS - now;
+        let seconds = u32::try_from((remaining_ms + 999) / 1000).unwrap_or(u32::MAX);
+        return Err(MessageError::RateLimited(seconds));
+    }
     let message = append_message(
         &mut transaction,
         channel_id,
@@ -461,6 +483,12 @@ pub async fn send(
     let seq = head.checked_add(1).context("channel sequence exhausted")?;
     let (read_state, changed) =
         read_states::advance_in_tx(&mut transaction, author.id, channel_id, seq, now_ms()).await?;
+    sqlx::query("INSERT INTO message_send_rate (channel_id, author_id, sent_at) VALUES (?, ?, ?)")
+        .bind(channel_id.to_string())
+        .bind(author.id.to_string())
+        .bind(now_ms())
+        .execute(&mut *transaction)
+        .await?;
     transaction.commit().await?;
     Ok(SendOutcome::Created {
         message,

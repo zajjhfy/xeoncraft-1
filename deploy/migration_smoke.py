@@ -54,13 +54,14 @@ def verify_migration(source, target, url, ca_file):
     current.request("POST", "/api/v1/profile", 200, headers=writer, body={
         "display_name": "Migration Writer", "status": "Ready to move", "bio": "Profile before migration",
     })
-    writer_screen, _ = current.request("GET", "/api/v1/bootstrap", 200, headers=writer)
-    assert writer_screen["user"]["role"] == "admin" and writer_screen["user"]["bio"] == "Profile before migration"
-    reader_screen, _ = current.request("GET", "/api/v1/bootstrap", 200, headers=reader)
     channel_id = next(channel["id"] for channel in writer_screen["channels"] if channel["kind"] == "text")
     route = f"/api/v1/channels/{channel_id}/messages"
     draft = {"client_message_id": str(uuid.uuid4()), "body": "before migration"}
     recorded, _ = current.request("POST", route, 201, headers=writer, body=draft)
+    # Sending changes the writer's read cursor and the reader's unread count.
+    writer_screen, _ = current.request("GET", "/api/v1/bootstrap", 200, headers=writer)
+    reader_screen, _ = current.request("GET", "/api/v1/bootstrap", 200, headers=reader)
+    assert writer_screen["user"]["role"] == "admin" and writer_screen["user"]["bio"] == "Profile before migration"
     history, _ = current.request("GET", route, 200, headers=reader)
     current.request("POST", "/api/v1/auth/logout", 204, headers=writer)
 
