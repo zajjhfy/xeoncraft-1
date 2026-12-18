@@ -78,7 +78,11 @@ export type MessagePage = { messages: Array<Message>, snapshot_seq: string, next
 
 export type VoiceToken = { token: string, expires_at: string, };
 
-export type VoiceRoom = { channel_id: string, participants: Array<User>, };
+export type VoiceDeafenRequest = { deafened: boolean, };
+
+export type VoiceParticipant = { microphone_muted: boolean, deafened: boolean, id: string, display_name: string, avatar_id?: string, };
+
+export type VoiceRoom = { channel_id: string, participants: Array<VoiceParticipant>, };
 
 export type VoiceSnapshot = { rooms: Array<VoiceRoom>, observed_at: string | null, stale: boolean, };
 

@@ -1,6 +1,6 @@
 import { isAudioTrack, Room, RoomEvent, setLogLevel, Track } from "livekit-client";
 import type { LocalAudioTrack } from "livekit-client";
-import { HttpError, voiceToken } from "../../api/client";
+import { HttpError, publishVoiceDeafened, voiceToken } from "../../api/client";
 import type { ServerProfile } from "../../generated/protocol";
 import {
   audioDeviceChoices, canMixRemoteAudio, canSelectAudioOutput, DEFAULT_AUDIO_DEVICE, defaultVolumes,
@@ -31,6 +31,8 @@ type Call = {
   audio: VoiceAudio;
   microphone?: LocalAudioTrack;
   stats?: ReturnType<typeof setInterval>;
+  deafenedOnServer?: boolean;
+  deafenSync?: Promise<void>;
 };
 
 const IDLE: CallView = { phase: "idle" };
@@ -236,6 +238,10 @@ export class VoiceCall {
           this.update({ ...this.view, phase: "connected" });
           void audio.reconnect();
           void this.refreshStats(call);
+          void Promise.resolve(call.deafenSync).then(() => {
+            call.deafenedOnServer = undefined;
+            this.syncDeafened(call);
+          });
         }
       })
       .on(RoomEvent.Disconnected, () => {
@@ -273,7 +279,11 @@ export class VoiceCall {
       await audio.start(microphone, mutedForSetup);
       signal.throwIfAborted();
       this.update({ ...this.view, phase: "connected", channelId, playbackBlocked: !room.canPlaybackAudio });
-      call.stats = setInterval(() => { void this.refreshStats(call); }, 2000);
+      this.syncDeafened(call);
+      call.stats = setInterval(() => {
+        this.syncDeafened(call);
+        void this.refreshStats(call);
+      }, 2000);
       void this.refreshStats(call);
     } catch (error) {
       if (signal.aborted) return;
@@ -295,6 +305,7 @@ export class VoiceCall {
   };
 
   toggleMute = () => {
+    const call = this.current;
     if (this.deafened) {
       this.deafened = false;
       this.selfMuted = false;
@@ -302,7 +313,8 @@ export class VoiceCall {
       this.selfMuted = !this.selfMuted;
     }
     this.update(this.view);
-    return this.current?.audio.setMuteDeafen(this.selfMuted, this.deafened);
+    if (call) this.syncDeafened(call);
+    return call?.audio.setMuteDeafen(this.selfMuted, this.deafened);
   };
 
   toggleDeafen = () => {
@@ -313,8 +325,26 @@ export class VoiceCall {
     if (this.deafened === deafened) return;
     this.deafened = deafened;
     this.update(this.view);
-    return this.current?.audio.setMuteDeafen(this.selfMuted, this.deafened);
+    const call = this.current;
+    if (call) this.syncDeafened(call);
+    return call?.audio.setMuteDeafen(this.selfMuted, this.deafened);
   };
+
+  private syncDeafened(call: Call) {
+    const { signal } = call.scope;
+    const deafened = this.deafened;
+    if (signal.aborted || this.view.phase !== "connected" || call.deafenSync
+        || call.deafenedOnServer === deafened) return;
+    call.deafenSync = publishVoiceDeafened(this.profile, this.token, call.channelId, deafened, signal)
+      .then(() => { call.deafenedOnServer = deafened; })
+      .catch((error: unknown) => {
+        call.deafenedOnServer = error instanceof HttpError && error.status < 500 ? deafened : undefined;
+      })
+      .finally(() => {
+        call.deafenSync = undefined;
+        if (deafened !== this.deafened) this.syncDeafened(call);
+      });
+  }
 
   refreshDevices = async () => {
     if (this.current) {

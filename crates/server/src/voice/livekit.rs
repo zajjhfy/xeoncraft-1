@@ -40,7 +40,27 @@ struct Participants {
 struct Participant {
     identity: String,
     state: String,
+    #[serde(default)]
+    tracks: Vec<PublishedTrack>,
+    #[serde(default)]
+    attributes: HashMap<String, String>,
 }
+
+#[derive(Deserialize)]
+struct PublishedTrack {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    muted: bool,
+}
+
+pub(super) struct VoiceSession {
+    pub id: Uuid,
+    pub microphone_muted: bool,
+    pub deafened: bool,
+}
+
+const DEAFENED_ATTRIBUTE: &str = "xeoncraft.deafened";
 
 impl LiveKit {
     pub(super) fn new(url: &str, key: String, secret: String) -> Result<Self> {
@@ -91,7 +111,7 @@ impl LiveKit {
     pub(super) async fn connected_sessions(
         &self,
         channels: &[Uuid],
-    ) -> Result<HashMap<Uuid, Vec<Uuid>>> {
+    ) -> Result<HashMap<Uuid, Vec<VoiceSession>>> {
         if channels.is_empty() {
             return Ok(HashMap::new());
         }
@@ -122,12 +142,49 @@ impl LiveKit {
                         .participants
                         .into_iter()
                         .filter(|participant| participant.state == "ACTIVE")
-                        .filter_map(|participant| Uuid::parse_str(&participant.identity).ok())
+                        .filter_map(|participant| {
+                            let id = Uuid::parse_str(&participant.identity).ok()?;
+                            let mut microphones = participant
+                                .tracks
+                                .iter()
+                                .filter(|track| track.source == "MICROPHONE")
+                                .peekable();
+                            Some(VoiceSession {
+                                id,
+                                microphone_muted: microphones.peek().is_some()
+                                    && microphones.all(|track| track.muted),
+                                deafened: participant
+                                    .attributes
+                                    .get(DEAFENED_ATTRIBUTE)
+                                    .is_some_and(|value| value == "true"),
+                            })
+                        })
                         .collect::<Vec<_>>();
                     Ok::<_, anyhow::Error>((channel, sessions))
                 }),
         );
         streams.buffer_unordered(4).try_collect().await
+    }
+
+    pub(super) async fn set_deafened(
+        &self,
+        channel: Uuid,
+        session: Uuid,
+        deafened: bool,
+    ) -> Result<()> {
+        let value = if deafened { "true" } else { "" };
+        let _: Value = self
+            .call(
+                "UpdateParticipant",
+                &json!({
+                    "room": channel,
+                    "identity": session,
+                    "attributes": { (DEAFENED_ATTRIBUTE): value },
+                }),
+                json!({ "room": channel, "roomAdmin": true }),
+            )
+            .await?;
+        Ok(())
     }
 
     pub(super) async fn delete_room(&self, channel: Uuid) -> Result<()> {

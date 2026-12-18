@@ -21,7 +21,7 @@ use protocol::realtime::{
     ActivityMode, ClientFrame, HEARTBEAT_SECONDS, PROTOCOL_CLOSED, PublicActivity, SESSION_CLOSED,
     ServerFrame,
 };
-use protocol::voice::{VoiceRoom, VoiceSnapshot, VoiceToken};
+use protocol::voice::{VoiceDeafenRequest, VoiceParticipant, VoiceRoom, VoiceSnapshot, VoiceToken};
 use protocol::{ApiError, ErrorCode, ServerInfo};
 use std::{env, fs, io, path::Path};
 use ts_rs::TS;
@@ -80,6 +80,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         declaration::<Message>(),
         declaration::<MessagePage>(),
         declaration::<VoiceToken>(),
+        declaration::<VoiceDeafenRequest>(),
+        declaration::<VoiceParticipant>(),
         declaration::<VoiceRoom>(),
         declaration::<VoiceSnapshot>(),
         format!("export const HEARTBEAT_SECONDS = {HEARTBEAT_SECONDS};"),

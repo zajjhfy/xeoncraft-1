@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HttpError, voiceToken } from "../../api/client";
+import { HttpError, publishVoiceDeafened, voiceToken } from "../../api/client";
 import { VoiceCall, connectionPingMs, selectedIcePair } from "./call";
 
 const fake = vi.hoisted(() => ({
@@ -45,7 +45,7 @@ vi.mock("livekit-client", () => ({
 
 vi.mock("../../api/client", async (original) => {
   const actual = await original<typeof import("../../api/client")>();
-  return { ...actual, voiceToken: vi.fn() };
+  return { ...actual, voiceToken: vi.fn(), publishVoiceDeafened: vi.fn() };
 });
 
 const profile = { origin: "https://server.example", server_id: "fixture" };
@@ -62,11 +62,33 @@ beforeEach(() => {
   fake.disconnect.mockResolvedValue(undefined);
   fake.handlers.clear();
   vi.mocked(voiceToken).mockResolvedValue({ token: "voice-token", expires_at: "2030-01-01T00:00:00Z" });
+  vi.mocked(publishVoiceDeafened).mockResolvedValue(undefined);
 });
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("voice call", () => {
+  it("publishes deafen in order and resends it after reconnecting", async () => {
+    const publish = vi.mocked(publishVoiceDeafened);
+    const call = new VoiceCall(profile, "session", vi.fn());
+    await call.join("room");
+    await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith(profile, "session", "room", false, expect.any(AbortSignal)));
+    let finish!: () => void;
+    publish.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    await call.toggleDeafen();
+    await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith(profile, "session", "room", true, expect.any(AbortSignal)));
+    await call.toggleMute();
+    expect(publish).toHaveBeenCalledTimes(2);
+    finish();
+    await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith(profile, "session", "room", false, expect.any(AbortSignal)));
+    fake.handlers.get("reconnecting")?.();
+    await call.toggleDeafen();
+    expect(publish).toHaveBeenCalledTimes(3);
+    fake.handlers.get("reconnected")?.();
+    await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith(profile, "session", "room", true, expect.any(AbortSignal)));
+    await call.leave();
+  });
+
   it("persists participant levels per server and account and clamps them on older WebViews", () => {
     const storage = new Map<string, string>();
     vi.stubGlobal("localStorage", {

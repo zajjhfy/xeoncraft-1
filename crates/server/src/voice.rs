@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use livekit::LiveKit;
 use protocol::{
     channels::ChannelKind,
-    voice::{VoiceRoom, VoiceSnapshot, VoiceToken},
+    voice::{VoiceParticipant, VoiceRoom, VoiceSnapshot, VoiceToken},
 };
 use sqlx::SqlitePool;
 use std::{collections::BTreeMap, env, time::Duration};
@@ -39,6 +39,15 @@ impl Voice {
             }
             _ => anyhow::bail!("set both LIVEKIT_API_KEY and LIVEKIT_API_SECRET"),
         }
+    }
+
+    pub(crate) async fn set_deafened(
+        &self,
+        channel: Uuid,
+        session: Uuid,
+        deafened: bool,
+    ) -> Result<()> {
+        self.livekit.set_deafened(channel, session, deafened).await
     }
 
     pub(crate) fn new(url: &str, key: String, secret: String) -> Result<Self> {
@@ -127,23 +136,34 @@ impl Voice {
             .connected_sessions(&channels)
             .await
             .context("read LiveKit presence")?;
-        let identities = connected.values().flatten().copied().collect::<Vec<_>>();
+        let identities = connected
+            .values()
+            .flatten()
+            .map(|session| session.id)
+            .collect::<Vec<_>>();
         let users = auth::session_users(pool, &identities).await?;
         let rooms = channels
             .into_iter()
             .map(|channel_id| {
-                let participants = connected
-                    .get(&channel_id)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|identity| users.get(identity))
-                    .map(|user| (user.id, user.clone()))
-                    .collect::<BTreeMap<_, _>>()
-                    .into_values()
-                    .collect();
+                let mut participants = BTreeMap::<_, VoiceParticipant>::new();
+                for session in connected.get(&channel_id).into_iter().flatten() {
+                    if let Some(user) = users.get(&session.id) {
+                        participants
+                            .entry(user.id)
+                            .and_modify(|participant| {
+                                participant.microphone_muted &= session.microphone_muted;
+                                participant.deafened &= session.deafened;
+                            })
+                            .or_insert_with(|| VoiceParticipant {
+                                user: user.clone(),
+                                microphone_muted: session.microphone_muted,
+                                deafened: session.deafened,
+                            });
+                    }
+                }
                 VoiceRoom {
                     channel_id,
-                    participants,
+                    participants: participants.into_values().collect(),
                 }
             })
             .collect();

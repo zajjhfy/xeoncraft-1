@@ -635,6 +635,8 @@ button.server-choice:hover:not(:disabled), .server-choice[aria-pressed="true"] {
 .voice-participants { display: grid; gap: 2px; padding: 3px 0 6px 27px; color: var(--server-muted); font-size: 12px; }
 .voice-participants .voice-participant { min-height: 28px; gap: 8px; padding-block: 3px; }
 .voice-participants li { min-width: 0; }
+.voice-participant-audio { display: flex; flex: none; gap: 5px; margin-inline-start: auto; color: #ffaaa7; }
+.voice-participant-audio > span { display: flex; }
 .voice-error { margin: 4px 0; }
 
 .sidebar-footer { padding: 10px; border-top: 1px solid var(--server-border); }

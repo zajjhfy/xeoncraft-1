@@ -27,7 +27,7 @@ use protocol::{
         MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, SendMessageRequest,
         SetMessageReactionRequest, UpdateMessageRequest,
     },
-    voice::VoiceToken,
+    voice::{VoiceDeafenRequest, VoiceToken},
 };
 use std::{
     collections::HashMap,
@@ -125,6 +125,10 @@ async fn build_router(
         .route(
             "/api/v1/channels/{channel_id}/voice-token",
             post(voice_token),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/voice-deafen",
+            post(set_voice_deafened).layer(DefaultBodyLimit::max(256)),
         )
         .route(
             "/api/v1/channels/{channel_id}/messages",
@@ -462,7 +466,37 @@ async fn voice_token(
     path: Result<Path<Uuid>, PathRejection>,
     headers: HeaderMap,
 ) -> Result<Json<VoiceToken>, ApiFailure> {
-    let (session, user) = auth::active_session(&state.db.pool, bearer(&headers)?)
+    let (channel_id, session, user) = require_voice_channel(&state, path, &headers).await?;
+    let voice = state.voice.as_ref().ok_or_else(ApiFailure::unavailable)?;
+    Ok(Json(
+        voice
+            .issue(channel_id, session, user.id, user.display_name)
+            .map_err(ApiFailure::internal)?,
+    ))
+}
+
+async fn set_voice_deafened(
+    State(state): State<AppState>,
+    path: Result<Path<Uuid>, PathRejection>,
+    headers: HeaderMap,
+    payload: Result<Json<VoiceDeafenRequest>, JsonRejection>,
+) -> Result<StatusCode, ApiFailure> {
+    let (channel_id, session, _) = require_voice_channel(&state, path, &headers).await?;
+    let Json(payload) = payload.map_err(|_| ApiFailure::invalid_request())?;
+    let voice = state.voice.as_ref().ok_or_else(ApiFailure::unavailable)?;
+    voice
+        .set_deafened(channel_id, session, payload.deafened)
+        .await
+        .map_err(|_| ApiFailure::unavailable())?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn require_voice_channel(
+    state: &AppState,
+    path: Result<Path<Uuid>, PathRejection>,
+    headers: &HeaderMap,
+) -> Result<(Uuid, Uuid, User), ApiFailure> {
+    let (session, user) = auth::active_session(&state.db.pool, bearer(headers)?)
         .await
         .map_err(ApiFailure::internal)?
         .ok_or_else(ApiFailure::session_invalid)?;
@@ -479,12 +513,7 @@ async fn voice_token(
             ErrorCode::ChannelNotVoice,
         ));
     }
-    let voice = state.voice.as_ref().ok_or_else(ApiFailure::unavailable)?;
-    Ok(Json(
-        voice
-            .issue(channel_id, session, user.id, user.display_name)
-            .map_err(ApiFailure::internal)?,
-    ))
+    Ok((channel_id, session, user))
 }
 
 async fn list_messages(

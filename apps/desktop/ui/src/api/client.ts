@@ -2,7 +2,7 @@ import type {
   AccountProfile, ApiError, Bootstrap, Channel, ChannelReadState, CreateChannelRequest, MarkChannelReadRequest,
   MemberSummary, Message, MessagePage, MessageImage, MessagePageQuery, MessageReaction, MessageReply, RedeemRequest,
   SendMessageRequest, ServerProfile, SessionGrant, SetMessageReactionRequest, UpdateChannelRequest,
-  UpdateMessageRequest, UpdateProfileRequest, User, VoiceToken,
+  UpdateMessageRequest, UpdateProfileRequest, User, VoiceDeafenRequest, VoiceToken,
 } from "../generated/protocol";
 import { MAX_MESSAGE_IMAGES, MAX_MESSAGE_REACTIONS } from "../generated/protocol";
 
@@ -15,7 +15,7 @@ type MessageItemRoute = `/api/v1/channels/${string}/messages/${string}`;
 type MessagePinRoute = `/api/v1/channels/${string}/messages/${string}/pin`;
 type MessageReactionRoute = `/api/v1/channels/${string}/messages/${string}/reactions`;
 type ChannelPinsRoute = `/api/v1/channels/${string}/pins`;
-type VoiceRoute = `/api/v1/channels/${string}/voice-token`;
+type VoiceRoute = `/api/v1/channels/${string}/${"voice-token" | "voice-deafen"}`;
 type Route = "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap" | "/api/v1/profile"
   | "/api/v1/users" | `/api/v1/users/${string}` | `/api/v1/avatars/${string}` | "/api/v1/channels"
   | "/api/v1/read-states" | `/api/v1/message-images/${string}` | MessageReactionRoute
@@ -37,7 +37,8 @@ async function request(
   options: {
     token?: string;
     body?: RedeemRequest | SendMessageRequest | UpdateMessageRequest | UpdateProfileRequest
-      | CreateChannelRequest | UpdateChannelRequest | SetMessageReactionRequest | MarkChannelReadRequest;
+      | CreateChannelRequest | UpdateChannelRequest | SetMessageReactionRequest | MarkChannelReadRequest
+      | VoiceDeafenRequest;
     method?: "GET" | "POST" | "PATCH" | "DELETE";
     query?: URLSearchParams;
     signal?: AbortSignal;
@@ -239,6 +240,13 @@ export async function voiceToken(
     throw new Error("Некорректный голосовой токен");
   }
   return { token: grant.token, expires_at: grant.expires_at };
+}
+
+export async function publishVoiceDeafened(
+  profile: ServerProfile, token: string, channelId: string, deafened: boolean, signal: AbortSignal,
+): Promise<void> {
+  await request(profile, `/api/v1/channels/${encodeURIComponent(channelId)}/voice-deafen`,
+    { token, method: "POST", body: { deafened }, signal });
 }
 
 function messageRoute(channelId: string): MessageRoute {

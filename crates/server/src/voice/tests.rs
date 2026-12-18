@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use std::sync::{
     Arc,
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -243,6 +243,7 @@ struct FakeRoomService {
     channel: Uuid,
     sessions: [Uuid; 2],
     scenario: AtomicU8,
+    deafened: AtomicBool,
 }
 
 async fn room_service(
@@ -278,13 +279,31 @@ async fn room_service(
             if service.scenario.load(Ordering::Relaxed) == 1 {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
+            let first_deafened = service.deafened.load(Ordering::Relaxed);
+            let both_muted = service.scenario.load(Ordering::Relaxed) == 3;
             Json(json!({"participants": [
-                {"identity": service.sessions[0], "state": "ACTIVE"},
-                {"identity": service.sessions[1], "state": "ACTIVE"},
+                {"identity": service.sessions[0], "state": "ACTIVE",
+                    "tracks": [{"source": "MICROPHONE", "muted": true}],
+                    "attributes": {"xeoncraft.deafened": first_deafened.to_string()}},
+                {"identity": service.sessions[1], "state": "ACTIVE",
+                    "tracks": [{"source": "MICROPHONE", "muted": both_muted}],
+                    "attributes": {"xeoncraft.deafened": both_muted.to_string()}},
                 {"identity": Uuid::nil(), "state": "ACTIVE"},
                 {"identity": "outside-application", "state": "ACTIVE"}
             ]}))
             .into_response()
+        }
+        "UpdateParticipant" => {
+            assert_eq!(
+                claims["video"],
+                json!({"room": service.channel, "roomAdmin": true})
+            );
+            assert_eq!(body["room"], json!(service.channel));
+            assert_eq!(body["identity"], json!(service.sessions[0]));
+            let value = body["attributes"]["xeoncraft.deafened"].as_str().unwrap();
+            assert!(value == "true" || value.is_empty());
+            service.deafened.store(value == "true", Ordering::Relaxed);
+            Json(json!({})).into_response()
         }
         _ => StatusCode::NOT_FOUND.into_response(),
     }
@@ -293,9 +312,9 @@ async fn room_service(
 #[tokio::test]
 async fn presence_deduplicates_user_sessions_and_recovers_the_complete_snapshot_after_failure() {
     let directory = TempDir::new().unwrap();
-    let (_, database) = database(&directory).await;
-    let pool = database.pool;
-    let (_, session, user) = user(&pool).await;
+    let (config, database) = database(&directory).await;
+    let pool = database.pool.clone();
+    let (first_token, session, user) = user(&pool).await;
     let code = auth::issue_code(&pool, auth::InviteFor::DeviceLogin { user_id: user.id }, 5)
         .await
         .unwrap();
@@ -315,6 +334,7 @@ async fn presence_deduplicates_user_sessions_and_recovers_the_complete_snapshot_
         channel,
         sessions: [session, second],
         scenario: AtomicU8::new(0),
+        deafened: AtomicBool::new(false),
     });
     let fake = Router::new()
         .route("/twirp/livekit.RoomService/{method}", post(room_service))
@@ -322,9 +342,11 @@ async fn presence_deduplicates_user_sessions_and_recovers_the_complete_snapshot_
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let listener = tokio::spawn(async { axum::serve(listener, fake).await.unwrap() });
-    let mut snapshots = Voice::new(&url, KEY.into(), SECRET.into())
-        .unwrap()
-        .observe(pool);
+    let voice = Voice::new(&url, KEY.into(), SECRET.into()).unwrap();
+    let app = http::router_with_voice(database, &config, voice.clone())
+        .await
+        .unwrap();
+    let mut snapshots = voice.observe(pool.clone());
     assert_eq!(*snapshots.borrow(), VoiceSnapshot::unavailable());
     timeout(Duration::from_secs(8), snapshots.changed())
         .await
@@ -336,9 +358,69 @@ async fn presence_deduplicates_user_sessions_and_recovers_the_complete_snapshot_
         first.rooms,
         vec![VoiceRoom {
             channel_id: channel,
-            participants: vec![user]
+            participants: vec![VoiceParticipant {
+                user,
+                microphone_muted: false,
+                deafened: false,
+            }]
         }]
     );
+    let set_deafened = |token: &str, body: Value| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/channels/{channel}/voice-deafen"))
+                .header("origin", "https://tauri.localhost")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        set_deafened("invalid", json!({"deafened": true}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        set_deafened(&first_token, json!({"deafened": true, "identity": second}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        set_deafened(&first_token, json!({"deafened": true}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(voice.snapshot(&pool).await.unwrap().rooms, first.rooms);
+    service.scenario.store(3, Ordering::Relaxed);
+    timeout(Duration::from_secs(8), snapshots.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let muted = snapshots.borrow_and_update().clone();
+    assert!(muted.rooms[0].participants[0].microphone_muted);
+    assert!(muted.rooms[0].participants[0].deafened);
+    assert_eq!(
+        set_deafened(&first_token, json!({"deafened": false}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    timeout(Duration::from_secs(8), snapshots.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let cleared = snapshots.borrow_and_update().clone();
+    assert!(cleared.rooms[0].participants[0].microphone_muted);
+    assert!(!cleared.rooms[0].participants[0].deafened);
     service.scenario.store(1, Ordering::Relaxed);
     timeout(Duration::from_secs(8), snapshots.changed())
         .await
@@ -346,8 +428,8 @@ async fn presence_deduplicates_user_sessions_and_recovers_the_complete_snapshot_
         .unwrap();
     let stale = snapshots.borrow_and_update().clone();
     assert!(stale.stale);
-    assert_eq!(stale.rooms, first.rooms);
-    assert_eq!(stale.observed_at, first.observed_at);
+    assert_eq!(stale.rooms, cleared.rooms);
+    assert_eq!(stale.observed_at, cleared.observed_at);
     service.scenario.store(2, Ordering::Relaxed);
     timeout(Duration::from_secs(8), snapshots.changed())
         .await
@@ -355,7 +437,7 @@ async fn presence_deduplicates_user_sessions_and_recovers_the_complete_snapshot_
         .unwrap();
     let recovered = snapshots.borrow_and_update().clone();
     assert!(!recovered.stale);
-    assert_ne!(recovered.observed_at, first.observed_at);
+    assert_ne!(recovered.observed_at, cleared.observed_at);
     assert_eq!(
         recovered.rooms,
         vec![VoiceRoom {

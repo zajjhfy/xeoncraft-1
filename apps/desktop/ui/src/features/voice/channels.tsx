@@ -138,6 +138,9 @@ export function VoiceChannels({
                       {participants.map((entry) => {
                         const participant = members?.get(entry.id) ?? entry;
                         const buttonId = `voice-participant-${id}-${participant.id}`;
+                        const local = entry.id === selfId && (phase === "connected" || phase === "reconnecting");
+                        const microphoneMuted = local ? callView.muted : entry.microphone_muted;
+                        const deafened = local ? callView.deafened : entry.deafened;
                         return (
                           <li key={participant.id}>
                             <button
@@ -163,6 +166,20 @@ export function VoiceChannels({
                             >
                               <ServerAvatar user={participant} />
                               <span className="truncate" title={participant.display_name}>{participant.display_name}</span>
+                              {(microphoneMuted || deafened) && (
+                                <span className="voice-participant-audio">
+                                  {microphoneMuted && (
+                                    <span role="img" aria-label="Микрофон выключен" title="Микрофон выключен">
+                                      <MicOff size={13} aria-hidden="true" />
+                                    </span>
+                                  )}
+                                  {deafened && (
+                                    <span role="img" aria-label="Наушники отключены" title="Наушники отключены">
+                                      <HeadphoneOff size={13} aria-hidden="true" />
+                                    </span>
+                                  )}
+                                </span>
+                              )}
                             </button>
                           </li>
                         );
