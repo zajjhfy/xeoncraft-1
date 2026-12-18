@@ -903,7 +903,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                       </div>
                     )}
                     {reply?.status === "available" && (
-                      <button type="button" className="chat-reply" disabled={loadingEarlier} onClick={() => jumpToMessage(reply.id)}>
+                      <button type="button" className="chat-reply" disabled={loadingEarlier} onClick={() => jumpToMessage(reply.id, true)}>
                         <CornerDownRight size={13} aria-hidden="true" />
                         <span><strong>{resolveAuthor(reply.author).display_name}</strong> {reply.body.trim() || "Изображение"}</span>
                       </button>
