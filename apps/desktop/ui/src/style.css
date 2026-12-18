@@ -1859,7 +1859,7 @@ button.chat-reply:hover { color: var(--server-text); }
 .avatar-crop-mask path {
   fill: rgba(8, 11, 9, 0.72);
 }
-.avatar-crop-mask circle {
+.avatar-crop-mask rect {
   fill: none;
   stroke: rgba(242, 245, 239, 0.45);
   stroke-width: 0.6;

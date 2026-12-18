@@ -214,10 +214,10 @@ export function AvatarCropDialog({ source, onApply, onCancel }: Props) {
           />
           <svg className="avatar-crop-mask" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
             <path
-              d="M 0 0 H 100 V 100 H 0 Z M 50 10 A 40 40 0 1 0 50 90 A 40 40 0 1 0 50 10 Z"
+              d="M 0 0 H 100 V 100 H 0 Z M 34 10 H 66 A 24 24 0 0 1 90 34 V 66 A 24 24 0 0 1 66 90 H 34 A 24 24 0 0 1 10 66 V 34 A 24 24 0 0 1 34 10 Z"
               fillRule="evenodd"
             />
-            <circle cx="50" cy="50" r="40" />
+            <rect x="10" y="10" width="80" height="80" rx="24" ry="24" />
           </svg>
         </div>
         <div className="avatar-crop-zoom">
