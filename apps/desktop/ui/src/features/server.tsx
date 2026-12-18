@@ -7,11 +7,11 @@ import { ToastViewport } from "../components/ui/toast";
 import { HttpError, readProfile } from "../api/client";
 import { ChatConnection } from "../api/realtime";
 import type {
-  ActivityMode, BackgroundInfo, Bootstrap, Channel, ChannelKind, RedeemRequest, ServerProfile, UpdateProfileRequest,
+  BackgroundInfo, Bootstrap, Channel, ChannelKind, RedeemRequest, ServerProfile, UpdateProfileRequest,
   VoiceShortcuts,
 } from "../generated/protocol";
 import { backgroundInfo, hideToTray, nativeMessage, setVoiceShortcuts, switchServer } from "../native/desktop";
-import { activityLabels } from "./activity-status";
+import { visibleSelfStatus } from "./activity-status";
 import { useChannelDirectory } from "./channel-directory";
 import { ChatNotifications } from "./chat-notifications";
 import { CreateChannelDialog } from "./create-channel-dialog";
@@ -24,6 +24,7 @@ import { ProfileFields } from "./profile-fields";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
 import { SettingsDialog } from "./settings-dialog";
+import type { SettingsSection } from "./settings-dialog";
 import {
   clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH, loadSidebarWidth, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH,
   saveSidebarWidth, SIDEBAR_WIDTH_STEP,
@@ -33,7 +34,6 @@ import { useVoiceRooms, VoiceCallStatus, VoiceChannels, VoiceQuickControls } fro
 import { matchesShortcut, readVoiceShortcuts, saveVoiceShortcuts } from "./voice/shortcuts";
 
 const informationSlugs = new Set(["rules", "announcements"]);
-const activityModes: ActivityMode[] = ["online", "invisible", "do_not_disturb"];
 const themeKey = "xeoncraft.theme";
 
 function SignIn() {
@@ -218,7 +218,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   });
   const [membersOpen, setMembersOpen] = useState(() => window.matchMedia("(min-width: 1150px)").matches);
   const [profileCard, setProfileCard] = useState<{ id: string; anchor: HTMLButtonElement }>();
-  const [settingsAnchor, setSettingsAnchor] = useState<HTMLButtonElement>();
+  const [settingsModal, setSettingsModal] = useState<{ anchor: HTMLButtonElement; initialSection: SettingsSection }>();
   const closeProfile = useCallback(() => setProfileCard(undefined), []);
   const openProfile: OpenProfile = (id, anchor) => {
     setProfileCard((previous) => previous?.anchor === anchor ? undefined : { id, anchor });
@@ -246,6 +246,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   const { members, loadFailed } = useMemberDirectory(profile, token, connection);
   const self = members?.get(data.user.id) ?? { ...data.user, status: data.user.status ?? undefined };
   const activity = presence?.ownMode === "invisible" ? "invisible" : presence?.activity.get(self.id) ?? "offline";
+  const selfStatus = visibleSelfStatus(self.status, activity);
   const updateVoiceShortcuts = useCallback((next: VoiceShortcuts) => {
     setVoiceShortcutsState(next);
     setShortcutStorageError(!saveVoiceShortcuts(next));
@@ -451,33 +452,30 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
         <footer className="sidebar-footer">
           <VoiceCallStatus voice={voice} channels={voiceChannels} disabled={disabled} />
           <div className="server-profile">
-            <button type="button" className="profile-avatar-button" aria-label="Открыть свой профиль"
-              aria-haspopup="dialog" disabled={disabled} onClick={(event) => openProfile(self.id, event.currentTarget)}>
+            <button
+              type="button"
+              className="self-profile-card"
+              aria-label="Открыть свой профиль"
+              aria-haspopup="dialog"
+              aria-expanded={profileCard?.id === self.id}
+              disabled={disabled}
+              onClick={(event) => openProfile(self.id, event.currentTarget)}
+            >
               <ServerAvatar user={self} activity={activity} />
+              <span className="self-profile-details">
+                <strong title={self.display_name}>{self.display_name}</strong>
+                {selfStatus && <span className="self-profile-status" title={selfStatus}>{selfStatus}</span>}
+              </span>
             </button>
-            <div className="profile-identity">
-              <strong>
-                <button type="button" className="profile-name-button" title={self.display_name} aria-haspopup="dialog"
-                  disabled={disabled} onClick={(event) => openProfile(self.id, event.currentTarget)}>
-                  {self.display_name}
-                </button>
-              </strong>
-              <select
-                className="activity-select" aria-label="Статус активности" title={activityLabels[activity]}
-                data-activity={activity} value={activity} disabled={disabled || !presence?.ownMode}
-                onChange={(event) => {
-                  const mode = activityModes.find((mode) => mode === event.target.value);
-                  if (mode) connection.setActivityMode(mode);
-                }}
-              >
-                {activityModes.map((mode) => <option key={mode} value={mode}>{activityLabels[mode]}</option>)}
-                {activity === "away" && <option value="away" disabled>{activityLabels.away}</option>}
-                {activity === "offline" && <option value="offline" disabled>{activityLabels.offline}</option>}
-              </select>
-              {self.status && <p title={self.status}>{self.status}</p>}
-            </div>
             <div className="profile-actions">
-              <VoiceQuickControls voice={voice} />
+              <VoiceQuickControls
+                voice={voice}
+                disabled={disabled}
+                onOpenSettings={(anchor) => {
+                  closeProfile();
+                  setSettingsModal({ anchor, initialSection: "voice" });
+                }}
+              />
             </div>
           </div>
         </footer>
@@ -532,23 +530,29 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
         <ProfileDialog
           key={profileCard.id} id={profileCard.id} anchor={profileCard.anchor}
           activity={profileCard.id === self.id ? activity : presence?.activity.get(profileCard.id) ?? "offline"}
+          ownActivityMode={profileCard.id === self.id ? presence?.ownMode : undefined}
+          onSelectActivityMode={profileCard.id === self.id && !disabled
+            ? (mode) => connection.setActivityMode(mode)
+            : undefined}
           profile={profile} token={token} connection={connection} close={closeProfile}
           settings={profileCard.id === self.id && !disabled ? () => {
-            setSettingsAnchor(profileCard.anchor);
+            setSettingsModal({ anchor: profileCard.anchor, initialSection: "profile" });
             closeProfile();
           } : undefined}
         />
       )}
-      {settingsAnchor && (
+      {settingsModal && (
         <SettingsDialog
           user={data.user} call={voice.call} view={voice.callView}
           shortcuts={voiceShortcuts} setShortcuts={updateVoiceShortcuts}
           shortcutStorageError={shortcutStorageError}
           onShortcutRecordingChange={setRecordingShortcut}
           contrast={contrast} setContrast={setContrast}
+          initialSection={settingsModal.initialSection}
           close={() => {
-            setSettingsAnchor(undefined);
-            settingsAnchor.focus();
+            const { anchor } = settingsModal;
+            setSettingsModal(undefined);
+            anchor.focus();
           }}
         />
       )}

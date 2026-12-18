@@ -1,9 +1,10 @@
-import { Settings } from "lucide-react";
+import { Check, ChevronDown, Settings } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { HttpError, readProfile } from "../api/client";
 import type { ChatConnection } from "../api/realtime";
 import { Button } from "../components/ui/button";
-import type { AccountProfile, Role, ServerProfile } from "../generated/protocol";
+import type { AccountProfile, ActivityMode, Role, ServerProfile } from "../generated/protocol";
+import { activityLabels, selectableActivityModes } from "./activity-status";
 import type { ActivityStatus } from "./activity-status";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
@@ -11,10 +12,14 @@ import { useSession } from "./session";
 export const roleNames: Record<Role, string> = { admin: "Админ", member: "Участник" };
 export type OpenProfile = (id: string, anchor: HTMLButtonElement) => void;
 
-export function ProfileDialog({ id, anchor, activity, profile, token, connection, close, settings }: {
+export function ProfileDialog({
+  id, anchor, activity, ownActivityMode, onSelectActivityMode, profile, token, connection, close, settings,
+}: {
   id: string;
   anchor: HTMLButtonElement;
   activity?: ActivityStatus;
+  ownActivityMode?: ActivityMode;
+  onSelectActivityMode?: (mode: ActivityMode) => void;
   profile: ServerProfile;
   token: string;
   connection: ChatConnection;
@@ -22,8 +27,16 @@ export function ProfileDialog({ id, anchor, activity, profile, token, connection
   settings?: () => void;
 }) {
   const panel = useRef<HTMLDivElement>(null);
+  const statusTrigger = useRef<HTMLButtonElement>(null);
   const [user, setUser] = useState<AccountProfile | null>();
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+  const statusMenuOpenRef = useRef(false);
   const expireSession = useSession((state) => state.expireSession);
+  const effectiveActivity: ActivityStatus = activity ?? "offline";
+
+  useEffect(() => {
+    statusMenuOpenRef.current = statusMenuOpen;
+  }, [statusMenuOpen]);
 
   useLayoutEffect(() => {
     const element = panel.current;
@@ -42,6 +55,11 @@ export function ProfileDialog({ id, anchor, activity, profile, token, connection
     function escape(event: KeyboardEvent) {
       if (event.key !== "Escape" || event.isComposing) return;
       event.stopPropagation();
+      if (statusMenuOpenRef.current) {
+        setStatusMenuOpen(false);
+        statusTrigger.current?.focus();
+        return;
+      }
       anchor.focus();
       close();
     }
@@ -113,6 +131,48 @@ export function ProfileDialog({ id, anchor, activity, profile, token, connection
             <p className="profile-role">@{user.nickname} · {roleNames[user.role]}</p>
             {user.status && <p className="profile-status">{user.status}</p>}
             {user.bio && <p className="profile-bio">{user.bio}</p>}
+            {onSelectActivityMode && (
+              <div className="profile-activity-section">
+                <button
+                  ref={statusTrigger}
+                  type="button"
+                  className="profile-activity-trigger"
+                  aria-label="Статус активности"
+                  aria-haspopup="menu"
+                  aria-expanded={statusMenuOpen}
+                  disabled={!ownActivityMode}
+                  onClick={() => setStatusMenuOpen((open) => !open)}
+                >
+                  <span className="activity-dot" data-activity={effectiveActivity} aria-hidden="true" />
+                  <span className="profile-activity-label">{activityLabels[effectiveActivity]}</span>
+                  <ChevronDown size={14} className="profile-activity-chevron" aria-hidden="true" />
+                </button>
+                {statusMenuOpen && ownActivityMode && (
+                  <div className="profile-activity-menu" role="menu" aria-label="Выбор статуса активности">
+                    {selectableActivityModes.map((mode) => {
+                      const selected = ownActivityMode === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          className="profile-activity-option"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          onClick={() => {
+                            onSelectActivityMode(mode);
+                            setStatusMenuOpen(false);
+                          }}
+                        >
+                          <span className="activity-dot" data-activity={mode} aria-hidden="true" />
+                          <span>{activityLabels[mode]}</span>
+                          {selected && <Check size={14} className="profile-activity-check" aria-hidden="true" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </>
         ) : user === undefined
           ? <p role="status">Загружаем профиль…</p>

@@ -16,10 +16,11 @@ const sections = {
   voice: { title: "Голос", description: "Устройства ввода и вывода, громкость и шумоподавление", Icon: Mic },
   appearance: { title: "Внешний вид", description: "Тема оформления", Icon: Settings },
 };
-type Section = keyof typeof sections;
+export type SettingsSection = keyof typeof sections;
 
 export function SettingsDialog({
-  user, call, view, shortcuts, setShortcuts, shortcutStorageError, onShortcutRecordingChange, contrast, setContrast, close,
+  user, call, view, shortcuts, setShortcuts, shortcutStorageError, onShortcutRecordingChange, contrast, setContrast,
+  initialSection = "profile", close,
 }: {
   user: AccountProfile;
   call: VoiceCall;
@@ -30,11 +31,12 @@ export function SettingsDialog({
   onShortcutRecordingChange: (recording: boolean) => void;
   contrast: boolean;
   setContrast: (contrast: boolean) => void;
+  initialSection?: SettingsSection;
   close: () => void;
 }) {
   const panel = useRef<HTMLDialogElement>(null);
   const insidePress = useRef(false);
-  const [section, setSection] = useState<Section>("profile");
+  const [section, setSection] = useState<SettingsSection>(initialSection);
   const [busy, setBusy] = useState(false);
   const [recordingShortcut, setRecordingShortcut] = useState(false);
   const { title, description } = sections[section];
@@ -68,7 +70,7 @@ export function SettingsDialog({
         <aside className="settings-sidebar">
           <nav aria-label="Настройки">
             <p>Настройки</p>
-            {(Object.keys(sections) as Section[]).map((id) => {
+            {(Object.keys(sections) as SettingsSection[]).map((id) => {
               const { Icon, title } = sections[id];
               return (
                 <button key={id} type="button" aria-pressed={section === id} disabled={busy}

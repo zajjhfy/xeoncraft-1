@@ -1,5 +1,5 @@
-import { ChevronDown, Headphones, HeadphoneOff, Mic, MicOff, Plus, Settings, Volume2 } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { Check, ChevronDown, ChevronUp, Headphones, HeadphoneOff, Mic, MicOff, Plus, Settings, Volume2 } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatConnection } from "../../api/realtime";
 import { Button } from "../../components/ui/button";
 import type { Channel, MemberSummary, ServerProfile, VoiceSnapshot } from "../../generated/protocol";
@@ -169,24 +169,232 @@ export function VoiceCallStatus({ voice, channels, disabled }: {
   );
 }
 
-export function VoiceQuickControls({ voice }: { voice: VoiceRooms }) {
+type QuickAudioMenuKind = "input" | "output";
+
+function VoiceQuickMenu({ kind, voice, anchor, trigger, disabled, close }: {
+  kind: QuickAudioMenuKind;
+  voice: VoiceRooms;
+  anchor: HTMLElement;
+  trigger: HTMLButtonElement;
+  disabled: boolean;
+  close: () => void;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  const { call, callView } = voice;
+  const { audio, input, output, inputs, outputs, outputSelectable, deviceError, volumes, phase } = callView;
+  const isInput = kind === "input";
+  const selectionDisabled = disabled || Boolean(audio?.busy) || (phase !== "idle" && phase !== "connected");
+  const devices = isInput ? inputs : outputs;
+  const selectedId = isInput ? input : output;
+  const volumeKind = isInput ? "microphone" : "output";
+  const volumeLabel = isInput ? "Громкость микрофона" : "Громкость звука";
+  const volumeValue = volumes[volumeKind];
+  const error = audio?.error ?? deviceError;
+
+  useEffect(() => {
+    void call.refreshDevices();
+  }, [call]);
+
+  useLayoutEffect(() => {
+    const element = panel.current;
+    if (!element) return;
+    function position() {
+      if (!element || !anchor.isConnected) return;
+      const bounds = anchor.getBoundingClientRect();
+      const { offsetWidth: width, offsetHeight: height } = element;
+      const left = Math.max(8, Math.min(bounds.left, window.innerWidth - width - 8));
+      const preferredTop = bounds.top - height - 8;
+      const top = preferredTop >= 8
+        ? preferredTop
+        : Math.min(bounds.bottom + 8, window.innerHeight - height - 8);
+      element.style.left = `${left}px`;
+      element.style.top = `${Math.max(8, top)}px`;
+    }
+    function dismiss(event: PointerEvent) {
+      if (event.target instanceof Node && !element?.contains(event.target) && !anchor.contains(event.target)) {
+        close();
+      }
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.stopPropagation();
+      close();
+      trigger.focus();
+    }
+    position();
+    element.focus();
+    const observer = new ResizeObserver(position);
+    observer.observe(element);
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }, [anchor, close, trigger]);
+
+  return (
+    <div
+      ref={panel}
+      className="voice-quick-popover"
+      role="dialog"
+      aria-label={isInput ? "Быстрые настройки микрофона" : "Быстрые настройки наушников"}
+      tabIndex={-1}
+    >
+      <div className="voice-quick-section">
+        <p className="voice-quick-heading">{isInput ? "Устройство ввода" : "Устройство вывода"}</p>
+        {isInput || outputSelectable ? (
+          <div className="voice-device-list" role="menu" aria-label={isInput ? "Устройство ввода" : "Устройство вывода"}>
+            {devices.map((device) => {
+              const selected = device.id === selectedId;
+              return (
+                <button
+                  key={device.id}
+                  type="button"
+                  className="voice-device-option"
+                  role="menuitemradio"
+                  aria-checked={selected}
+                  disabled={selectionDisabled}
+                  title={device.label}
+                  onClick={() => { void call.selectAudio(isInput ? "audioinput" : "audiooutput", device.id); }}
+                >
+                  <span className="voice-device-label">{device.label}</span>
+                  {selected && <Check size={14} className="voice-device-check" aria-hidden="true" />}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="voice-quick-note">Системный выход по умолчанию</p>
+        )}
+      </div>
+      <div className="voice-quick-divider" />
+      <label className="volume-control voice-quick-volume">
+        <span>{volumeLabel}</span>
+        <output>{volumeValue}%</output>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={volumeValue}
+          aria-label={volumeLabel}
+          onChange={(event) => call.setVolume(volumeKind, event.currentTarget.valueAsNumber)}
+        />
+      </label>
+      {error && <p className="error voice-quick-error" role="alert">{error}</p>}
+    </div>
+  );
+}
+
+export function VoiceQuickControls({ voice, disabled = false, onOpenSettings }: {
+  voice: VoiceRooms;
+  disabled?: boolean;
+  onOpenSettings: (anchor: HTMLButtonElement) => void;
+}) {
   const { call, callView: { muted, deafened } } = voice;
+  const [openMenu, setOpenMenu] = useState<{
+    kind: QuickAudioMenuKind;
+    anchor: HTMLElement;
+    trigger: HTMLButtonElement;
+  } | null>(null);
+  const inputGroupRef = useRef<HTMLDivElement>(null);
+  const outputGroupRef = useRef<HTMLDivElement>(null);
+  const closeMenu = useCallback(() => setOpenMenu(null), []);
   const microphone = muted ? "Включить микрофон" : "Выключить микрофон";
   const playback = deafened ? "Включить входящий звук" : "Отключить входящий звук";
+
+  function toggleMenu(kind: QuickAudioMenuKind, anchor: HTMLElement | null, trigger: HTMLButtonElement) {
+    setOpenMenu((current) => {
+      if (current?.kind === kind) return null;
+      return { kind, anchor: anchor ?? trigger, trigger };
+    });
+  }
+
   return (
     <>
-      <Button
-        variant="ghost" className="profile-action" aria-label={microphone} title={microphone}
-        aria-pressed={muted} onClick={() => { void call.toggleMute(); }}
+      <div
+        ref={inputGroupRef}
+        className="voice-split-control"
+        data-active={muted || openMenu?.kind === "input" ? "true" : undefined}
       >
-        {muted ? <MicOff size={15} aria-hidden="true" /> : <Mic size={15} aria-hidden="true" />}
-      </Button>
-      <Button
-        variant="ghost" className="profile-action" aria-label={playback} title={playback}
-        aria-pressed={deafened} onClick={() => { void call.toggleDeafen(); }}
+        <Button
+          variant="ghost"
+          className="profile-action voice-split-main"
+          aria-label={microphone}
+          title={microphone}
+          aria-pressed={muted}
+          onClick={() => { void call.toggleMute(); }}
+        >
+          {muted ? <MicOff size={15} aria-hidden="true" /> : <Mic size={15} aria-hidden="true" />}
+        </Button>
+        <button
+          type="button"
+          className="voice-split-caret"
+          aria-label="Настройки микрофона"
+          title="Настройки микрофона"
+          aria-haspopup="dialog"
+          aria-expanded={openMenu?.kind === "input"}
+          onClick={(event) => toggleMenu("input", inputGroupRef.current, event.currentTarget)}
+        >
+          <ChevronUp size={11} aria-hidden="true" />
+        </button>
+      </div>
+      <div
+        ref={outputGroupRef}
+        className="voice-split-control"
+        data-active={deafened || openMenu?.kind === "output" ? "true" : undefined}
       >
-        {deafened ? <HeadphoneOff size={15} aria-hidden="true" /> : <Headphones size={15} aria-hidden="true" />}
+        <Button
+          variant="ghost"
+          className="profile-action voice-split-main"
+          aria-label={playback}
+          title={playback}
+          aria-pressed={deafened}
+          onClick={() => { void call.toggleDeafen(); }}
+        >
+          {deafened ? <HeadphoneOff size={15} aria-hidden="true" /> : <Headphones size={15} aria-hidden="true" />}
+        </Button>
+        <button
+          type="button"
+          className="voice-split-caret"
+          aria-label="Настройки наушников"
+          title="Настройки наушников"
+          aria-haspopup="dialog"
+          aria-expanded={openMenu?.kind === "output"}
+          onClick={(event) => toggleMenu("output", outputGroupRef.current, event.currentTarget)}
+        >
+          <ChevronUp size={11} aria-hidden="true" />
+        </button>
+      </div>
+      <Button
+        variant="ghost"
+        className="profile-action profile-settings-action"
+        aria-label="Настройки голоса"
+        title="Настройки голоса"
+        disabled={disabled}
+        onClick={(event) => {
+          closeMenu();
+          onOpenSettings(event.currentTarget);
+        }}
+      >
+        <Settings size={15} aria-hidden="true" />
       </Button>
+      {openMenu && (
+        <VoiceQuickMenu
+          key={openMenu.kind}
+          kind={openMenu.kind}
+          voice={voice}
+          anchor={openMenu.anchor}
+          trigger={openMenu.trigger}
+          disabled={disabled}
+          close={closeMenu}
+        />
+      )}
     </>
   );
 }
