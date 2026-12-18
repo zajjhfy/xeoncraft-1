@@ -4,8 +4,8 @@ use protocol::auth::{
     User,
 };
 use protocol::channels::{
-    Bootstrap, Channel, ChannelKind, CreateChannelRequest, MAX_CHANNEL_NAME_LENGTH,
-    UpdateChannelRequest,
+    Bootstrap, Channel, ChannelKind, ChannelReadState, CreateChannelRequest,
+    MAX_CHANNEL_NAME_LENGTH, MarkChannelReadRequest, UpdateChannelRequest,
 };
 use protocol::messages::{
     MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_IMAGE_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_IMAGES_BYTES,
@@ -61,6 +61,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         declaration::<Channel>(),
         declaration::<CreateChannelRequest>(),
         declaration::<UpdateChannelRequest>(),
+        declaration::<ChannelReadState>(),
+        declaration::<MarkChannelReadRequest>(),
         declaration::<Bootstrap>(),
         format!("export const MAX_MESSAGE_BODY_BYTES = {MAX_MESSAGE_BODY_BYTES};"),
         format!("export const MAX_MESSAGE_IMAGES = {MAX_MESSAGE_IMAGES};"),

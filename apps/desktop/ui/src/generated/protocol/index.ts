@@ -40,7 +40,11 @@ export type CreateChannelRequest = { name: string, kind: ChannelKind, };
 
 export type UpdateChannelRequest = { name?: string, position?: number, };
 
-export type Bootstrap = { user: AccountProfile, channels: Array<Channel>, };
+export type ChannelReadState = { channel_id: string, last_read_seq: string, latest_seq: string, unread_count: number, first_unread_seq?: string, };
+
+export type MarkChannelReadRequest = { last_read_seq: string, };
+
+export type Bootstrap = { user: AccountProfile, channels: Array<Channel>, read_states?: Array<ChannelReadState>, };
 
 export const MAX_MESSAGE_BODY_BYTES = 4000;
 
@@ -90,7 +94,7 @@ export type PublicActivity = "online" | "away" | "do_not_disturb";
 
 export type ClientFrame = { "type": "auth", token: string, } | { "type": "pong", id: string, } | { "type": "presence.set_mode", mode: ActivityMode, } | { "type": "presence.set_idle", idle: boolean, };
 
-export type ServerFrame = { "type": "ready" } | { "type": "message.created", message: Message, } | { "type": "message.updated", message: Message, } | { "type": "message.deleted", channel_id: string, message_id: string, } | { "type": "channel.created", channel: Channel, } | { "type": "channel.updated", channel: Channel, } | { "type": "channel.deleted", channel_id: string, } | { "type": "member.updated", member: MemberSummary, profile?: AccountProfile, } | { "type": "voice.snapshot", snapshot: VoiceSnapshot, } | { "type": "presence.snapshot", online_user_ids: Array<string>, activity?: { [key in string]?: PublicActivity }, own_mode?: ActivityMode, } | { "type": "ping", id: string, };
+export type ServerFrame = { "type": "ready" } | { "type": "message.created", message: Message, } | { "type": "message.updated", message: Message, } | { "type": "message.deleted", channel_id: string, message_id: string, } | { "type": "channel.created", channel: Channel, } | { "type": "channel.updated", channel: Channel, } | { "type": "channel.deleted", channel_id: string, } | { "type": "read_state.updated", read_state: ChannelReadState, } | { "type": "member.updated", member: MemberSummary, profile?: AccountProfile, } | { "type": "voice.snapshot", snapshot: VoiceSnapshot, } | { "type": "presence.snapshot", online_user_ids: Array<string>, activity?: { [key in string]?: PublicActivity }, own_mode?: ActivityMode, } | { "type": "ping", id: string, };
 
 export type ServerProfile = { origin: string, server_id: string, };
 

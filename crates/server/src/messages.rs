@@ -1,7 +1,8 @@
-use crate::{auth, message_images::PendingImages, now_ms, utc_iso};
+use crate::{auth, message_images::PendingImages, now_ms, read_states, utc_iso};
 use anyhow::Context;
 use protocol::{
     auth::Role,
+    channels::ChannelReadState,
     messages::{
         MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_REACTIONS, Message, MessageKind, MessagePage,
         MessagePageQuery, MessageReply, SendMessageRequest, SetMessageReactionRequest,
@@ -315,7 +316,10 @@ pub async fn pins(
 }
 
 pub enum SendOutcome {
-    Created(Message),
+    Created {
+        message: Message,
+        read_state: Option<ChannelReadState>,
+    },
     Existing(Message),
 }
 
@@ -327,6 +331,7 @@ pub enum UpdateOutcome {
 pub struct PinOutcome {
     pub message: Message,
     pub notice: Option<Message>,
+    pub read_state: Option<ChannelReadState>,
 }
 
 async fn append_message(
@@ -453,8 +458,14 @@ pub async fn send(
         images,
     )
     .await?;
+    let seq = head.checked_add(1).context("channel sequence exhausted")?;
+    let (read_state, changed) =
+        read_states::advance_in_tx(&mut transaction, author.id, channel_id, seq, now_ms()).await?;
     transaction.commit().await?;
-    Ok(SendOutcome::Created(message))
+    Ok(SendOutcome::Created {
+        message,
+        read_state: changed.then_some(read_state),
+    })
 }
 
 pub async fn update(
@@ -561,6 +572,7 @@ pub async fn pin(
         return Ok(PinOutcome {
             message: row.into_message(channel_id)?,
             notice: None,
+            read_state: None,
         });
     }
     let pinned_at = now_ms();
@@ -590,10 +602,14 @@ pub async fn pin(
         PendingImages::default(),
     )
     .await?;
+    let seq = head.checked_add(1).context("channel sequence exhausted")?;
+    let (read_state, changed) =
+        read_states::advance_in_tx(&mut transaction, user.id, channel_id, seq, now_ms()).await?;
     transaction.commit().await?;
     Ok(PinOutcome {
         message: updated,
         notice: Some(notice),
+        read_state: changed.then_some(read_state),
     })
 }
 

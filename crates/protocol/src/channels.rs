@@ -37,10 +37,30 @@ pub struct UpdateChannelRequest {
     pub position: Option<i32>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ChannelReadState {
+    pub channel_id: Uuid,
+    pub last_read_seq: String,
+    pub latest_seq: String,
+    pub unread_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub first_unread_seq: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct MarkChannelReadRequest {
+    pub last_read_seq: String,
+}
+
 #[derive(Debug, Serialize, Deserialize, TS)]
 pub struct Bootstrap {
     pub user: AccountProfile,
     pub channels: Vec<Channel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub read_states: Option<Vec<ChannelReadState>>,
 }
 
 #[cfg(test)]
@@ -78,6 +98,35 @@ mod tests {
             from_value::<UpdateChannelRequest>(json!({
                 "name": "Ок",
                 "kind": "voice"
+            }))
+            .is_err()
+        );
+        assert_eq!(
+            to_value(ChannelReadState {
+                channel_id: Uuid::nil(),
+                last_read_seq: "4".into(),
+                latest_seq: "4".into(),
+                unread_count: 0,
+                first_unread_seq: None,
+            })
+            .unwrap(),
+            json!({
+                "channel_id": "00000000-0000-0000-0000-000000000000",
+                "last_read_seq": "4",
+                "latest_seq": "4",
+                "unread_count": 0
+            })
+        );
+        assert_eq!(
+            from_value::<MarkChannelReadRequest>(json!({"last_read_seq": "15"})).unwrap(),
+            MarkChannelReadRequest {
+                last_read_seq: "15".into()
+            }
+        );
+        assert!(
+            from_value::<MarkChannelReadRequest>(json!({
+                "last_read_seq": "15",
+                "extra": true
             }))
             .is_err()
         );

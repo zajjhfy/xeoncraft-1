@@ -5,7 +5,7 @@ use axum::{
 };
 use protocol::{
     auth::{AccountProfile, MemberSummary},
-    channels::Channel,
+    channels::{Channel, ChannelReadState},
     messages::Message as ChatMessage,
     realtime::{ClientFrame, HEARTBEAT_SECONDS, PROTOCOL_CLOSED, SESSION_CLOSED, ServerFrame},
     voice::VoiceSnapshot,
@@ -27,8 +27,14 @@ const HEARTBEAT: Duration = Duration::from_secs(HEARTBEAT_SECONDS);
 const PROFILE_RECONCILE: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
+enum RealtimeEvent {
+    Broadcast(Utf8Bytes),
+    User { user_id: Uuid, payload: Utf8Bytes },
+}
+
+#[derive(Clone)]
 pub(crate) struct Realtime {
-    events: broadcast::Sender<Utf8Bytes>,
+    events: broadcast::Sender<RealtimeEvent>,
     connections: Arc<Semaphore>,
     voice: Option<watch::Receiver<VoiceSnapshot>>,
     presence: Presence,
@@ -100,6 +106,15 @@ impl Realtime {
         self.publish(ServerFrame::ChannelDeleted { channel_id });
     }
 
+    pub(crate) fn read_state_updated(&self, user_id: Uuid, read_state: ChannelReadState) {
+        if self.events.receiver_count() > 0 {
+            let _ = self.events.send(RealtimeEvent::User {
+                user_id,
+                payload: encode(&ServerFrame::ReadStateUpdated { read_state }),
+            });
+        }
+    }
+
     pub(crate) async fn observe_profiles(&self, pool: SqlitePool) -> anyhow::Result<()> {
         let mut changes = self.profile_changes.subscribe();
         let mut previous = profile_index(&pool).await?;
@@ -126,10 +141,12 @@ impl Realtime {
                 if events.receiver_count() > 0 {
                     for (id, profile) in &current {
                         if previous.get(id) != Some(profile) {
-                            let _ = events.send(encode(&ServerFrame::MemberUpdated {
-                                member: MemberSummary::from(profile),
-                                profile: Some(profile.clone()),
-                            }));
+                            let _ = events.send(RealtimeEvent::Broadcast(encode(
+                                &ServerFrame::MemberUpdated {
+                                    member: MemberSummary::from(profile),
+                                    profile: Some(profile.clone()),
+                                },
+                            )));
                         }
                     }
                 }
@@ -145,7 +162,7 @@ impl Realtime {
 
     fn publish(&self, frame: ServerFrame) {
         if self.events.receiver_count() > 0 {
-            let _ = self.events.send(encode(&frame));
+            let _ = self.events.send(RealtimeEvent::Broadcast(encode(&frame)));
         }
     }
 }
@@ -161,7 +178,7 @@ async fn profile_index(pool: &SqlitePool) -> anyhow::Result<BTreeMap<Uuid, Accou
 async fn serve(
     mut socket: WebSocket,
     pool: SqlitePool,
-    events: broadcast::Sender<Utf8Bytes>,
+    events: broadcast::Sender<RealtimeEvent>,
     mut voice: Option<watch::Receiver<VoiceSnapshot>>,
     presence: Presence,
 ) {
@@ -249,8 +266,13 @@ async fn serve(
                 }
             }
             event = subscription.recv() => match event {
-                Ok(text) => {
+                Ok(RealtimeEvent::Broadcast(text)) => {
                     if !send(&mut socket, Message::Text(text)).await {
+                        return;
+                    }
+                }
+                Ok(RealtimeEvent::User { user_id: target, payload }) => {
+                    if target == user_id && !send(&mut socket, Message::Text(payload)).await {
                         return;
                     }
                 }

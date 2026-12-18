@@ -174,6 +174,7 @@ pub async fn redeem(
         if inserted.rows_affected() == 0 {
             return Err(RedeemError::NicknameTaken);
         }
+        crate::read_states::seed_for_new_user(&mut transaction, &id, now).await?;
         id
     } else {
         target.ok_or(RedeemError::InvalidCode)?

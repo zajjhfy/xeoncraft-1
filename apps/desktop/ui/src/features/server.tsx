@@ -21,6 +21,8 @@ import { MembersPanel } from "./members-panel";
 import { ProfileDialog } from "./profile-dialog";
 import type { OpenProfile } from "./profile-dialog";
 import { ProfileFields } from "./profile-fields";
+import { formatUnreadCount, useReadStates } from "./read-states";
+import type { ChannelUnreadState } from "./read-states";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
 import { SettingsDialog } from "./settings-dialog";
@@ -142,10 +144,11 @@ function SignIn() {
   );
 }
 
-function TextChannels({ title, channels, activeId, select, disabled, onCreate, onEdit }: {
+function TextChannels({ title, channels, activeId, readStates, select, disabled, onCreate, onEdit }: {
   title: string;
   channels: Channel[];
   activeId?: string;
+  readStates: ReadonlyMap<string, ChannelUnreadState>;
   select: (id: string) => void;
   disabled?: boolean;
   onCreate?: () => void;
@@ -166,26 +169,42 @@ function TextChannels({ title, channels, activeId, select, disabled, onCreate, o
       </div>
       {channels.length ? (
         <ul className="channel-list">
-          {channels.map((channel) => (
-            <li key={channel.id}>
-              <div className="channel-row" data-active={channel.id === activeId ? "true" : undefined}>
-                <button
-                  type="button" className="channel-item" aria-pressed={channel.id === activeId}
-                  onClick={() => select(channel.id)}
+          {channels.map((channel) => {
+            const unreadLabel = formatUnreadCount(readStates.get(channel.id)?.unreadCount ?? 0);
+            return (
+              <li key={channel.id}>
+                <div
+                  className="channel-row"
+                  data-active={channel.id === activeId ? "true" : undefined}
+                  data-unread={unreadLabel ? "true" : undefined}
                 >
-                  <Hash size={16} aria-hidden="true" /><span className="channel-name">{channel.name}</span>
-                </button>
-                {onEdit && (
                   <button
-                    type="button" className="channel-manage" aria-label={`Настроить канал ${channel.name}`}
-                    title="Настроить канал" disabled={disabled} onClick={() => onEdit(channel)}
+                    type="button" className="channel-item" aria-pressed={channel.id === activeId}
+                    onClick={() => select(channel.id)}
                   >
-                    <Settings size={13} aria-hidden="true" />
+                    <Hash size={16} aria-hidden="true" />
+                    <span className="channel-name">{channel.name}</span>
+                    {unreadLabel && (
+                      <span
+                        className="channel-unread-badge"
+                        aria-label={`Непрочитанных сообщений: ${unreadLabel}`}
+                      >
+                        {unreadLabel}
+                      </span>
+                    )}
                   </button>
-                )}
-              </div>
-            </li>
-          ))}
+                  {onEdit && (
+                    <button
+                      type="button" className="channel-manage" aria-label={`Настроить канал ${channel.name}`}
+                      title="Настроить канал" disabled={disabled} onClick={() => onEdit(channel)}
+                    >
+                      <Settings size={13} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       ) : <p className="empty-list">Нет каналов</p>}
     </section>
@@ -207,6 +226,18 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   const syncUser = useSession((state) => state.syncUser);
   const [connection] = useState(() => new ChatConnection(profile, token, expireSession));
   const { channels, upsertChannel, removeChannelById } = useChannelDirectory(data.channels, profile, token, connection);
+  const liveReadingChannelsRef = useRef(new Set<string>());
+  const isChannelLiveReading = useCallback(
+    (channelId: string) => liveReadingChannelsRef.current.has(channelId),
+    [],
+  );
+  const setChannelLiveReading = useCallback((channelId: string, reading: boolean) => {
+    if (reading) liveReadingChannelsRef.current.add(channelId);
+    else liveReadingChannelsRef.current.delete(channelId);
+  }, []);
+  const { readStates, markRead } = useReadStates(
+    data.channels, data.read_states, data.user.id, profile, token, connection, isChannelLiveReading,
+  );
   const firstText = channels.find((channel) => channel.kind === "text");
   const [notifications] = useState(() => new ChatNotifications(data.user, data.channels));
   const status = useSyncExternalStore(connection.subscribeStatus, connection.getStatus);
@@ -433,13 +464,14 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
           }[status]}</p>
           {informationChannels.length > 0 && (
             <TextChannels
-              title="Информация" channels={informationChannels} activeId={effectiveActiveId} select={select}
+              title="Информация" channels={informationChannels} activeId={effectiveActiveId}
+              readStates={readStates} select={select}
               disabled={disabled} onEdit={isAdmin ? (channel) => setEditingChannelId(channel.id) : undefined}
             />
           )}
           <TextChannels
             title="Текстовые каналы" channels={textChannels.filter((channel) => !informationSlugs.has(channel.slug))}
-            activeId={effectiveActiveId} select={select} disabled={disabled}
+            activeId={effectiveActiveId} readStates={readStates} select={select} disabled={disabled}
             onCreate={isAdmin ? () => setCreateKind("text") : undefined}
             onEdit={isAdmin ? (channel) => setEditingChannelId(channel.id) : undefined}
           />
@@ -512,6 +544,9 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
         <TextChannel
           key={channel.id} channel={channel} profile={profile} token={token}
           members={members}
+          readState={readStates.get(channel.id)}
+          onMarkRead={markRead}
+          onLiveReadingChange={setChannelLiveReading}
           active={channel.id === effectiveActiveId} disabled={disabled} connection={connection} notifications={notifications}
           toolbar={channel.id === effectiveActiveId ? toolbar : null}
           openProfile={openProfile}

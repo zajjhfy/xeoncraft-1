@@ -1,13 +1,13 @@
 import { HEARTBEAT_SECONDS, PROTOCOL_CLOSED, SESSION_CLOSED } from "../generated/protocol";
 import type { ActivityMode, ClientFrame, PublicActivity, ServerFrame, ServerProfile, VoiceSnapshot } from "../generated/protocol";
 import { systemIdle } from "../native/desktop";
-import { isAccountProfile, isChannel, isMemberSummary, isMessage, isUser } from "./client";
+import { isAccountProfile, isChannel, isChannelReadState, isMemberSummary, isMessage, isUser } from "./client";
 
 type Status = "connecting" | "ready" | "reconnecting" | "protocol-error";
 type Update = Extract<ServerFrame, {
   type: "ready" | "message.created" | "message.updated" | "message.deleted"
     | "channel.created" | "channel.updated" | "channel.deleted"
-    | "member.updated" | "voice.snapshot";
+    | "read_state.updated" | "member.updated" | "voice.snapshot";
 }> | { type: "wake" };
 const READY_TIMEOUT = 12_000;
 const HEARTBEAT_TIMEOUT = (HEARTBEAT_SECONDS * 2 + 5) * 1000;
@@ -65,6 +65,11 @@ export function parseServerFrame(data: unknown): ServerFrame | undefined {
     case "channel.deleted":
       if ("channel_id" in frame && typeof frame.channel_id === "string" && frame.channel_id.length > 0) {
         return { type: frame.type, channel_id: frame.channel_id };
+      }
+      break;
+    case "read_state.updated":
+      if ("read_state" in frame && isChannelReadState(frame.read_state)) {
+        return { type: frame.type, read_state: frame.read_state };
       }
       break;
     case "member.updated":

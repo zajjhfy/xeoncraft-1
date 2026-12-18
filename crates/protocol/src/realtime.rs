@@ -1,5 +1,5 @@
 use crate::auth::{AccountProfile, MemberSummary};
-use crate::channels::Channel;
+use crate::channels::{Channel, ChannelReadState};
 use crate::messages::Message;
 use crate::voice::VoiceSnapshot;
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,8 @@ pub enum ServerFrame {
     ChannelUpdated { channel: Channel },
     #[serde(rename = "channel.deleted")]
     ChannelDeleted { channel_id: Uuid },
+    #[serde(rename = "read_state.updated")]
+    ReadStateUpdated { read_state: ChannelReadState },
     #[serde(rename = "member.updated")]
     MemberUpdated {
         member: MemberSummary,
@@ -157,6 +159,28 @@ mod tests {
             json!({
                 "type": "channel.deleted",
                 "channel_id": "00000000-0000-0000-0000-000000000000"
+            })
+        );
+        assert_eq!(
+            to_value(ServerFrame::ReadStateUpdated {
+                read_state: ChannelReadState {
+                    channel_id: Uuid::nil(),
+                    last_read_seq: "10".into(),
+                    latest_seq: "12".into(),
+                    unread_count: 2,
+                    first_unread_seq: Some("11".into()),
+                }
+            })
+            .unwrap(),
+            json!({
+                "type": "read_state.updated",
+                "read_state": {
+                    "channel_id": "00000000-0000-0000-0000-000000000000",
+                    "last_read_seq": "10",
+                    "latest_seq": "12",
+                    "unread_count": 2,
+                    "first_unread_seq": "11"
+                }
             })
         );
         assert_eq!(

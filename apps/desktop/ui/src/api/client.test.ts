@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bootstrap, createChannel, deleteChannel, HttpError, listChannels, redeem, updateChannel } from "./client";
+import { bootstrap, createChannel, deleteChannel, HttpError, listChannels, listReadStates, markChannelRead, redeem, updateChannel } from "./client";
 
 const profile = {
   origin: "https://host.example.ts.net",
@@ -75,5 +75,28 @@ describe("app API calls", () => {
       .rejects.toMatchObject({ status: 403, code: "ADMIN_REQUIRED" });
     await expect(deleteChannel(profile, "admin-token", "missing"))
       .rejects.toMatchObject({ status: 404, code: "CHANNEL_NOT_FOUND" });
+  });
+
+  it("lists and updates channel read states", async () => {
+    const readState = {
+      channel_id: "ch-1", last_read_seq: "10", latest_seq: "10", unread_count: 0,
+    };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json([readState]))
+      .mockResolvedValueOnce(Response.json(readState));
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(listReadStates(profile, "member-token", new AbortController().signal)).resolves.toEqual([readState]);
+    expect(fetch).toHaveBeenNthCalledWith(
+      1,
+      new URL("/api/v1/read-states", profile.origin),
+      expect.objectContaining({ method: "GET", credentials: "omit", redirect: "error" }),
+    );
+    await expect(markChannelRead(profile, "member-token", "ch-1", { last_read_seq: "10" })).resolves.toEqual(readState);
+    expect(fetch).toHaveBeenNthCalledWith(
+      2,
+      new URL("/api/v1/channels/ch-1/read", profile.origin),
+      expect.objectContaining({ method: "POST", credentials: "omit", redirect: "error" }),
+    );
   });
 });

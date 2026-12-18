@@ -1,4 +1,4 @@
-import { Copy, CornerDownRight, Hash, LoaderCircle, Paperclip, Pencil, Pin, PinOff, Reply, Send, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, CheckCheck, Copy, CornerDownRight, Hash, LoaderCircle, Paperclip, Pencil, Pin, PinOff, Reply, Send, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { deleteMessage, HttpError, listPins, pinMessage, readMessages, sendMessage, setMessageReaction, unpinMessage, updateMessage } from "../api/client";
@@ -19,17 +19,21 @@ import type { MentionDraft } from "./mentions";
 import { ChatImage, checkImageFiles, DraftImagePreview, encodeImage, imageFileAccept } from "./message-images";
 import type { DraftImage } from "./message-images";
 import { PinnedMessagesPopover } from "./pinned-messages-popover";
+import { formatUnreadCount } from "./read-states";
+import type { ChannelUnreadState } from "./read-states";
 import { ServerAvatar } from "./server-avatar";
 import type { OpenProfile } from "./profile-dialog";
 import { useSession } from "./session";
 import { useTemporaryError } from "./use-temporary-error";
 
 type History = { messages: Message[]; nextBefore: string | null };
-type ScrollTarget = "bottom" | { height: number; top: number } | { messageId: string };
+type ScrollTarget = "bottom" | "unread" | { height: number; top: number } | { messageId: string };
 const time = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
 const date = new Intl.DateTimeFormat("ru", { dateStyle: "long" });
 const dayAndMonth = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long" });
 const RECONCILE_INTERVAL = 20_000;
+const BOTTOM_THRESHOLD = 72;
+const MAX_UNREAD_JUMP_PAGES = 50;
 
 function chatError(error: unknown, fallback: string): string {
   if (error instanceof HttpError) {
@@ -46,11 +50,14 @@ function chatError(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function TextChannel({ channel, profile, token, members, active, disabled, connection, notifications, toolbar, openProfile }: {
+export function TextChannel({ channel, profile, token, members, readState, onMarkRead, onLiveReadingChange, active, disabled, connection, notifications, toolbar, openProfile }: {
   channel: Channel;
   profile: ServerProfile;
   token: string;
   members?: ReadonlyMap<string, MemberSummary>;
+  readState?: ChannelUnreadState;
+  onMarkRead: (channelId: string, seq: bigint, immediate?: boolean) => void;
+  onLiveReadingChange: (channelId: string, reading: boolean) => void;
   active: boolean;
   disabled: boolean;
   connection: ChatConnection;
@@ -90,6 +97,28 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   const [pinsError, setPinsError] = useState("");
   const [pinActionError, setPinActionError] = useTemporaryError();
   const [timeline] = useState(() => new ChannelTimeline());
+  const unreadCount = readState?.unreadCount ?? 0;
+  const lastReadSeq = readState?.lastReadSeq ?? 0n;
+  const latestReadStateSeq = readState?.latestSeq ?? 0n;
+  const serverFirstUnreadSeq = readState?.firstUnreadSeq ?? null;
+  const [prevActive, setPrevActive] = useState(active);
+  const [visitAnchorSeq, setVisitAnchorSeq] = useState<bigint | null>(
+    () => (active && unreadCount > 0 ? lastReadSeq : null),
+  );
+  if (active !== prevActive) {
+    setPrevActive(active);
+    if (active) {
+      setVisitAnchorSeq(unreadCount > 0 ? lastReadSeq : null);
+    } else if (unreadCount === 0) {
+      setVisitAnchorSeq(null);
+    }
+  } else if (active && unreadCount > 0 && visitAnchorSeq !== lastReadSeq) {
+    setVisitAnchorSeq(lastReadSeq);
+  }
+  const [jumpDirection, setJumpDirection] = useState<"up" | "down" | null>(null);
+  const [jumpingToUnread, setJumpingToUnread] = useState(false);
+  const hasSeenUnreadStart = useRef(false);
+  const unreadDividerRef = useRef<HTMLDivElement>(null);
   const historyInFlight = useRef(false);
   const sendInFlight = useRef(false);
   const lifetime = useRef<AbortController | null>(null);
@@ -108,6 +137,97 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   const editingId = history?.messages.find((message) => message.id === editing?.id)?.id;
   const resolveAuthor = (author: Message["author"]) => members?.get(author.id) ?? (self?.id === author.id ? self : author);
 
+  const unreadAnchor = useMemo(() => {
+    const messages = history?.messages;
+    if (!messages || messages.length === 0) {
+      return { loaded: false, messageId: undefined as string | undefined };
+    }
+    const oldestLoadedSeq = BigInt(messages[0].seq);
+    if (unreadCount > 0) {
+      if (history.nextBefore !== null && serverFirstUnreadSeq !== null && serverFirstUnreadSeq < oldestLoadedSeq) {
+        return { loaded: false, messageId: undefined };
+      }
+      const match = messages.find(
+        (message) => BigInt(message.seq) > lastReadSeq && message.author.id !== self?.id && message.kind !== "pin_notice",
+      );
+      return { loaded: true, messageId: match?.id };
+    }
+    if (visitAnchorSeq !== null) {
+      const match = messages.find(
+        (message) => BigInt(message.seq) > visitAnchorSeq && message.author.id !== self?.id && message.kind !== "pin_notice",
+      );
+      return { loaded: match !== undefined, messageId: match?.id };
+    }
+    return { loaded: false, messageId: undefined };
+  }, [history, lastReadSeq, self?.id, serverFirstUnreadSeq, unreadCount, visitAnchorSeq]);
+
+  const latestAvailableSeq = useMemo(() => {
+    const loadedLastSeq = history && history.messages.length > 0
+      ? BigInt(history.messages[history.messages.length - 1].seq)
+      : 0n;
+    return loadedLastSeq > latestReadStateSeq ? loadedLastSeq : latestReadStateSeq;
+  }, [history, latestReadStateSeq]);
+
+  useEffect(() => {
+    hasSeenUnreadStart.current = false;
+  }, [active, visitAnchorSeq]);
+
+  const markChannelReadNow = useCallback(() => {
+    if (latestAvailableSeq > 0n) {
+      onMarkRead(channel.id, latestAvailableSeq, true);
+    }
+    setVisitAnchorSeq(null);
+    setJumpDirection(null);
+    hasSeenUnreadStart.current = false;
+  }, [channel.id, latestAvailableSeq, onMarkRead]);
+
+  const evaluateUnreadViewport = useCallback(() => {
+    const element = viewport.current;
+    if (!active || !element || !history) {
+      onLiveReadingChange(channel.id, false);
+      return;
+    }
+    const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight <= BOTTOM_THRESHOLD;
+    const windowActive = document.visibilityState === "visible" && document.hasFocus();
+    onLiveReadingChange(channel.id, windowActive && nearBottom && unreadCount === 0);
+
+    if (unreadCount === 0) {
+      setJumpDirection(null);
+      return;
+    }
+    if (!unreadAnchor.loaded) {
+      setJumpDirection("up");
+      return;
+    }
+    const divider = unreadDividerRef.current;
+    if (!divider || !unreadAnchor.messageId) {
+      return;
+    }
+    const elRect = element.getBoundingClientRect();
+    const divRect = divider.getBoundingClientRect();
+    const isAbove = divRect.bottom < elRect.top + 8;
+    const isBelow = divRect.top > elRect.bottom - 8;
+    const isVisible = !isAbove && !isBelow;
+
+    if (isVisible) {
+      hasSeenUnreadStart.current = true;
+      setJumpDirection(null);
+    } else if (isBelow) {
+      setJumpDirection("down");
+    } else if (!hasSeenUnreadStart.current) {
+      setJumpDirection("up");
+    } else {
+      setJumpDirection(null);
+    }
+
+    if (windowActive && nearBottom && hasSeenUnreadStart.current && latestAvailableSeq > lastReadSeq) {
+      onMarkRead(channel.id, latestAvailableSeq, true);
+    }
+  }, [
+    active, channel.id, history, lastReadSeq, latestAvailableSeq,
+    onLiveReadingChange, onMarkRead, unreadAnchor.loaded, unreadAnchor.messageId, unreadCount,
+  ]);
+
   useEffect(() => {
     const scope = new AbortController();
     lifetime.current = scope;
@@ -120,7 +240,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
     if (!initial && rewind === undefined && messages.length === 0) return;
     if (initial) oldestCursor.current = initial.next_before;
     const element = viewport.current;
-    if (initial || (element && element.scrollHeight - element.scrollTop - element.clientHeight < 72)) {
+    if (initial || (element && element.scrollHeight - element.scrollTop - element.clientHeight < BOTTOM_THRESHOLD)) {
       scrollTarget.current = "bottom";
     }
     setHistory((previous) => {
@@ -177,6 +297,66 @@ export function TextChannel({ channel, profile, token, members, active, disabled
       if (!signal?.aborted) setLoadingEarlier(false);
     }
   };
+
+  const loadEarlierUntilSeq = async (before: string, targetSeq: bigint) => {
+    if (historyInFlight.current) return;
+    const signal = lifetime.current?.signal;
+    historyInFlight.current = true;
+    setLoadingEarlier(true);
+    setJumpingToUnread(true);
+    setHistoryError("");
+    try {
+      await timeline.trackChanges(async (changes) => {
+        let nextBefore: string | null = before;
+        const messages: Message[] = [];
+        let reached = false;
+        let pages = 0;
+        do {
+          const page = await readMessages(profile, token, channel.id, { before: nextBefore, limit: 100 }, signal);
+          signal?.throwIfAborted();
+          messages.push(...page.messages);
+          nextBefore = page.next_before;
+          pages += 1;
+          reached = page.messages.length === 0 || BigInt(page.messages[0].seq) <= targetSeq;
+        } while (!reached && nextBefore !== null && pages < MAX_UNREAD_JUMP_PAGES);
+        const loaded = changes.reduce(applyMessageChange, messages);
+        scrollTarget.current = "unread";
+        oldestCursor.current = nextBefore;
+        setHistory((previous) => ({
+          messages: changes.reduce(applyMessageChange, mergeMessages(previous?.messages ?? [], loaded)),
+          nextBefore,
+        }));
+      });
+    } catch (error) {
+      if (signal?.aborted) return;
+      if (error instanceof HttpError && error.status === 401) {
+        await expireSession(token);
+      } else {
+        setHistoryError(chatError(error, "Не удалось загрузить непрочитанные сообщения. Повторите запрос."));
+      }
+    } finally {
+      historyInFlight.current = false;
+      if (!signal?.aborted) {
+        setLoadingEarlier(false);
+        setJumpingToUnread(false);
+      }
+    }
+  };
+
+  function jumpToUnread() {
+    if (unreadAnchor.loaded && unreadAnchor.messageId) {
+      const element = viewport.current;
+      const divider = unreadDividerRef.current;
+      if (element && divider) {
+        const top = divider.getBoundingClientRect().top - element.getBoundingClientRect().top + element.scrollTop - 16;
+        element.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+      }
+      return;
+    }
+    if (!unreadAnchor.loaded && history?.nextBefore && serverFirstUnreadSeq !== null) {
+      void loadEarlierUntilSeq(history.nextBefore, serverFirstUnreadSeq);
+    }
+  }
 
   const applyChange = useCallback((change: MessageChange) => {
     if (!timeline.change(change)) return;
@@ -315,12 +495,69 @@ export function TextChannel({ channel, profile, token, members, active, disabled
   useLayoutEffect(() => {
     const element = viewport.current;
     const target = scrollTarget.current;
-    if (!active || !element || !target) return;
-    scrollTarget.current = null;
-    if (target === "bottom") element.scrollTop = element.scrollHeight;
-    else if ("messageId" in target) focusMessage(target.messageId);
-    else element.scrollTop = target.top + element.scrollHeight - target.height;
-  }, [active, history, sending]);
+    if (!active || !element) return;
+    if (target) {
+      scrollTarget.current = null;
+      if (target === "bottom") {
+        element.scrollTop = element.scrollHeight;
+      } else if (target === "unread") {
+        const divider = unreadDividerRef.current;
+        if (divider) {
+          const top = divider.getBoundingClientRect().top - element.getBoundingClientRect().top + element.scrollTop - 16;
+          element.scrollTop = Math.max(0, top);
+        } else {
+          element.scrollTop = 0;
+        }
+      } else if ("messageId" in target) {
+        focusMessage(target.messageId);
+      } else {
+        element.scrollTop = target.top + element.scrollHeight - target.height;
+      }
+    }
+    const frame = window.requestAnimationFrame(evaluateUnreadViewport);
+    return () => window.cancelAnimationFrame(frame);
+  }, [active, evaluateUnreadViewport, history, sending]);
+
+  useEffect(() => {
+    if (!active) {
+      onLiveReadingChange(channel.id, false);
+      return;
+    }
+    const element = viewport.current;
+    const onCheck = () => evaluateUnreadViewport();
+    element?.addEventListener("scroll", onCheck, { passive: true });
+    window.addEventListener("focus", onCheck);
+    window.addEventListener("blur", onCheck);
+    document.addEventListener("visibilitychange", onCheck);
+    const observer = typeof ResizeObserver === "function" && element
+      ? new ResizeObserver(onCheck)
+      : undefined;
+    if (observer && element) observer.observe(element);
+    const frame = window.requestAnimationFrame(onCheck);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      element?.removeEventListener("scroll", onCheck);
+      window.removeEventListener("focus", onCheck);
+      window.removeEventListener("blur", onCheck);
+      document.removeEventListener("visibilitychange", onCheck);
+      observer?.disconnect();
+      onLiveReadingChange(channel.id, false);
+    };
+  }, [active, channel.id, evaluateUnreadViewport, onLiveReadingChange]);
+
+  useEffect(() => {
+    if (!active || (unreadCount === 0 && visitAnchorSeq === null)) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (pinsOpen || editing || deleting) return;
+      if (document.querySelector("dialog[open], .profile-popover, .emoji-popover, .mention-popup, .voice-quick-popover")) {
+        return;
+      }
+      markChannelReadNow();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, deleting, editing, markChannelReadNow, pinsOpen, unreadCount, visitAnchorSeq]);
 
   useLayoutEffect(() => {
     if (composerCursor.current !== null) {
@@ -461,6 +698,9 @@ export function TextChannel({ channel, profile, token, members, active, disabled
       setImages([]);
       setDraft({ text: "", mentions: [] });
       setReplyId(undefined);
+      setVisitAnchorSeq(null);
+      setJumpDirection(null);
+      hasSeenUnreadStart.current = false;
     } catch (error) {
       if (signal?.aborted) return;
       if (error instanceof HttpError && error.status === 401) {
@@ -515,6 +755,34 @@ export function TextChannel({ channel, profile, token, members, active, disabled
       </header>
 
       <div className="chat-panel-body">
+        {active && unreadCount > 0 && jumpDirection !== null && (
+          <div className="chat-unread-jump-bar" role="region" aria-label="Навигация по непрочитанным сообщениям">
+            <button
+              type="button"
+              className="chat-unread-jump-button"
+              disabled={disabled || loadingEarlier}
+              onClick={jumpToUnread}
+            >
+              {jumpingToUnread
+                ? <LoaderCircle className="server-spinner" size={14} aria-hidden="true" />
+                : jumpDirection === "up"
+                  ? <ArrowUp size={14} aria-hidden="true" />
+                  : <ArrowDown size={14} aria-hidden="true" />}
+              <span>{jumpingToUnread ? "Загрузка…" : "К непрочитанным"}</span>
+              <span className="chat-unread-jump-count">{formatUnreadCount(unreadCount)}</span>
+            </button>
+            <button
+              type="button"
+              className="chat-unread-mark-read"
+              aria-label="Отметить как прочитанное"
+              title="Отметить как прочитанное (Esc)"
+              disabled={disabled}
+              onClick={markChannelReadNow}
+            >
+              <CheckCheck size={14} aria-hidden="true" />
+            </button>
+          </div>
+        )}
         <div className="chat-history" ref={viewport} aria-busy={!history && checking || loadingEarlier}>
           {history?.nextBefore != null && (
             <Button
@@ -542,10 +810,22 @@ export function TextChannel({ channel, profile, token, members, active, disabled
               const day = date.format(created);
               const sameDay = index > 0 && date.format(new Date(messages[index - 1].created_at)) === day;
               const dateLabel = !sameDay && <p className="chat-day">{day === today ? `Сегодня, ${dayAndMonth.format(created)}` : day}</p>;
+              const unreadDivider = message.id === unreadAnchor.messageId && (
+                <div
+                  id={`unread-divider-${channel.id}`}
+                  ref={unreadDividerRef}
+                  className="chat-unread-divider"
+                  role="separator"
+                  aria-label="Новые сообщения"
+                >
+                  <span className="chat-unread-divider-label">Новые сообщения</span>
+                </div>
+              );
               if (message.kind === "pin_notice") {
                 return (
                   <li key={message.id}>
                     {dateLabel}
+                    {unreadDivider}
                     <div id={`message-${message.id}`} className="chat-pin-notice" tabIndex={-1}>
                       <Pin size={15} aria-hidden="true" />
                       <p>
@@ -581,6 +861,7 @@ export function TextChannel({ channel, profile, token, members, active, disabled
               return (
                 <li key={message.id}>
                   {dateLabel}
+                  {unreadDivider}
                   <article id={`message-${message.id}`}
                     className={mentioned ? "chat-message chat-message-mentioned" : "chat-message"} tabIndex={-1}>
                     <button type="button" className="profile-avatar-button" aria-haspopup="dialog"

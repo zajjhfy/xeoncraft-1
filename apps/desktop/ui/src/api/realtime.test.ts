@@ -194,6 +194,22 @@ describe("application WebSocket", () => {
     }))).toThrow();
   });
 
+  it("emits read_state.updated events and rejects malformed read states", () => {
+    const { socket, updates } = start();
+    socket.receive({ type: "ready" });
+    const read_state = {
+      channel_id: "ch-1", last_read_seq: "5", latest_seq: "8", unread_count: 3, first_unread_seq: "6",
+    };
+    socket.receive({ type: "read_state.updated", read_state });
+    expect(updates).toHaveBeenLastCalledWith({ type: "read_state.updated", read_state });
+    expect(() => parseServerFrame(JSON.stringify({
+      type: "read_state.updated", read_state: { ...read_state, unread_count: -1 },
+    }))).toThrow();
+    expect(() => parseServerFrame(JSON.stringify({
+      type: "read_state.updated", read_state: { ...read_state, first_unread_seq: "0" },
+    }))).toThrow();
+  });
+
   it("rechecks the active channel and reconnects a stale socket after sleep", () => {
     const { connection, socket, updates } = start();
     socket.receive({ type: "ready" });

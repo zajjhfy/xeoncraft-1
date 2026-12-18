@@ -1,5 +1,5 @@
 use crate::{
-    Database, auth, channels, config::Config, message_images, messages, profiles,
+    Database, auth, channels, config::Config, message_images, messages, profiles, read_states,
     realtime::Realtime, voice::Voice,
 };
 use axum::{
@@ -19,7 +19,10 @@ use protocol::{
     auth::{
         AccountProfile, MemberSummary, RedeemRequest, SessionGrant, UpdateProfileRequest, User,
     },
-    channels::{Bootstrap, Channel, ChannelKind, CreateChannelRequest, UpdateChannelRequest},
+    channels::{
+        Bootstrap, Channel, ChannelKind, ChannelReadState, CreateChannelRequest,
+        MarkChannelReadRequest, UpdateChannelRequest,
+    },
     messages::{
         MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, SendMessageRequest,
         SetMessageReactionRequest, UpdateMessageRequest,
@@ -109,9 +112,14 @@ async fn build_router(
         .route("/api/v1/avatars/{id}", get(read_avatar))
         .route("/api/v1/message-images/{id}", get(read_message_image))
         .route("/api/v1/channels", get(list_channels).post(create_channel))
+        .route("/api/v1/read-states", get(list_read_states))
         .route(
             "/api/v1/channels/{channel_id}",
             patch(update_channel).delete(delete_channel),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/read",
+            post(mark_channel_read),
         )
         .route("/api/v1/ws", get(upgrade_websocket))
         .route(
@@ -242,7 +250,14 @@ async fn bootstrap(
     let channels = channels::list(&state.db.pool)
         .await
         .map_err(ApiFailure::internal)?;
-    Ok(Json(Bootstrap { user, channels }))
+    let read_states = read_states::list(&state.db.pool, identity.id)
+        .await
+        .map_err(ApiFailure::internal)?;
+    Ok(Json(Bootstrap {
+        user,
+        channels,
+        read_states: Some(read_states),
+    }))
 }
 
 async fn require_user(state: &AppState, headers: &HeaderMap) -> Result<User, ApiFailure> {
@@ -332,6 +347,36 @@ async fn list_channels(
             .await
             .map_err(ApiFailure::internal)?,
     ))
+}
+
+async fn list_read_states(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ChannelReadState>>, ApiFailure> {
+    let identity = require_user(&state, &headers).await?;
+    Ok(Json(
+        read_states::list(&state.db.pool, identity.id)
+            .await
+            .map_err(ApiFailure::internal)?,
+    ))
+}
+
+async fn mark_channel_read(
+    State(state): State<AppState>,
+    path: Result<Path<Uuid>, PathRejection>,
+    headers: HeaderMap,
+    payload: Result<Json<MarkChannelReadRequest>, JsonRejection>,
+) -> Result<Json<ChannelReadState>, ApiFailure> {
+    let token = bearer(&headers)?;
+    let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
+    let Json(request) = payload.map_err(|_| ApiFailure::invalid_request())?;
+    let outcome = read_states::mark_read(&state.db.pool, token, channel_id, request).await?;
+    if outcome.changed {
+        state
+            .realtime
+            .read_state_updated(outcome.user_id, outcome.read_state.clone());
+    }
+    Ok(Json(outcome.read_state))
 }
 
 async fn read_message_image(
@@ -468,8 +513,15 @@ async fn send_message(
         .await
         .map_err(|_| ApiFailure::invalid_request())?;
     let result = match messages::send(&state.db.pool, &token, channel_id, payload).await? {
-        messages::SendOutcome::Created(message) => {
+        messages::SendOutcome::Created {
+            message,
+            read_state,
+        } => {
+            let author_id = message.author.id;
             state.realtime.message_created(message.clone());
+            if let Some(read_state) = read_state {
+                state.realtime.read_state_updated(author_id, read_state);
+            }
             (StatusCode::CREATED, Json(message))
         }
         messages::SendOutcome::Existing(message) => (StatusCode::OK, Json(message)),
@@ -549,11 +601,18 @@ async fn pin_message(
 ) -> Result<Json<Message>, ApiFailure> {
     let token = bearer(&headers)?;
     let Path((channel_id, message_id)) = path.map_err(|_| ApiFailure::invalid_request())?;
-    let messages::PinOutcome { message, notice } =
-        messages::pin(&state.db.pool, token, channel_id, message_id).await?;
+    let messages::PinOutcome {
+        message,
+        notice,
+        read_state,
+    } = messages::pin(&state.db.pool, token, channel_id, message_id).await?;
     if let Some(notice) = notice {
+        let actor_id = notice.author.id;
         state.realtime.message_updated(message.clone());
         state.realtime.message_created(notice);
+        if let Some(read_state) = read_state {
+            state.realtime.read_state_updated(actor_id, read_state);
+        }
     }
     Ok(Json(message))
 }
@@ -701,6 +760,23 @@ impl From<channels::ChannelError> for ApiFailure {
                 Self::new(StatusCode::NOT_FOUND, ErrorCode::ChannelNotFound)
             }
             ChannelError::Internal(error) => Self::internal(error),
+        }
+    }
+}
+
+impl From<read_states::ReadStateError> for ApiFailure {
+    fn from(error: read_states::ReadStateError) -> Self {
+        use read_states::ReadStateError;
+        match error {
+            ReadStateError::InvalidRequest => Self::invalid_request(),
+            ReadStateError::InvalidSession => Self::session_invalid(),
+            ReadStateError::ChannelNotFound => {
+                Self::new(StatusCode::NOT_FOUND, ErrorCode::ChannelNotFound)
+            }
+            ReadStateError::ChannelNotText => {
+                Self::new(StatusCode::FORBIDDEN, ErrorCode::ChannelNotText)
+            }
+            ReadStateError::Internal(error) => Self::internal(error),
         }
     }
 }

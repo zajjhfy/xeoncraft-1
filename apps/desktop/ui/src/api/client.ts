@@ -1,14 +1,15 @@
 import type {
-  AccountProfile, ApiError, Bootstrap, Channel, CreateChannelRequest, MemberSummary, Message, MessagePage,
-  MessageImage, MessagePageQuery, MessageReaction, MessageReply, RedeemRequest, SendMessageRequest,
-  ServerProfile, SessionGrant, SetMessageReactionRequest,
-  UpdateChannelRequest, UpdateMessageRequest, UpdateProfileRequest, User, VoiceToken,
+  AccountProfile, ApiError, Bootstrap, Channel, ChannelReadState, CreateChannelRequest, MarkChannelReadRequest,
+  MemberSummary, Message, MessagePage, MessageImage, MessagePageQuery, MessageReaction, MessageReply, RedeemRequest,
+  SendMessageRequest, ServerProfile, SessionGrant, SetMessageReactionRequest, UpdateChannelRequest,
+  UpdateMessageRequest, UpdateProfileRequest, User, VoiceToken,
 } from "../generated/protocol";
 import { MAX_MESSAGE_IMAGES, MAX_MESSAGE_REACTIONS } from "../generated/protocol";
 
 export const messageImageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 type ChannelRoute = `/api/v1/channels/${string}`;
+type ChannelReadRoute = `/api/v1/channels/${string}/read`;
 type MessageRoute = `/api/v1/channels/${string}/messages`;
 type MessageItemRoute = `/api/v1/channels/${string}/messages/${string}`;
 type MessagePinRoute = `/api/v1/channels/${string}/messages/${string}/pin`;
@@ -17,8 +18,8 @@ type ChannelPinsRoute = `/api/v1/channels/${string}/pins`;
 type VoiceRoute = `/api/v1/channels/${string}/voice-token`;
 type Route = "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap" | "/api/v1/profile"
   | "/api/v1/users" | `/api/v1/users/${string}` | `/api/v1/avatars/${string}` | "/api/v1/channels"
-  | `/api/v1/message-images/${string}` | MessageReactionRoute
-  | ChannelRoute | MessageRoute | MessageItemRoute | MessagePinRoute | ChannelPinsRoute | VoiceRoute;
+  | "/api/v1/read-states" | `/api/v1/message-images/${string}` | MessageReactionRoute
+  | ChannelRoute | ChannelReadRoute | MessageRoute | MessageItemRoute | MessagePinRoute | ChannelPinsRoute | VoiceRoute;
 
 export class HttpError extends Error {
   constructor(
@@ -36,7 +37,7 @@ async function request(
   options: {
     token?: string;
     body?: RedeemRequest | SendMessageRequest | UpdateMessageRequest | UpdateProfileRequest
-      | CreateChannelRequest | UpdateChannelRequest | SetMessageReactionRequest;
+      | CreateChannelRequest | UpdateChannelRequest | SetMessageReactionRequest | MarkChannelReadRequest;
     method?: "GET" | "POST" | "PATCH" | "DELETE";
     query?: URLSearchParams;
     signal?: AbortSignal;
@@ -85,11 +86,46 @@ export function isChannel(value: unknown): value is Channel {
     && typeof channel.position === "number" && Number.isInteger(channel.position);
 }
 
+export function isChannelReadState(value: unknown): value is ChannelReadState {
+  if (!value || typeof value !== "object") return false;
+  const state = value as Partial<ChannelReadState>;
+  return typeof state.channel_id === "string" && state.channel_id.length > 0
+    && isCursor(state.last_read_seq)
+    && isCursor(state.latest_seq)
+    && typeof state.unread_count === "number" && Number.isInteger(state.unread_count) && state.unread_count >= 0
+    && (state.first_unread_seq === undefined || (isCursor(state.first_unread_seq) && state.first_unread_seq !== "0"));
+}
+
 export async function bootstrap(profile: ServerProfile, token: string): Promise<Bootstrap> {
   const response = await request(profile, "/api/v1/bootstrap", { token });
   const value = (await response.json()) as Bootstrap | null;
-  if (!value || !isAccountProfile(value.user) || !Array.isArray(value.channels) || !value.channels.every(isChannel)) {
+  if (!value || !isAccountProfile(value.user) || !Array.isArray(value.channels) || !value.channels.every(isChannel)
+    || (value.read_states !== undefined && (!Array.isArray(value.read_states) || !value.read_states.every(isChannelReadState)))) {
     throw new Error("Сервер вернул некорректный список каналов.");
+  }
+  return value;
+}
+
+export async function listReadStates(
+  profile: ServerProfile, token: string, signal?: AbortSignal,
+): Promise<ChannelReadState[]> {
+  const response = await request(profile, "/api/v1/read-states", { token, signal });
+  const value: unknown = await response.json();
+  if (!Array.isArray(value) || !value.every(isChannelReadState)) {
+    throw new Error("Сервер вернул некорректное состояние прочтения.");
+  }
+  return value;
+}
+
+export async function markChannelRead(
+  profile: ServerProfile, token: string, channelId: string, body: MarkChannelReadRequest, signal?: AbortSignal,
+): Promise<ChannelReadState> {
+  const response = await request(profile, `/api/v1/channels/${encodeURIComponent(channelId)}/read`, {
+    token, method: "POST", body, signal,
+  });
+  const value: unknown = await response.json();
+  if (!isChannelReadState(value) || value.channel_id !== channelId) {
+    throw new Error("Сервер вернул некорректное состояние прочтения.");
   }
   return value;
 }

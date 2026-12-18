@@ -550,7 +550,10 @@ async fn broadcasts_only_new_commits_and_recovers_a_commit_without_a_broadcast()
     let outcome = messages::send(&server.pool, &writer, server.channel, skipped)
         .await
         .unwrap();
-    assert!(matches!(outcome, messages::SendOutcome::Created(message) if message.seq == "2"));
+    assert!(matches!(
+        outcome,
+        messages::SendOutcome::Created { message, .. } if message.seq == "2"
+    ));
     assert!(
         timeout(
             Duration::from_millis(100),
@@ -764,4 +767,148 @@ async fn channel_creation_broadcasts_to_connected_users_only_for_admins() {
         };
         assert_eq!(channel_id, created.id);
     }
+}
+
+#[tokio::test]
+async fn read_state_updates_sync_across_own_sessions_without_leaking_to_other_users() {
+    let server = TestServer::start().await;
+    let (alice_token_1, _) = server.user("Алиса").await;
+    let alice_id = auth::session_user(&server.pool, &alice_token_1)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let device_code = auth::issue_code(
+        &server.pool,
+        auth::InviteFor::DeviceLogin { user_id: alice_id },
+        5,
+    )
+    .await
+    .unwrap();
+    let alice_token_2 = auth::redeem(
+        &server.pool,
+        protocol::auth::RedeemRequest::DeviceLogin { code: device_code },
+    )
+    .await
+    .unwrap()
+    .token;
+    let (bob_token, _) = server.user("Боб").await;
+
+    let mut alice_ws_1 = server.ready_socket(&alice_token_1).await;
+    let mut alice_ws_2 = server.ready_socket(&alice_token_2).await;
+    let mut bob_ws = server.ready_socket(&bob_token).await;
+
+    // Drain initial presence updates caused by sockets connecting.
+    async fn drain_presence(ws: &mut Socket) {
+        while let Ok(Some(Ok(WsMessage::Text(text)))) =
+            timeout(Duration::from_millis(80), ws.next()).await
+        {
+            let parsed: ServerFrame = serde_json::from_str(&text).unwrap();
+            assert!(matches!(
+                parsed,
+                ServerFrame::PresenceSnapshot { .. } | ServerFrame::MemberUpdated { .. }
+            ));
+        }
+    }
+    drain_presence(&mut alice_ws_1).await;
+    drain_presence(&mut alice_ws_2).await;
+    drain_presence(&mut bob_ws).await;
+
+    // Bob sends a message. Bob receives message.created + read_state.updated; Alice receives only message.created.
+    let send_res = server
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/channels/{}/messages", server.channel))
+                .header(header::ORIGIN, ORIGIN)
+                .header(header::AUTHORIZATION, format!("Bearer {bob_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "client_message_id": Uuid::new_v4(),
+                        "body": "привет"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(send_res.status(), StatusCode::CREATED);
+
+    let WsMessage::Text(msg_bob) = receive_without_member_events(&mut bob_ws).await else {
+        panic!("expected text frame for bob");
+    };
+    assert!(matches!(
+        serde_json::from_str::<ServerFrame>(&msg_bob).unwrap(),
+        ServerFrame::MessageCreated { .. }
+    ));
+    let WsMessage::Text(rs_bob) = receive_without_member_events(&mut bob_ws).await else {
+        panic!("expected read_state.updated for bob");
+    };
+    assert!(matches!(
+        serde_json::from_str::<ServerFrame>(&rs_bob).unwrap(),
+        ServerFrame::ReadStateUpdated { read_state }
+            if read_state.channel_id == server.channel && read_state.last_read_seq == "1" && read_state.unread_count == 0
+    ));
+
+    for ws in [&mut alice_ws_1, &mut alice_ws_2] {
+        let WsMessage::Text(msg_alice) = receive_without_member_events(ws).await else {
+            panic!("expected message.created for alice");
+        };
+        assert!(matches!(
+            serde_json::from_str::<ServerFrame>(&msg_alice).unwrap(),
+            ServerFrame::MessageCreated { .. }
+        ));
+        // Bob's read_state.updated must NOT leak to Alice.
+        assert!(
+            timeout(
+                Duration::from_millis(100),
+                receive_without_member_events(ws)
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    // Alice marks the channel as read on device 1; BOTH of Alice's sockets receive read_state.updated, Bob does not.
+    let mark_res = server
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/channels/{}/read", server.channel))
+                .header(header::ORIGIN, ORIGIN)
+                .header(header::AUTHORIZATION, format!("Bearer {alice_token_1}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({"last_read_seq": "1"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mark_res.status(), StatusCode::OK);
+
+    for ws in [&mut alice_ws_1, &mut alice_ws_2] {
+        let WsMessage::Text(rs_alice) = receive_without_member_events(ws).await else {
+            panic!("expected read_state.updated for alice");
+        };
+        assert!(matches!(
+            serde_json::from_str::<ServerFrame>(&rs_alice).unwrap(),
+            ServerFrame::ReadStateUpdated { read_state }
+                if read_state.channel_id == server.channel && read_state.last_read_seq == "1" && read_state.unread_count == 0
+        ));
+    }
+    assert!(
+        timeout(
+            Duration::from_millis(100),
+            receive_without_member_events(&mut bob_ws)
+        )
+        .await
+        .is_err()
+    );
 }

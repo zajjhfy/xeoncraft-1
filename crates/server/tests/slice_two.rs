@@ -9,7 +9,10 @@ use image::{DynamicImage, ImageFormat};
 use protocol::{
     ApiError, ErrorCode,
     auth::{RedeemRequest, Role},
-    channels::{Bootstrap, Channel, ChannelKind, CreateChannelRequest, MAX_CHANNEL_NAME_LENGTH},
+    channels::{
+        Bootstrap, Channel, ChannelKind, ChannelReadState, CreateChannelRequest,
+        MAX_CHANNEL_NAME_LENGTH,
+    },
     messages::{
         MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_IMAGES, Message, MessageKind, MessagePage,
         MessageReply, SendMessageRequest,
@@ -1494,4 +1497,418 @@ async fn admin_can_update_and_delete_channels_cleaning_messages_and_preserving_c
             .any(|ch| ch.id == created_voice.id)
     );
     assert!(bootstrap.channels.contains(&renamed_general));
+}
+
+async fn mark_read_request(
+    app: &Router,
+    channel_id: Uuid,
+    token: Option<&str>,
+    body: serde_json::Value,
+) -> Response {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/channels/{channel_id}/read"))
+        .header("Origin", "https://tauri.localhost")
+        .header("Content-Type", "application/json");
+    if let Some(token) = token {
+        builder = builder.header("Authorization", format!("Bearer {token}"));
+    }
+    app.clone()
+        .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn read_states_track_unread_counts_ignore_own_and_pin_notices_and_survive_restarts() {
+    let test = TestServer::new().await;
+    let alice = test.token.clone();
+    let bob = new_user(&test.pool, "Боб").await;
+
+    // Initial bootstrap includes read states only for text channels.
+    let initial: Bootstrap = read_json(
+        test.app
+            .clone()
+            .oneshot(request("GET", "/api/v1/bootstrap".into(), Some(&bob), None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let states = initial.read_states.expect("bootstrap includes read_states");
+    assert!(!states.iter().any(|state| state.channel_id == test.voice));
+    assert_eq!(
+        states
+            .iter()
+            .find(|state| state.channel_id == test.text)
+            .unwrap(),
+        &ChannelReadState {
+            channel_id: test.text,
+            last_read_seq: "0".into(),
+            latest_seq: "0".into(),
+            unread_count: 0,
+            first_unread_seq: None,
+        }
+    );
+
+    // Alice sends 2 messages in `general`; Alice has 0 unread (auto-advanced), Bob has 2.
+    let first: Message =
+        read_json(send(&test.app, test.text, &alice, Uuid::new_v4(), "раз").await).await;
+    let second: Message =
+        read_json(send(&test.app, test.text, &alice, Uuid::new_v4(), "два").await).await;
+    assert_eq!((first.seq.as_str(), second.seq.as_str()), ("1", "2"));
+
+    // Pinning creates a pin_notice (seq 3) which must NOT count as unread for Bob.
+    let pin_res = test
+        .app
+        .clone()
+        .oneshot(request(
+            "POST",
+            format!("/api/v1/channels/{}/messages/{}/pin", test.text, first.id),
+            Some(&alice),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(pin_res.status(), StatusCode::OK);
+
+    let alice_states: Vec<ChannelReadState> = read_json(
+        test.app
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/read-states".into(),
+                Some(&alice),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        alice_states
+            .iter()
+            .find(|state| state.channel_id == test.text)
+            .unwrap(),
+        &ChannelReadState {
+            channel_id: test.text,
+            last_read_seq: "3".into(),
+            latest_seq: "3".into(),
+            unread_count: 0,
+            first_unread_seq: None,
+        }
+    );
+
+    let bob_states: Vec<ChannelReadState> = read_json(
+        test.app
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/read-states".into(),
+                Some(&bob),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        bob_states
+            .iter()
+            .find(|state| state.channel_id == test.text)
+            .unwrap(),
+        &ChannelReadState {
+            channel_id: test.text,
+            last_read_seq: "0".into(),
+            latest_seq: "3".into(),
+            unread_count: 2,
+            first_unread_seq: Some("1".into()),
+        }
+    );
+
+    // A newly registered user starts caught up with existing history.
+    let carol = new_user(&test.pool, "Карол").await;
+    let carol_states: Vec<ChannelReadState> = read_json(
+        test.app
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/read-states".into(),
+                Some(&carol),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        carol_states
+            .iter()
+            .find(|state| state.channel_id == test.text)
+            .unwrap(),
+        &ChannelReadState {
+            channel_id: test.text,
+            last_read_seq: "3".into(),
+            latest_seq: "3".into(),
+            unread_count: 0,
+            first_unread_seq: None,
+        }
+    );
+
+    // Deleting the first unread message decrements Bob's unread count and shifts first_unread_seq.
+    let delete_res = test
+        .app
+        .clone()
+        .oneshot(request(
+            "DELETE",
+            format!("/api/v1/channels/{}/messages/{}", test.text, first.id),
+            Some(&alice),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(delete_res.status(), StatusCode::NO_CONTENT);
+    let bob_after_delete: Vec<ChannelReadState> = read_json(
+        test.app
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/read-states".into(),
+                Some(&bob),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        bob_after_delete
+            .iter()
+            .find(|state| state.channel_id == test.text)
+            .unwrap(),
+        &ChannelReadState {
+            channel_id: test.text,
+            last_read_seq: "0".into(),
+            latest_seq: "3".into(),
+            unread_count: 1,
+            first_unread_seq: Some("2".into()),
+        }
+    );
+
+    // Mark read clamps to channel head and is monotonic (cannot rewind).
+    let clamped: ChannelReadState = read_json(
+        mark_read_request(
+            &test.app,
+            test.text,
+            Some(&bob),
+            serde_json::json!({"last_read_seq": "999"}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        clamped,
+        ChannelReadState {
+            channel_id: test.text,
+            last_read_seq: "3".into(),
+            latest_seq: "3".into(),
+            unread_count: 0,
+            first_unread_seq: None,
+        }
+    );
+    let rewind: ChannelReadState = read_json(
+        mark_read_request(
+            &test.app,
+            test.text,
+            Some(&bob),
+            serde_json::json!({"last_read_seq": "1"}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(rewind.last_read_seq, "3");
+
+    // Validation and authorization checks.
+    assert_error(
+        test.app
+            .clone()
+            .oneshot(request("GET", "/api/v1/read-states".into(), None, None))
+            .await
+            .unwrap(),
+        StatusCode::UNAUTHORIZED,
+        ErrorCode::SessionInvalid,
+    )
+    .await;
+    assert_error(
+        mark_read_request(
+            &test.app,
+            test.voice,
+            Some(&bob),
+            serde_json::json!({"last_read_seq": "0"}),
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        ErrorCode::ChannelNotText,
+    )
+    .await;
+    assert_error(
+        mark_read_request(
+            &test.app,
+            Uuid::new_v4(),
+            Some(&bob),
+            serde_json::json!({"last_read_seq": "0"}),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        ErrorCode::ChannelNotFound,
+    )
+    .await;
+    for invalid in [
+        serde_json::json!({"last_read_seq": "01"}),
+        serde_json::json!({"last_read_seq": "-1"}),
+        serde_json::json!({"last_read_seq": "abc"}),
+        serde_json::json!({"last_read_seq": "1", "extra": true}),
+    ] {
+        assert_error(
+            mark_read_request(&test.app, test.text, Some(&bob), invalid).await,
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+        )
+        .await;
+    }
+
+    // Read state persists across database reopen.
+    test.pool.close().await;
+    let reopened = http::router(Database::open(&test.config).await.unwrap(), &test.config)
+        .await
+        .unwrap();
+    let bob_reopened: Vec<ChannelReadState> = read_json(
+        reopened
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/read-states".into(),
+                Some(&bob),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        bob_reopened
+            .iter()
+            .find(|state| state.channel_id == test.text)
+            .unwrap()
+            .last_read_seq,
+        "3"
+    );
+}
+
+#[tokio::test]
+async fn read_states_migration_seeds_existing_users_as_caught_up() {
+    let directory = TempDir::new().unwrap();
+    let config = config(&directory);
+    tokio::fs::write(&config.seed_path, SEED).await.unwrap();
+    let pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(&config.db_path)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    let mut previous = sqlx::migrate!();
+    previous
+        .migrations
+        .to_mut()
+        .retain(|migration| migration.version < 9);
+    previous.run(&pool).await.unwrap();
+
+    let alice = new_user(&pool, "Алиса").await;
+    let bob = new_user(&pool, "Боб").await;
+    let alice_id = auth::session_user(&pool, &alice).await.unwrap().unwrap().id;
+    let channel = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO channels (id, slug, name, kind, position, last_message_seq)
+         VALUES (?, 'legacy', 'Legacy', 'text', 1, 2)",
+    )
+    .bind(channel.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    for seq in 1..=2 {
+        sqlx::query(
+            "INSERT INTO messages (id, channel_id, author_id, client_message_id, seq, body, created_at)
+             VALUES (?, ?, ?, ?, ?, 'old', 1)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(channel.to_string())
+        .bind(alice_id.to_string())
+        .bind(Uuid::new_v4().to_string())
+        .bind(seq)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    pool.close().await;
+
+    let database = Database::open(&config).await.unwrap();
+    let app = http::router(database, &config).await.unwrap();
+    let bob_states: Vec<ChannelReadState> = read_json(
+        app.clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/read-states".into(),
+                Some(&bob),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        bob_states
+            .iter()
+            .find(|state| state.channel_id == channel)
+            .unwrap(),
+        &ChannelReadState {
+            channel_id: channel,
+            last_read_seq: "2".into(),
+            latest_seq: "2".into(),
+            unread_count: 0,
+            first_unread_seq: None,
+        }
+    );
+
+    // Messages arriving after migration are unread for Bob.
+    assert_eq!(
+        send(&app, channel, &alice, Uuid::new_v4(), "после миграции")
+            .await
+            .status(),
+        StatusCode::CREATED
+    );
+    let bob_after: Vec<ChannelReadState> = read_json(
+        app.clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/read-states".into(),
+                Some(&bob),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        bob_after
+            .iter()
+            .find(|state| state.channel_id == channel)
+            .unwrap(),
+        &ChannelReadState {
+            channel_id: channel,
+            last_read_seq: "2".into(),
+            latest_seq: "3".into(),
+            unread_count: 1,
+            first_unread_seq: Some("3".into()),
+        }
+    );
 }

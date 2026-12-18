@@ -7,6 +7,7 @@ mod message_images;
 mod messages;
 mod presence;
 mod profiles;
+mod read_states;
 mod realtime;
 pub mod voice;
 
