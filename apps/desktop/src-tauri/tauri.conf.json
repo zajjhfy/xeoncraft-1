@@ -16,6 +16,7 @@
         "style-src": "'self'",
         "img-src": "'self' blob:",
         "font-src": "'self'",
+        "media-src": "'self'",
         "connect-src": "'self' ipc: http://ipc.localhost https://ipc.localhost",
         "object-src": "'none'",
         "base-uri": "'none'",

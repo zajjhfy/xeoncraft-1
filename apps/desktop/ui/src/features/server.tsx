@@ -31,6 +31,7 @@ import {
   clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH, loadSidebarWidth, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH,
   saveSidebarWidth, SIDEBAR_WIDTH_STEP,
 } from "./sidebar-width";
+import { SoundEffects } from "./sound-effects";
 import { TextChannel } from "./text-channel";
 import { useVoiceRooms, VoiceCallStatus, VoiceChannels, VoiceQuickControls } from "./voice/channels";
 import { matchesShortcut, readVoiceShortcuts, saveVoiceShortcuts } from "./voice/shortcuts";
@@ -240,7 +241,13 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
     data.channels, data.read_states, data.user.id, profile, token, connection, isChannelLiveReading,
   );
   const firstText = channels.find((channel) => channel.kind === "text");
-  const [notifications] = useState(() => new ChatNotifications(data.user, data.channels));
+  const [sounds] = useState(() => new SoundEffects());
+  const [notifications] = useState(() => new ChatNotifications(
+    data.user,
+    data.channels,
+    undefined,
+    () => { void sounds.play("notification"); },
+  ));
   const status = useSyncExternalStore(connection.subscribeStatus, connection.getStatus);
   const presence = useSyncExternalStore(connection.subscribePresence, connection.getPresence);
   const [activeId, setActiveId] = useState(() => data.channels.find((channel) => channel.kind === "text")?.id);
@@ -269,12 +276,13 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   const informationChannels = textChannels.filter((channel) => informationSlugs.has(channel.slug));
   const voiceChannels = channels.filter((channel) => channel.kind === "voice");
   const effectiveActiveId = textChannels.some((channel) => channel.id === activeId) ? activeId : firstText?.id;
+  const activeChannelIdRef = useRef(effectiveActiveId);
   const effectiveOpenedIds = effectiveActiveId && !openedIds.includes(effectiveActiveId)
     ? [...openedIds, effectiveActiveId]
     : openedIds;
   const isAdmin = data.user.role === "admin";
   const editingChannel = isAdmin ? channels.find((channel) => channel.id === editingChannelId) : undefined;
-  const voice = useVoiceRooms(connection, profile, token);
+  const voice = useVoiceRooms(connection, profile, token, data.user.id, sounds);
   const { members, loadFailed, upsertMember } = useMemberDirectory(profile, token, connection);
   const self = members?.get(data.user.id) ?? { ...data.user, status: data.user.status ?? undefined };
   const activity = presence?.ownMode === "invisible" ? "invisible" : presence?.activity.get(self.id) ?? "offline";
@@ -292,6 +300,13 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
     );
     return () => { active = false; };
   }, [voiceShortcuts, recordingShortcut]);
+  useEffect(() => {
+    sounds.preload();
+    return () => { sounds.dispose(); };
+  }, [sounds]);
+  useEffect(() => {
+    activeChannelIdRef.current = effectiveActiveId;
+  }, [effectiveActiveId]);
   useEffect(() => notifications.syncChannels(channels), [channels, notifications]);
   useEffect(() => {
     if (voice.callView.phase !== "idle" && voice.callView.channelId
@@ -302,7 +317,12 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   useEffect(() => connection.start(), [connection]);
   useEffect(() => connection.subscribe((update) => {
     if (update.type === "message.created") {
-      notifications.observe(update.message, "live", connection.getPresence()?.ownMode === "do_not_disturb");
+      notifications.observe(
+        update.message,
+        "live",
+        connection.getPresence()?.ownMode === "do_not_disturb",
+        activeChannelIdRef.current,
+      );
     }
   }), [connection, notifications]);
   useEffect(() => {

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpError, publishVoiceDeafened, voiceToken } from "../../api/client";
+import type { SoundEffect } from "../sound-effects";
 import { VoiceCall, connectionPingMs, selectedIcePair } from "./call";
 
 const fake = vi.hoisted(() => ({
@@ -14,7 +15,8 @@ const fake = vi.hoisted(() => ({
   connect: vi.fn(),
   disconnect: vi.fn(),
   publish: vi.fn(),
-  handlers: new Map<string, () => void>(),
+  remoteParticipants: new Map<string, { identity: string; metadata?: string }>(),
+  handlers: new Map<string, (...args: unknown[]) => void>(),
 }));
 
 vi.mock("livekit-client", () => ({
@@ -25,11 +27,12 @@ vi.mock("livekit-client", () => ({
     static getLocalDevices = (...args: unknown[]) => fake.getLocalDevices(...args as []);
     readonly canPlaybackAudio = true;
     readonly localParticipant = { publishTrack: fake.publish };
+    readonly remoteParticipants = fake.remoteParticipants;
     connect = fake.connect;
     disconnect = fake.disconnect;
     switchActiveDevice = vi.fn(async () => true);
     startAudio = vi.fn(async () => {});
-    on(name: string, handler: () => void) {
+    on(name: string, handler: (...args: unknown[]) => void) {
       fake.handlers.set(name, handler);
       return this;
     }
@@ -38,6 +41,7 @@ vi.mock("livekit-client", () => ({
   isAudioTrack: (track: { kind: string }) => track.kind === "audio",
   RoomEvent: {
     TrackSubscribed: "trackSubscribed", TrackUnsubscribed: "trackUnsubscribed",
+    ParticipantConnected: "participantConnected", ParticipantDisconnected: "participantDisconnected",
     AudioPlaybackStatusChanged: "audioPlayback", Reconnecting: "reconnecting", SignalReconnecting: "signalReconnecting",
     Reconnected: "reconnected", Disconnected: "disconnected", MediaDevicesChanged: "mediaDevicesChanged",
   },
@@ -60,6 +64,7 @@ beforeEach(() => {
   vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
   fake.capture.mockResolvedValue(fake.microphone);
   fake.disconnect.mockResolvedValue(undefined);
+  fake.remoteParticipants.clear();
   fake.handlers.clear();
   vi.mocked(voiceToken).mockResolvedValue({ token: "voice-token", expires_at: "2030-01-01T00:00:00Z" });
   vi.mocked(publishVoiceDeafened).mockResolvedValue(undefined);
@@ -295,5 +300,94 @@ describe("voice call", () => {
     await call.join("room");
     expect(fake.capture).toHaveBeenLastCalledWith({ deviceId: "mic-1", noiseSuppression: true });
     await call.leave();
+  });
+
+  it("plays voice sound effects without overlap, startup noise, join spam, or mic-test interference", async () => {
+    const sounds = {
+      play: vi.fn<(effect: SoundEffect) => Promise<boolean>>(async () => true),
+      setOutputDevice: vi.fn<(deviceId: string) => void>(),
+      setVolume: vi.fn<(percent: number) => void>(),
+    };
+    const storage = new Map<string, string>([
+      ["xeoncraft.voice.devices", JSON.stringify({ input: "default", output: "out-1" })],
+      ["xeoncraft.voice.volumes", JSON.stringify({ input: 100, microphone: 100, output: 75 })],
+    ]);
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    });
+
+    // Startup restores saved output/volume without playing any sound.
+    const call = new VoiceCall(profile, "session", vi.fn(), sounds, "self-user");
+    expect(sounds.setOutputDevice).toHaveBeenCalledWith("out-1");
+    expect(sounds.setVolume).toHaveBeenCalledWith(75);
+    expect(sounds.play).not.toHaveBeenCalled();
+
+    // Outside a call: mute/unmute, deafen/undeafen (no double sounds), unmute-from-deafen, silent mic test.
+    call.toggleMute();
+    call.toggleMute();
+    call.toggleDeafen();
+    call.toggleDeafen();
+    call.toggleDeafen();
+    call.toggleMute();
+    call.setDeafened(true, { silent: true });
+    call.setDeafened(false, { silent: true });
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual([
+      "micro_mute",
+      "micro_unmute",
+      "deafen",
+      "undeafen",
+      "deafen",
+      "undeafen",
+    ]);
+    sounds.play.mockClear();
+
+    // Failed join does not play join or disconnect.
+    fake.capture.mockRejectedValueOnce(new DOMException("denied", "NotAllowedError"));
+    await call.join("room");
+    expect(sounds.play).not.toHaveBeenCalled();
+
+    // Joining a room with pre-existing participants plays user_join only once (for self).
+    fake.remoteParticipants.set("peer-existing-1", { identity: "peer-existing-1", metadata: "u1" });
+    fake.remoteParticipants.set("peer-existing-2", { identity: "peer-existing-2", metadata: "u2" });
+    await call.join("room");
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["user_join"]);
+    sounds.play.mockClear();
+
+    // Other participants joining/leaving play user_join / user_leave.
+    fake.handlers.get("participantConnected")?.({ identity: "peer-new", metadata: "u3" });
+    fake.handlers.get("participantDisconnected")?.({ identity: "peer-new", metadata: "u3" });
+    // Duplicate/unknown or self-metadata events are ignored.
+    fake.handlers.get("participantConnected")?.({ identity: "peer-existing-1", metadata: "u1" });
+    fake.handlers.get("participantConnected")?.({ identity: "other-session-self", metadata: "self-user" });
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["user_join", "user_leave"]);
+    sounds.play.mockClear();
+
+    // Reconnecting and replaying existing participants does not trigger join/leave spam.
+    fake.handlers.get("signalReconnecting")?.();
+    fake.handlers.get("participantDisconnected")?.({ identity: "peer-existing-1", metadata: "u1" });
+    fake.handlers.get("reconnected")?.();
+    fake.handlers.get("participantConnected")?.({ identity: "peer-existing-1", metadata: "u1" });
+    expect(sounds.play).not.toHaveBeenCalled();
+
+    // While deafened: peer join/leave are suppressed, while system toggle and disconnect sounds still play.
+    await call.toggleDeafen();
+    fake.handlers.get("participantConnected")?.({ identity: "peer-quiet", metadata: "u4" });
+    fake.handlers.get("participantDisconnected")?.({ identity: "peer-quiet", metadata: "u4" });
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["deafen"]);
+    sounds.play.mockClear();
+
+    // Unexpected disconnect plays voice_disconnect even while deafened.
+    fake.handlers.get("disconnected")?.();
+    await vi.waitFor(() => expect(call.getView().phase).toBe("idle"));
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["voice_disconnect"]);
+    sounds.play.mockClear();
+
+    // Normal leave also plays voice_disconnect; volume changes sync to SoundPlayer.
+    call.setVolume("output", 35);
+    expect(sounds.setVolume).toHaveBeenLastCalledWith(35);
+    await call.join("room");
+    await call.leave();
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["user_join", "voice_disconnect"]);
   });
 });

@@ -2,6 +2,7 @@ import { isAudioTrack, Room, RoomEvent, setLogLevel, Track } from "livekit-clien
 import type { LocalAudioTrack } from "livekit-client";
 import { HttpError, publishVoiceDeafened, voiceToken } from "../../api/client";
 import type { ServerProfile } from "../../generated/protocol";
+import type { SoundPlayer } from "../sound-effects";
 import {
   audioDeviceChoices, canMixRemoteAudio, canSelectAudioOutput, DEFAULT_AUDIO_DEVICE, defaultVolumes,
   MAX_PARTICIPANT_VOLUME, VoiceAudio,
@@ -29,6 +30,8 @@ type Call = {
   room: Room;
   scope: AbortController;
   audio: VoiceAudio;
+  connected: boolean;
+  knownParticipants: Set<string>;
   microphone?: LocalAudioTrack;
   stats?: ReturnType<typeof setInterval>;
   deafenedOnServer?: boolean;
@@ -165,9 +168,13 @@ export class VoiceCall {
     private readonly profile: ServerProfile,
     private readonly token: string,
     private readonly expire: (token: string) => Promise<void>,
+    private readonly sounds?: SoundPlayer,
+    private readonly selfId?: string,
   ) {
     this.participantVolumeStorageKey = `xeoncraft.voice.participant-volumes.${profile.server_id}`;
     this.participantVolumes = readParticipantVolumes(this.participantVolumeStorageKey);
+    this.sounds?.setOutputDevice(this.devices.output);
+    this.sounds?.setVolume(this.volumes.output);
   }
 
   getView = () => this.view;
@@ -200,6 +207,7 @@ export class VoiceCall {
         if (audioView.input !== this.devices.input || audioView.output !== this.devices.output) {
           this.devices = { input: audioView.input, output: audioView.output };
           saveDevices(this.devices);
+          this.sounds?.setOutputDevice(this.devices.output);
         }
         this.update({ ...this.view, audio: audioView });
       },
@@ -214,7 +222,7 @@ export class VoiceCall {
         webAudioMix: this.webAudioMix,
       },
     );
-    const call: Call = { channelId, room, scope, audio };
+    const call: Call = { channelId, room, scope, audio, connected: false, knownParticipants: new Set() };
     this.current = call;
     this.update({ phase: "joining", channelId });
     const reconnecting = () => {
@@ -227,6 +235,21 @@ export class VoiceCall {
       .on(RoomEvent.TrackUnsubscribed, (track) => {
         if (isAudioTrack(track)) audio.detach(track);
       })
+      .on(RoomEvent.ParticipantConnected, (participant) => {
+        if (signal.aborted || !call.connected || this.view.phase !== "connected") return;
+        if (this.selfId && participant.metadata === this.selfId) return;
+        if (participant.identity) {
+          if (call.knownParticipants.has(participant.identity)) return;
+          call.knownParticipants.add(participant.identity);
+        }
+        if (!this.deafened) void this.sounds?.play("user_join");
+      })
+      .on(RoomEvent.ParticipantDisconnected, (participant) => {
+        if (signal.aborted || !call.connected || this.view.phase !== "connected") return;
+        if (this.selfId && participant.metadata === this.selfId) return;
+        if (participant.identity && !call.knownParticipants.delete(participant.identity)) return;
+        if (!this.deafened) void this.sounds?.play("user_leave");
+      })
       .on(RoomEvent.MediaDevicesChanged, () => { void audio.refreshDevices(); })
       .on(RoomEvent.AudioPlaybackStatusChanged, (playing) => {
         if (!signal.aborted) this.update({ ...this.view, playbackBlocked: !playing });
@@ -236,6 +259,13 @@ export class VoiceCall {
       .on(RoomEvent.Reconnected, () => {
         if (!signal.aborted) {
           this.update({ ...this.view, phase: "connected" });
+          queueMicrotask(() => {
+            if (signal.aborted || this.current !== call || !room.remoteParticipants) return;
+            call.knownParticipants.clear();
+            for (const identity of room.remoteParticipants.keys()) {
+              call.knownParticipants.add(identity);
+            }
+          });
           void audio.reconnect();
           void this.refreshStats(call);
           void Promise.resolve(call.deafenSync).then(() => {
@@ -278,7 +308,14 @@ export class VoiceCall {
       signal.throwIfAborted();
       await audio.start(microphone, mutedForSetup);
       signal.throwIfAborted();
+      call.connected = true;
+      if (room.remoteParticipants) {
+        for (const identity of room.remoteParticipants.keys()) {
+          call.knownParticipants.add(identity);
+        }
+      }
       this.update({ ...this.view, phase: "connected", channelId, playbackBlocked: !room.canPlaybackAudio });
+      void this.sounds?.play("user_join");
       this.syncDeafened(call);
       call.stats = setInterval(() => {
         this.syncDeafened(call);
@@ -300,19 +337,27 @@ export class VoiceCall {
     if (this.current) await this.end(this.current);
   };
 
+  dispose = async () => {
+    if (this.current) await this.end(this.current, undefined, true);
+  };
+
   play = async () => {
     await this.current?.room.startAudio().catch(() => undefined);
   };
 
   toggleMute = () => {
     const call = this.current;
+    let sound: "micro_mute" | "micro_unmute" | "undeafen";
     if (this.deafened) {
       this.deafened = false;
       this.selfMuted = false;
+      sound = "undeafen";
     } else {
       this.selfMuted = !this.selfMuted;
+      sound = this.selfMuted ? "micro_mute" : "micro_unmute";
     }
     this.update(this.view);
+    void this.sounds?.play(sound);
     if (call) this.syncDeafened(call);
     return call?.audio.setMuteDeafen(this.selfMuted, this.deafened);
   };
@@ -321,10 +366,13 @@ export class VoiceCall {
     return this.setDeafened(!this.deafened);
   };
 
-  setDeafened = (deafened: boolean) => {
+  setDeafened = (deafened: boolean, options?: { silent?: boolean }) => {
     if (this.deafened === deafened) return;
     this.deafened = deafened;
     this.update(this.view);
+    if (!options?.silent) {
+      void this.sounds?.play(deafened ? "deafen" : "undeafen");
+    }
     const call = this.current;
     if (call) this.syncDeafened(call);
     return call?.audio.setMuteDeafen(this.selfMuted, this.deafened);
@@ -370,7 +418,10 @@ export class VoiceCall {
           changed = true;
         }
       }
-      if (changed) saveDevices(this.devices);
+      if (changed) {
+        saveDevices(this.devices);
+        this.sounds?.setOutputDevice(this.devices.output);
+      }
       this.update(this.view);
     } catch {
       if (!this.current && revision === this.deviceRevision) {
@@ -388,6 +439,7 @@ export class VoiceCall {
       ? { ...this.devices, input: id }
       : { ...this.devices, output: id };
     saveDevices(this.devices);
+    if (kind === "audiooutput") this.sounds?.setOutputDevice(id);
     this.update(this.view);
     return this.current?.audio.select(kind, id);
   };
@@ -401,6 +453,7 @@ export class VoiceCall {
     } catch {
       this.volumeStorageError = true;
     }
+    if (kind === "output") this.sounds?.setVolume(value);
     this.current?.audio.setVolumes(this.volumes);
     this.update(this.view);
   };
@@ -431,13 +484,17 @@ export class VoiceCall {
     return this.current?.audio.selectNoiseSuppression(mode);
   };
 
-  private async end(call: Call, error?: string) {
+  private async end(call: Call, error?: string, silent = false) {
     if (this.current !== call || call.scope.signal.aborted) return;
+    const wasConnected = call.connected;
     call.scope.abort();
     clearInterval(call.stats);
     call.microphone?.stop();
     call.audio.stop();
     this.update({ channelId: call.channelId, phase: "leaving" });
+    if (wasConnected && !silent) {
+      void this.sounds?.play("voice_disconnect");
+    }
     await call.room.disconnect().catch(() => undefined);
     this.current = undefined;
     this.update(error ? { phase: "idle", channelId: call.channelId, error } : IDLE);

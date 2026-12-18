@@ -213,14 +213,14 @@ function AudioTest({ view, call }: { view: ReturnType<VoiceCall["getView"]>; cal
     session?.stop();
     if (restoreDeafenRef.current) {
       restoreDeafenRef.current = false;
-      void call.setDeafened(false);
+      void call.setDeafened(false, { silent: true });
     }
   }, [call]);
 
   function restoreDeafen() {
     if (!restoreDeafenRef.current) return;
     restoreDeafenRef.current = false;
-    void call.setDeafened(false);
+    void call.setDeafened(false, { silent: true });
   }
 
   useEffect(() => {
@@ -247,7 +247,7 @@ function AudioTest({ view, call }: { view: ReturnType<VoiceCall["getView"]>; cal
       return;
     }
     restoreDeafenRef.current = !call.getView().deafened;
-    void call.setDeafened(true);
+    void call.setDeafened(true, { silent: true });
     const session = new MicrophoneTest(
       {
         input: view.input,

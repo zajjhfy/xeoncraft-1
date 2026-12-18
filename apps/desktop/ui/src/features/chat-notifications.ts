@@ -10,6 +10,10 @@ type ChannelActivity = {
   liveEvents: Set<bigint>;
 };
 
+function defaultWindowFocused(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus();
+}
+
 export class ChatNotifications {
   private readonly activity = new Map<string, ChannelActivity>();
   private readonly names: Map<string, string>;
@@ -18,6 +22,8 @@ export class ChatNotifications {
     private readonly self: Pick<AccountProfile, "id" | "nickname">,
     channels: readonly Channel[],
     private readonly notify = notifyChatMessage,
+    private readonly playSound?: () => void,
+    private readonly isWindowFocused = defaultWindowFocused,
   ) {
     this.names = new Map();
     this.syncChannels(channels);
@@ -30,7 +36,7 @@ export class ChatNotifications {
     }
   }
 
-  observe(message: Message, source: "live" | "history", mentionsOnly = false) {
+  observe(message: Message, source: "live" | "history", mentionsOnly = false, activeChannelId?: string) {
     const channel = this.names.get(message.channel_id);
     if (channel === undefined) return;
     const seq = BigInt(message.seq);
@@ -56,6 +62,10 @@ export class ChatNotifications {
     if (message.kind !== "pin_notice" && message.author.id !== this.self.id) {
       const mention = mentionsUser(message, this.self);
       if (mention || !mentionsOnly) void this.notify(channel, mention).catch(() => undefined);
+      const viewingChannel = activeChannelId !== undefined && message.channel_id === activeChannelId;
+      if (!mentionsOnly && (!viewingChannel || !this.isWindowFocused())) {
+        this.playSound?.();
+      }
     }
   }
 }

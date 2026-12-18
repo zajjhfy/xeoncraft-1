@@ -72,4 +72,41 @@ describe("chat notifications", () => {
     gate.observe(message(3), "live");
     expect(notify.mock.calls).toEqual([["общий", true], ["общий", false]]);
   });
+
+  it("plays notification sound only for live peer messages when unfocused or in another channel and never in DND", () => {
+    const notify = vi.fn<(channel: string, mention: boolean) => Promise<void>>().mockResolvedValue(undefined);
+    const playSound = vi.fn();
+    let focused = true;
+    const gate = new ChatNotifications(
+      { id: "me", nickname: "lena_01" },
+      [
+        { id: "text", slug: "general", name: "общий", kind: "text", position: 0 },
+        { id: "other", slug: "other", name: "другой", kind: "text", position: 1 },
+      ],
+      notify,
+      playSound,
+      () => focused,
+    );
+
+    // History, own messages, pin notices, and active focused channel do not play sound.
+    gate.observe(message(1), "history", false, "text");
+    gate.observe(message(2, "me", "other"), "live", false, "text");
+    gate.observe({ ...message(3, "peer", "other"), kind: "pin_notice" }, "live", false, "text");
+    gate.observe(message(4, "peer", "text"), "live", false, "text");
+    expect(playSound).not.toHaveBeenCalled();
+
+    // Another channel while focused plays sound.
+    gate.observe(message(5, "peer", "other"), "live", false, "text");
+    expect(playSound).toHaveBeenCalledTimes(1);
+
+    // Active channel while unfocused/minimized plays sound.
+    focused = false;
+    gate.observe(message(6, "peer", "text"), "live", false, "text");
+    expect(playSound).toHaveBeenCalledTimes(2);
+
+    // Do Not Disturb suppresses sound even for mentions while unfocused.
+    gate.observe({ ...message(7, "peer", "other"), body: "Привет, @lena_01!" }, "live", true, "text");
+    expect(playSound).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenLastCalledWith("другой", true);
+  });
 });

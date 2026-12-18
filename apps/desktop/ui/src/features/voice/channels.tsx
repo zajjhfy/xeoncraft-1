@@ -7,13 +7,20 @@ import { onToggleDeafen, onToggleMicrophone, setTrayMicrophone } from "../../nat
 import type { OpenProfile } from "../profile-dialog";
 import { ServerAvatar } from "../server-avatar";
 import { useSession } from "../session";
+import type { SoundPlayer } from "../sound-effects";
 import { VoiceCall } from "./call";
 import { noiseSuppressionModes } from "./noise-suppression";
 import type { NoiseSuppressionMode } from "./noise-suppression";
 
-export function useVoiceRooms(connection: ChatConnection, profile: ServerProfile, token: string) {
+export function useVoiceRooms(
+  connection: ChatConnection,
+  profile: ServerProfile,
+  token: string,
+  selfId?: string,
+  sounds?: SoundPlayer,
+) {
   const expire = useSession((state) => state.expireSession);
-  const [call] = useState(() => new VoiceCall(profile, token, expire));
+  const [call] = useState(() => new VoiceCall(profile, token, expire, sounds, selfId));
   const callView = useSyncExternalStore(call.subscribe, call.getView);
   const network = useSyncExternalStore(connection.subscribeStatus, connection.getStatus);
   const [snapshot, setSnapshot] = useState<VoiceSnapshot>();
@@ -43,7 +50,7 @@ export function useVoiceRooms(connection: ChatConnection, profile: ServerProfile
       unlistenDeafen?.();
       navigator.mediaDevices?.removeEventListener?.("devicechange", onDevicesChanged);
       void setTrayMicrophone({ available: false, muted: false }).catch(() => undefined);
-      void call.leave();
+      void call.dispose();
     };
   }, [call]);
   const muted = callView.muted;
