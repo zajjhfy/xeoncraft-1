@@ -207,11 +207,14 @@ export function VoiceChannels({
                         const speaking = isConnectedRoom
                           && !microphoneMuted
                           && callView.speakingUserIds.has(entry.id);
+                        const hasLiveRoom = Boolean(liveByUserId && liveByUserId.size > 0);
                         const screenSharing = local
                           ? (callView.screenSharing || callView.screenSharingUserIds.has(entry.id))
-                          : isConnectedRoom
-                            ? (live?.screenSharing ?? (callView.screenSharingUserIds.has(entry.id) || Boolean(entry.screen_sharing)))
-                            : Boolean(entry.screen_sharing);
+                          : hasLiveRoom
+                            ? (live?.screenSharing ?? callView.screenSharingUserIds.has(entry.id))
+                            : isConnectedRoom
+                              ? (callView.screenSharingUserIds.has(entry.id) || Boolean(entry.screen_sharing))
+                              : Boolean(entry.screen_sharing);
                         return (
                           <li key={participant.id}>
                             <button
@@ -462,12 +465,11 @@ function VoiceNoiseMenu({ voice, anchor, trigger, disabled, close }: {
   );
 }
 
-export function VoiceCallStatus({ voice, channels, disabled, viewingCall, onOpenCallScreen }: {
+export function VoiceCallStatus({ voice, channels, disabled, viewingCall }: {
   voice: VoiceRooms;
   channels: Channel[];
   disabled: boolean;
   viewingCall: boolean;
-  onOpenCallScreen: () => void;
 }) {
   const { call, callView } = voice;
   const {
@@ -495,17 +497,8 @@ export function VoiceCallStatus({ voice, channels, disabled, viewingCall, onOpen
   return (
     <section className="voice-call" aria-label="Голос">
       <div className="voice-call-heading">
-        <button
-          type="button"
-          className="voice-call-channel"
-          data-viewing={viewingCall ? "true" : undefined}
-          aria-label={`Открыть экран звонка ${name ?? ""}`.trim()}
-          title="Открыть экран звонка"
-          onClick={onOpenCallScreen}
-        >
-          <span className="presence-dot" data-active={connected} aria-hidden="true" />
-          <strong className="truncate">{name}</strong>
-        </button>
+        <span className="presence-dot" data-active={connected} aria-hidden="true" />
+        <strong className="truncate" title={name}>{name}</strong>
         <Button
           variant="ghost" className="voice-leave" aria-label="Выйти из голосового"
           disabled={disabled || phase === "leaving"} onClick={call.leave}

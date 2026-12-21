@@ -329,7 +329,9 @@ fn transition(
         let flags = concat!(
             "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection ",
             "--autoplay-policy=no-user-gesture-required --no-proxy-server ",
-            "--disable-background-timer-throttling",
+            "--disable-background-timer-throttling ",
+            "--disable-direct-composition-video-overlays ",
+            "--force-color-profile=srgb",
         );
         view.additional_browser_args(flags)
     };

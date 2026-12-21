@@ -51,7 +51,13 @@ function chatError(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function TextChannel({ channel, profile, token, members, readState, onMarkRead, onLiveReadingChange, active, disabled, connection, notifications, toolbar, openProfile }: {
+export type TextChannelDraft = {
+  draft: MentionDraft;
+  images: DraftImage[];
+  replyId?: string;
+};
+
+export function TextChannel({ channel, profile, token, members, readState, onMarkRead, onLiveReadingChange, drafts, active, disabled, connection, notifications, toolbar, openProfile }: {
   channel: Channel;
   profile: ServerProfile;
   token: string;
@@ -59,6 +65,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
   readState?: ChannelUnreadState;
   onMarkRead: (channelId: string, seq: bigint, immediate?: boolean) => void;
   onLiveReadingChange: (channelId: string, reading: boolean) => void;
+  drafts?: Map<string, TextChannelDraft>;
   active: boolean;
   disabled: boolean;
   connection: ChatConnection;
@@ -80,13 +87,13 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
   const [checking, setChecking] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [historyError, setHistoryError] = useState("");
-  const [draft, setDraft] = useState<MentionDraft>({ text: "", mentions: [] });
-  const [images, setImages] = useState<DraftImage[]>([]);
+  const [draft, setDraft] = useState<MentionDraft>(() => drafts?.get(channel.id)?.draft ?? { text: "", mentions: [] });
+  const [images, setImages] = useState<DraftImage[]>(() => drafts?.get(channel.id)?.images ?? []);
   const [sendError, setSendError] = useTemporaryError();
   const [sending, setSending] = useState(false);
   const [sendCooldown, setSendCooldown] = useState<{ until: number; seconds: number }>();
   const [previousAttempt, setPreviousAttempt] = useState<{ request: SendMessageRequest; images: DraftImage[] }>();
-  const [replyId, setReplyId] = useState<string>();
+  const [replyId, setReplyId] = useState<string | undefined>(() => drafts?.get(channel.id)?.replyId);
   const [editing, setEditing] = useState<{ id: string; body: MentionDraft }>();
   const [deleting, setDeleting] = useState<Message>();
   const [deleteError, setDeleteError] = useTemporaryError();
@@ -170,6 +177,15 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
       : 0n;
     return loadedLastSeq > latestReadStateSeq ? loadedLastSeq : latestReadStateSeq;
   }, [history, latestReadStateSeq]);
+
+  useEffect(() => {
+    if (!drafts) return;
+    if (draft.text.length === 0 && draft.mentions.length === 0 && images.length === 0 && replyId === undefined) {
+      drafts.delete(channel.id);
+    } else {
+      drafts.set(channel.id, { draft, images, replyId });
+    }
+  }, [channel.id, draft, drafts, images, replyId]);
 
   useEffect(() => {
     hasSeenUnreadStart.current = false;

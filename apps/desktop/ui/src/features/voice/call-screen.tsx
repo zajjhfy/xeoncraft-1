@@ -1,16 +1,17 @@
 import {
   HeadphoneOff, Headphones, LayoutGrid, Maximize2, Mic, MicOff, Minimize2,
-  PhoneOff, ScreenShare, ScreenShareOff, Signal, Volume2,
+  PhoneOff, ScreenShare, ScreenShareOff, Volume2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { TrackEvent } from "livekit-client";
 import type { LocalVideoTrack, RemoteVideoTrack } from "livekit-client";
 import { Button } from "../../components/ui/button";
 import type { Channel, MemberSummary, User, VoiceParticipant, VoiceSnapshot } from "../../generated/protocol";
 import type { OpenProfile } from "../profile-dialog";
 import { ServerAvatar } from "../server-avatar";
 import type { RoomParticipantState, ScreenShareStream } from "./call";
-import { ParticipantVolumeMenu, pingQuality } from "./channels";
+import { ParticipantVolumeMenu } from "./channels";
 import type { VoiceRooms, VolumeMenuAnchor } from "./channels";
 
 const participantOrder = new Intl.Collator("ru", { sensitivity: "accent" });
@@ -55,8 +56,11 @@ export function buildCallParticipants({
     roomParticipants.map((entry) => [entry.userId, entry]),
   );
 
+  const hasLiveRoom = roomParticipants.length > 0;
   const ids = new Set<string>([self.id]);
-  for (const entry of snapshotParticipants) ids.add(entry.id);
+  if (!hasLiveRoom) {
+    for (const entry of snapshotParticipants) ids.add(entry.id);
+  }
   for (const entry of roomParticipants) ids.add(entry.userId);
 
   const cards: CallParticipantCard[] = [];
@@ -78,7 +82,9 @@ export function buildCallParticipants({
     const speaking = !microphoneMuted && speakingUserIds.has(id);
     const screenSharing = isLocal
       ? (localScreenSharing || screenSharingUserIds.has(id))
-      : (live?.screenSharing ?? (screenSharingUserIds.has(id) || Boolean(snap?.screen_sharing)));
+      : hasLiveRoom
+        ? (live?.screenSharing ?? screenSharingUserIds.has(id))
+        : (screenSharingUserIds.has(id) || Boolean(snap?.screen_sharing));
 
     cards.push({
       user,
@@ -100,29 +106,131 @@ export function buildCallParticipants({
   return cards;
 }
 
+type AttachableVideoTrack = {
+  mediaStreamTrack?: MediaStreamTrack;
+  attach?: (element: HTMLVideoElement) => HTMLMediaElement;
+  detach?: (element: HTMLVideoElement) => HTMLMediaElement;
+  on?: (event: TrackEvent.Ended, listener: () => void) => unknown;
+  off?: (event: TrackEvent.Ended, listener: () => void) => unknown;
+};
+
+type ActiveVideoBinding = {
+  element: HTMLVideoElement;
+  detach: () => void;
+};
+
+const activeTrackBindings = new WeakMap<object, ActiveVideoBinding>();
+
+function clearVideoElement(element: HTMLVideoElement): void {
+  try { element.pause?.(); } catch { /* ignore */ }
+  element.srcObject = null;
+}
+
+export function attachSingleScreenTrack(
+  track: AttachableVideoTrack,
+  element: HTMLVideoElement,
+  isLocal: boolean,
+): () => void {
+  const mediaTrack = track.mediaStreamTrack;
+  const bindingKey: object = mediaTrack ?? track;
+  const previous = activeTrackBindings.get(bindingKey);
+  if (previous && previous.element !== element) {
+    previous.detach();
+  }
+
+  let released = false;
+  let usedDirectLocal = false;
+
+  const detach = () => {
+    if (released) return;
+    released = true;
+    if (activeTrackBindings.get(bindingKey)?.element === element) {
+      activeTrackBindings.delete(bindingKey);
+    }
+    if (mediaTrack && typeof mediaTrack.removeEventListener === "function") {
+      mediaTrack.removeEventListener("ended", handleEnded);
+    }
+    if (typeof track.off === "function") {
+      track.off(TrackEvent.Ended, handleEnded);
+    }
+    if (!usedDirectLocal) {
+      try { track.detach?.(element); } catch { /* ignore */ }
+    }
+    clearVideoElement(element);
+  };
+
+  const handleEnded = () => {
+    detach();
+  };
+
+  if (mediaTrack?.readyState === "ended") {
+    clearVideoElement(element);
+    return () => { clearVideoElement(element); };
+  }
+
+  activeTrackBindings.set(bindingKey, { element, detach });
+
+  element.muted = true;
+  element.playsInline = true;
+
+  if (isLocal && mediaTrack && typeof MediaStream !== "undefined") {
+    try {
+      element.srcObject = new MediaStream([mediaTrack]);
+      usedDirectLocal = true;
+      void element.play?.()?.catch?.(() => undefined);
+    } catch {
+      usedDirectLocal = false;
+    }
+  }
+  if (!usedDirectLocal) {
+    if (typeof track.attach === "function") {
+      track.attach(element);
+    } else if (mediaTrack && typeof MediaStream !== "undefined") {
+      element.srcObject = new MediaStream([mediaTrack]);
+      usedDirectLocal = true;
+    }
+    element.muted = true;
+    element.playsInline = true;
+    void element.play?.()?.catch?.(() => undefined);
+  }
+
+  if (mediaTrack && typeof mediaTrack.addEventListener === "function") {
+    mediaTrack.addEventListener("ended", handleEnded, { once: true });
+  }
+  if (typeof track.on === "function") {
+    track.on(TrackEvent.Ended, handleEnded);
+  }
+
+  return detach;
+}
+
+function exitFullscreenIfOwned(container: HTMLElement | null): void {
+  const active = document.fullscreenElement;
+  if (!active || !container) return;
+  if (active === container || container.contains(active)) {
+    void document.exitFullscreen().catch(() => undefined);
+  }
+}
+
 function ScreenShareVideo({
   track,
+  isLocal,
   label,
   className = "voice-stream-video",
 }: {
   track: LocalVideoTrack | RemoteVideoTrack;
+  isLocal: boolean;
   label: string;
   className?: string;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const mediaTrack = track.mediaStreamTrack;
 
   useEffect(() => {
     const element = videoRef.current;
     if (!element) return;
-    track.attach(element);
-    element.muted = true;
-    element.playsInline = true;
-    void element.play().catch(() => undefined);
-    return () => {
-      track.detach(element);
-      element.srcObject = null;
-    };
-  }, [track]);
+    return attachSingleScreenTrack(track, element, isLocal);
+  }, [track, mediaTrack, isLocal]);
 
   return <video ref={videoRef} className={className} autoPlay playsInline muted aria-label={label} />;
 }
@@ -130,18 +238,38 @@ function ScreenShareVideo({
 function StreamGridCard({
   stream,
   streamer,
+  disabled,
+  screenShareBusy,
   onFocus,
+  onStopLocal,
 }: {
   stream: ScreenShareStream;
   streamer: User;
+  disabled: boolean;
+  screenShareBusy: boolean;
   onFocus: () => void;
+  onStopLocal: () => void;
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
+  const [isCardFullscreen, setIsCardFullscreen] = useState(false);
   const label = stream.isLocal
     ? "Ваша демонстрация экрана"
     : `Демонстрация экрана: ${streamer.display_name}`;
 
-  function openFullscreen() {
+  useEffect(() => {
+    const card = cardRef.current;
+    function syncFullscreen() {
+      const active = document.fullscreenElement;
+      setIsCardFullscreen(Boolean(active && card && (active === card || card.contains(active))));
+    }
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+      exitFullscreenIfOwned(card);
+    };
+  }, []);
+
+  function toggleFullscreen() {
     const element = cardRef.current;
     if (!element) return;
     if (document.fullscreenElement) {
@@ -152,17 +280,21 @@ function StreamGridCard({
   }
 
   return (
-    <div ref={cardRef} className="voice-stream-card">
+    <div ref={cardRef} className="voice-stream-card" data-fullscreen={isCardFullscreen ? "true" : undefined}>
       <button
         type="button"
         className="voice-stream-surface"
-        aria-label={`${label}. Нажмите, чтобы развернуть`}
-        onClick={onFocus}
+        aria-label={isCardFullscreen ? label : `${label}. Нажмите, чтобы развернуть`}
+        onClick={() => {
+          if (!isCardFullscreen) onFocus();
+        }}
       >
-        <ScreenShareVideo track={stream.track} label={label} />
-        <span className="voice-stream-hover-hint" aria-hidden="true">
-          Нажмите, чтобы развернуть
-        </span>
+        <ScreenShareVideo key={stream.id} track={stream.track} isLocal={stream.isLocal} label={label} />
+        {!isCardFullscreen && (
+          <span className="voice-stream-hover-hint" aria-hidden="true">
+            Нажмите, чтобы развернуть
+          </span>
+        )}
       </button>
       <div className="voice-stream-footer">
         <div className="voice-stream-meta">
@@ -177,15 +309,30 @@ function StreamGridCard({
             </span>
           )}
         </div>
-        <button
-          type="button"
-          className="voice-stream-action"
-          aria-label="Открыть стрим на весь экран"
-          title="На весь экран"
-          onClick={openFullscreen}
-        >
-          <Maximize2 size={14} aria-hidden="true" />
-        </button>
+        <div className="voice-stage-actions">
+          {stream.isLocal && isCardFullscreen && (
+            <Button
+              variant="ghost"
+              className="voice-stage-stop"
+              disabled={disabled || screenShareBusy}
+              onClick={onStopLocal}
+            >
+              <ScreenShareOff size={14} aria-hidden="true" />
+              <span>Остановить</span>
+            </Button>
+          )}
+          <button
+            type="button"
+            className="voice-stream-action"
+            aria-label={isCardFullscreen ? "Выйти из полноэкранного режима" : "Открыть стрим на весь экран"}
+            title={isCardFullscreen ? "Выйти из полноэкранного режима" : "На весь экран"}
+            onClick={toggleFullscreen}
+          >
+            {isCardFullscreen
+              ? <Minimize2 size={14} aria-hidden="true" />
+              : <Maximize2 size={14} aria-hidden="true" />}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -215,7 +362,6 @@ export function VoiceCallScreen({
   const { call, callView, snapshot } = voice;
   const {
     phase,
-    pingMs,
     muted,
     deafened,
     playbackBlocked,
@@ -231,6 +377,7 @@ export function VoiceCallScreen({
   const [focusedStreamId, setFocusedStreamId] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [volumeMenu, setVolumeMenu] = useState<VolumeMenuAnchor | null>(null);
+  const callScreenRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const closeVolume = useCallback(() => setVolumeMenu(null), []);
 
@@ -241,21 +388,28 @@ export function VoiceCallScreen({
     setFocusedStreamId(null);
   }
 
+  const hadFocusedStreamRef = useRef(false);
   useEffect(() => {
+    const hadFocused = hadFocusedStreamRef.current;
+    hadFocusedStreamRef.current = Boolean(focusedStream);
+    if ((hadFocused && !focusedStream) || screenShares.length === 0) {
+      exitFullscreenIfOwned(callScreenRef.current);
+    }
+  }, [focusedStream, screenShares.length]);
+
+  useEffect(() => {
+    const container = callScreenRef.current;
     function syncFullscreen() {
       const active = document.fullscreenElement;
       const stage = stageRef.current;
       setIsFullscreen(Boolean(active && stage && (active === stage || stage.contains(active))));
     }
     document.addEventListener("fullscreenchange", syncFullscreen);
-    return () => document.removeEventListener("fullscreenchange", syncFullscreen);
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+      exitFullscreenIfOwned(container);
+    };
   }, []);
-
-  useEffect(() => {
-    if (!focusedStream && document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => undefined);
-    }
-  }, [focusedStream]);
 
   const participants = useMemo(
     () => buildCallParticipants({
@@ -293,16 +447,6 @@ export function VoiceCallScreen({
   }, [members, participants, self]);
 
   const connected = phase === "connected";
-  const quality = pingQuality(connected, pingMs);
-  const statusText = phase === "joining"
-    ? "Подключение…"
-    : phase === "reconnecting"
-      ? "Переподключение…"
-      : phase === "leaving"
-        ? "Отключение…"
-        : pingMs !== undefined
-          ? `${pingMs} мс`
-          : "Подключено";
 
   function toggleStageFullscreen() {
     const stage = stageRef.current;
@@ -407,26 +551,15 @@ export function VoiceCallScreen({
     : [];
 
   return (
-    <section className="chat-panel voice-call-screen" aria-label={`Голосовой канал ${channel.name}`}>
+    <section ref={callScreenRef} className="chat-panel voice-call-screen" aria-label={`Голосовой канал ${channel.name}`}>
       <header className="chat-header voice-call-header">
-        <div className="voice-call-header-title">
-          <h1>
-            <span className="channel-type" aria-hidden="true">
-              <Volume2 size={18} />
-            </span>
-            <span className="truncate">{channel.name}</span>
-          </h1>
-          <span
-            className="voice-header-status"
-            data-quality={quality}
-            data-connected={connected ? "true" : undefined}
-            role="status"
-          >
-            <Signal size={13} aria-hidden="true" />
-            <span>{statusText}</span>
+        <h1>
+          <span className="channel-type" aria-hidden="true">
+            <Volume2 size={18} />
           </span>
-        </div>
-        <div className="chat-header-actions">{toolbar}</div>
+          <span className="truncate" title={channel.name}>{channel.name}</span>
+        </h1>
+        {toolbar && <div className="chat-header-actions">{toolbar}</div>}
       </header>
 
       <div className="chat-panel-body voice-call-body">
@@ -455,7 +588,9 @@ export function VoiceCallScreen({
                 data-fullscreen={isFullscreen ? "true" : undefined}
               >
                 <ScreenShareVideo
+                  key={focusedStream.id}
                   track={focusedStream.track}
+                  isLocal={focusedStream.isLocal}
                   label={focusedStream.isLocal
                     ? "Ваша демонстрация экрана"
                     : `Демонстрация экрана: ${resolveUser(focusedStream.userId, focusedStream.name).display_name}`}
@@ -523,7 +658,12 @@ export function VoiceCallScreen({
                       aria-label={`Переключиться на стрим ${streamer.display_name}`}
                       onClick={() => setFocusedStreamId(stream.id)}
                     >
-                      <ScreenShareVideo track={stream.track} label={`Стрим ${streamer.display_name}`} />
+                      <ScreenShareVideo
+                        key={stream.id}
+                        track={stream.track}
+                        isLocal={stream.isLocal}
+                        label={`Стрим ${streamer.display_name}`}
+                      />
                       <span className="voice-stage-mini-label">
                         <span className="voice-live-badge">LIVE</span>
                         <span className="truncate">{streamer.display_name}</span>
@@ -547,7 +687,10 @@ export function VoiceCallScreen({
                       key={stream.id}
                       stream={stream}
                       streamer={resolveUser(stream.userId, stream.name)}
+                      disabled={disabled}
+                      screenShareBusy={screenShareBusy}
                       onFocus={() => setFocusedStreamId(stream.id)}
+                      onStopLocal={() => { void call.setScreenShareEnabled(false); }}
                     />
                   ))}
                 </div>

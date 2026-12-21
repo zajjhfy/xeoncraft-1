@@ -3,12 +3,22 @@ import { HttpError, publishVoiceDeafened, voiceToken } from "../../api/client";
 import type { SoundEffect } from "../sound-effects";
 import { VoiceCall, connectionPingMs, selectedIcePair } from "./call";
 
+type FakeVideoElement = {
+  srcObject: unknown;
+  pause: ReturnType<typeof vi.fn>;
+};
+
 type FakeTrack = {
   kind: "audio" | "video";
   source?: string;
   stop: ReturnType<typeof vi.fn>;
+  attachedElements?: FakeVideoElement[];
+  detach?: ReturnType<typeof vi.fn>;
+  on?: (event: string, listener: () => void) => void;
+  off?: (event: string, listener: () => void) => void;
   mediaStreamTrack?: {
     readyState: string;
+    stop?: ReturnType<typeof vi.fn>;
     addEventListener: ReturnType<typeof vi.fn>;
     removeEventListener: ReturnType<typeof vi.fn>;
     triggerEnded?: () => void;
@@ -59,6 +69,7 @@ function createFakeMediaTrack() {
   const listeners = new Set<() => void>();
   const track = {
     readyState: "live",
+    stop: vi.fn(() => { track.readyState = "ended"; }),
     addEventListener: vi.fn((event: string, listener: () => void) => {
       if (event === "ended") listeners.add(listener);
     }),
@@ -149,6 +160,7 @@ vi.mock("livekit-client", () => ({
   TrackEvent: {
     TrackProcessorUpdate: "trackProcessorUpdate",
     Restarted: "restarted",
+    Ended: "ended",
   },
   RoomEvent: {
     TrackSubscribed: "trackSubscribed",
@@ -454,8 +466,19 @@ describe("voice call", () => {
     expect(fake.setScreenShareEnabled).toHaveBeenCalledTimes(3);
     expect(fake.setScreenShareEnabled).toHaveBeenLastCalledWith(
       true,
-      { audio: false, selfBrowserSurface: "exclude", surfaceSwitching: "include" },
-      { simulcast: true },
+      {
+        audio: false,
+        selfBrowserSurface: "exclude",
+        surfaceSwitching: "include",
+        contentHint: "detail",
+        resolution: { width: 1920, height: 1080, frameRate: 30 },
+      },
+      {
+        simulcast: false,
+        videoCodec: "vp8",
+        degradationPreference: "maintain-resolution",
+        screenShareEncoding: { maxBitrate: 3_500_000, maxFramerate: 30 },
+      },
     );
     expect(call.getView().screenSharing).toBe(true);
     expect(call.getView().screenSharingUserIds.has("self-user")).toBe(true);
@@ -466,30 +489,49 @@ describe("voice call", () => {
       hasAudio: false,
     });
 
-    // 3. System-initiated stop via MediaStreamTrack "ended" cleans up tracks and state.
+    // 3. System-initiated stop via MediaStreamTrack "ended" cleans up tracks, video srcObject, and state.
+    const localVideoEl: FakeVideoElement = { srcObject: { active: true }, pause: vi.fn() };
+    localScreenTrack.attachedElements = [localVideoEl];
+    localScreenTrack.detach = vi.fn(() => [localVideoEl]);
     fake.setScreenShareEnabled.mockImplementationOnce(async () => {
       fake.localTrackPublications.clear();
     });
     localMediaTrack.triggerEnded();
-    await vi.waitFor(() => expect(call.getView().screenSharing).toBe(false));
+    expect(call.getView().screenSharing).toBe(false);
     expect(call.getView().screenShares).toHaveLength(0);
     expect(call.getView().screenSharingUserIds.size).toBe(0);
-    expect(localScreenTrack.stop).toHaveBeenCalled();
+    expect(localVideoEl.srcObject).toBeNull();
+    expect(localVideoEl.pause).toHaveBeenCalled();
+    await vi.waitFor(() => expect(localScreenTrack.stop).toHaveBeenCalled());
 
-    // 4. Remote participant screen share (with audio) appears and clears on unpublish.
-    const remoteScreenTrack: FakeTrack = { kind: "video", source: "screen_share", stop: vi.fn() };
+    // 4. Remote participant screen share (with audio) appears and clears on unpublish with video detach.
+    const remoteVideoEl: FakeVideoElement = { srcObject: { active: true }, pause: vi.fn() };
+    const remoteScreenTrack: FakeTrack = {
+      kind: "video",
+      source: "screen_share",
+      stop: vi.fn(),
+      attachedElements: [remoteVideoEl],
+      detach: vi.fn(() => [remoteVideoEl]),
+    };
     const remoteAudioTrack: FakeTrack = { kind: "audio", source: "screen_share_audio", stop: vi.fn() };
+    const remoteScreenPub: FakePublication = {
+      source: "screen_share",
+      trackSid: "TR_remote_1",
+      isMuted: false,
+      isSubscribed: true,
+      track: remoteScreenTrack,
+    };
     const remote = createEmitterParticipant({
       identity: "peer-stream",
       metadata: "u-streamer",
       name: "Лена",
       trackPublications: new Map([
-        ["s-video", { source: "screen_share", trackSid: "TR_remote_1", isMuted: false, isSubscribed: true, track: remoteScreenTrack }],
+        ["s-video", remoteScreenPub],
         ["s-audio", { source: "screen_share_audio", trackSid: "TR_remote_a", isMuted: false, isSubscribed: true, track: remoteAudioTrack }],
       ]),
     });
     fake.remoteParticipants.set("peer-stream", remote);
-    fake.handlers.get("trackSubscribed")?.(remoteScreenTrack, {}, remote);
+    fake.handlers.get("trackSubscribed")?.(remoteScreenTrack, remoteScreenPub, remote);
     expect(call.getView().screenSharingUserIds.has("u-streamer")).toBe(true);
     expect(call.getView().screenShares).toHaveLength(1);
     expect(call.getView().screenShares[0]).toMatchObject({
@@ -499,11 +541,131 @@ describe("voice call", () => {
     });
 
     remote.trackPublications?.clear();
-    fake.handlers.get("trackUnpublished")?.({}, remote);
+    fake.handlers.get("trackUnpublished")?.(remoteScreenPub, remote);
     expect(call.getView().screenShares).toHaveLength(0);
     expect(call.getView().screenSharingUserIds.has("u-streamer")).toBe(false);
+    expect(remoteVideoEl.srcObject).toBeNull();
 
     await call.leave();
+  });
+
+  it("clears screen share state and detaches videos on UI stop failure, local unpublish, participant disconnect, and room disconnect", async () => {
+    const call = new VoiceCall(profile, "session", vi.fn(), undefined, "self-user");
+    await call.join("room");
+
+    // 1. UI stop cleans up even if SDK setScreenShareEnabled(false) rejects and during reconnecting.
+    const localMedia = createFakeMediaTrack();
+    const localVideoEl: FakeVideoElement = { srcObject: { active: true }, pause: vi.fn() };
+    const localTrack: FakeTrack = {
+      kind: "video",
+      source: "screen_share",
+      stop: vi.fn(),
+      mediaStreamTrack: localMedia,
+      attachedElements: [localVideoEl],
+      detach: vi.fn(() => [localVideoEl]),
+    };
+    const localPub: FakePublication = {
+      source: "screen_share",
+      trackSid: "TR_local_ui_stop",
+      isMuted: false,
+      track: localTrack,
+    };
+    fake.localTrackPublications.set("local-screen", localPub);
+    fake.handlers.get("localTrackPublished")?.(localPub);
+    expect(call.getView().screenSharing).toBe(true);
+    expect(call.getView().screenShares).toHaveLength(1);
+
+    fake.handlers.get("reconnecting")?.();
+    fake.setScreenShareEnabled.mockRejectedValueOnce(new Error("negotiate failed"));
+    await call.setScreenShareEnabled(false);
+    expect(call.getView().screenSharing).toBe(false);
+    expect(call.getView().screenShares).toHaveLength(0);
+    expect(call.getView().screenSharingUserIds.size).toBe(0);
+    expect(localVideoEl.srcObject).toBeNull();
+    expect(localTrack.stop).toHaveBeenCalled();
+    expect(fake.unpublish).toHaveBeenCalledWith(localTrack);
+    fake.localTrackPublications.clear();
+    fake.handlers.get("reconnected")?.();
+
+    // 2. LocalTrackUnpublished detaches video and stops screen audio.
+    const localVideo2El: FakeVideoElement = { srcObject: { active: true }, pause: vi.fn() };
+    const localTrack2: FakeTrack = {
+      kind: "video",
+      source: "screen_share",
+      stop: vi.fn(),
+      mediaStreamTrack: createFakeMediaTrack(),
+      attachedElements: [localVideo2El],
+      detach: vi.fn(() => [localVideo2El]),
+    };
+    const localAudio2: FakeTrack = { kind: "audio", source: "screen_share_audio", stop: vi.fn() };
+    const localPub2: FakePublication = { source: "screen_share", trackSid: "TR_local_2", isMuted: false, track: localTrack2 };
+    fake.localTrackPublications.set("local-screen-2", localPub2);
+    fake.localTrackPublications.set("local-audio-2", { source: "screen_share_audio", trackSid: "TR_local_a2", isMuted: false, track: localAudio2 });
+    fake.handlers.get("localTrackPublished")?.(localPub2);
+    expect(call.getView().screenSharing).toBe(true);
+
+    fake.localTrackPublications.delete("local-screen-2");
+    fake.handlers.get("localTrackUnpublished")?.(localPub2);
+    expect(call.getView().screenSharing).toBe(false);
+    expect(call.getView().screenShares).toHaveLength(0);
+    expect(localVideo2El.srcObject).toBeNull();
+    expect(localAudio2.stop).toHaveBeenCalled();
+    fake.localTrackPublications.clear();
+
+    // 3. ParticipantDisconnected clears remote stream and detaches video even if still in map.
+    const peerVideoEl: FakeVideoElement = { srcObject: { active: true }, pause: vi.fn() };
+    const peerTrack: FakeTrack = {
+      kind: "video",
+      source: "screen_share",
+      stop: vi.fn(),
+      attachedElements: [peerVideoEl],
+      detach: vi.fn(() => [peerVideoEl]),
+    };
+    const peer = createEmitterParticipant({
+      identity: "peer-drop",
+      metadata: "u-drop",
+      name: "Иван",
+      trackPublications: new Map([
+        ["p-screen", { source: "screen_share", trackSid: "TR_drop", isMuted: false, track: peerTrack }],
+      ]),
+    });
+    fake.remoteParticipants.set("peer-drop", peer);
+    fake.handlers.get("trackSubscribed")?.(peerTrack, peer.trackPublications?.get("p-screen"), peer);
+    expect(call.getView().screenShares).toHaveLength(1);
+    expect(call.getView().screenSharingUserIds.has("u-drop")).toBe(true);
+
+    fake.handlers.get("participantDisconnected")?.(peer);
+    expect(call.getView().screenShares).toHaveLength(0);
+    expect(call.getView().screenSharingUserIds.has("u-drop")).toBe(false);
+    expect(peerVideoEl.srcObject).toBeNull();
+    fake.remoteParticipants.delete("peer-drop");
+
+    // 4. Disconnected detaches any remaining screen share videos and resets state to idle.
+    const peer2VideoEl: FakeVideoElement = { srcObject: { active: true }, pause: vi.fn() };
+    const peer2Track: FakeTrack = {
+      kind: "video",
+      source: "screen_share",
+      stop: vi.fn(),
+      attachedElements: [peer2VideoEl],
+      detach: vi.fn(() => [peer2VideoEl]),
+    };
+    const peer2 = createEmitterParticipant({
+      identity: "peer-stay",
+      metadata: "u-stay",
+      name: "Анна",
+      trackPublications: new Map([
+        ["p2-screen", { source: "screen_share", trackSid: "TR_stay", isMuted: false, track: peer2Track }],
+      ]),
+    });
+    fake.remoteParticipants.set("peer-stay", peer2);
+    fake.handlers.get("trackSubscribed")?.(peer2Track, peer2.trackPublications?.get("p2-screen"), peer2);
+    expect(call.getView().screenShares).toHaveLength(1);
+
+    fake.handlers.get("disconnected")?.();
+    await vi.waitFor(() => expect(call.getView().phase).toBe("idle"));
+    expect(call.getView().screenShares).toHaveLength(0);
+    expect(call.getView().screenSharingUserIds.size).toBe(0);
+    expect(peer2VideoEl.srcObject).toBeNull();
   });
 
   it("reports selected ICE candidate types without exposing their addresses", () => {

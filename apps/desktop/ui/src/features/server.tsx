@@ -34,6 +34,7 @@ import {
 } from "./sidebar-width";
 import { SoundEffects } from "./sound-effects";
 import { TextChannel } from "./text-channel";
+import type { TextChannelDraft } from "./text-channel";
 import { UpdateCompactBanner, UpdateToolbarButton } from "./update-controls";
 import { VoiceCallScreen } from "./voice/call-screen";
 import { useVoiceRooms, VoiceCallStatus, VoiceChannels, VoiceQuickControls } from "./voice/channels";
@@ -232,6 +233,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   const expireSession = useSession((state) => state.expireSession);
   const syncUser = useSession((state) => state.syncUser);
   const [connection] = useState(() => new ChatConnection(profile, token, expireSession));
+  const [channelDrafts] = useState(() => new Map<string, TextChannelDraft>());
   const { channels, upsertChannel, removeChannelById } = useChannelDirectory(data.channels, profile, token, connection);
   const liveReadingChannelsRef = useRef(new Set<string>());
   const isChannelLiveReading = useCallback(
@@ -382,6 +384,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   }
   function handleDeletedChannel(channelId: string) {
     removeChannelById(channelId);
+    channelDrafts.delete(channelId);
     setOpenedIds((opened) => opened.filter((id) => id !== channelId));
     setActiveId((current) => (current === channelId ? undefined : current));
   }
@@ -437,7 +440,8 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   }
 
   const workspaceStyle = { "--sidebar-width": `${sidebarWidth}px` } as CSSProperties;
-  const toolbar = (
+  const showMembersPanel = !viewingVoiceCall && membersOpen;
+  const textToolbar = (
     <>
       <UpdateToolbarButton updater={updater} disabled={disabled} />
       <Button
@@ -452,14 +456,22 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
       </Button>
     </>
   );
+  const voiceToolbar = (
+    <>
+      <UpdateToolbarButton updater={updater} disabled={disabled} />
+      <Button variant="ghost" className="server-search" aria-label="Поиск по серверу" title="Поиск по серверу" disabled>
+        <Search size={16} aria-hidden="true" /><span>Поиск по серверу</span>
+      </Button>
+    </>
+  );
 
   return (
     <div
-      className={membersOpen ? "chat-workspace members-open" : "chat-workspace"}
+      className={showMembersPanel ? "chat-workspace members-open" : "chat-workspace"}
       style={workspaceStyle}
       data-resizing={resizingSidebar ? "true" : undefined}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && membersOpen && !event.nativeEvent.isComposing) closeMembers();
+        if (event.key === "Escape" && showMembersPanel && !event.nativeEvent.isComposing) closeMembers();
         if (recordingShortcut || event.nativeEvent.isComposing) return;
         const target = event.target as HTMLElement | null;
         const inEditable = target !== null && (
@@ -546,7 +558,6 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
             channels={voiceChannels}
             disabled={disabled}
             viewingCall={viewingVoiceCall}
-            onOpenCallScreen={openVoiceCall}
           />
           <div className="server-profile">
             <button
@@ -597,27 +608,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
         }}
         onKeyDown={handleSidebarResizeKey}
       />
-      {!firstText && !viewingVoiceCall && (
-        <section className="chat-panel">
-          <header className="chat-header">
-            <h1>Текстовые каналы</h1>
-            <div className="chat-header-actions">{toolbar}</div>
-          </header>
-        </section>
-      )}
-      {textChannels.filter((channel) => effectiveOpenedIds.includes(channel.id)).map((channel) => (
-        <TextChannel
-          key={channel.id} channel={channel} profile={profile} token={token}
-          members={members}
-          readState={readStates.get(channel.id)}
-          onMarkRead={markRead}
-          onLiveReadingChange={setChannelLiveReading}
-          active={!viewingVoiceCall && channel.id === effectiveActiveId} disabled={disabled} connection={connection} notifications={notifications}
-          toolbar={!viewingVoiceCall && channel.id === effectiveActiveId ? toolbar : null}
-          openProfile={openProfile}
-        />
-      ))}
-      {viewingVoiceCall && activeVoiceChannel && (
+      {viewingVoiceCall && activeVoiceChannel ? (
         <VoiceCallScreen
           key={activeVoiceChannel.id}
           channel={activeVoiceChannel}
@@ -625,13 +616,37 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
           members={members}
           self={self}
           disabled={disabled}
-          toolbar={toolbar}
+          toolbar={voiceToolbar}
           openProfile={openProfile}
           closeProfile={closeProfile}
           profileAnchor={profileCard?.anchor}
         />
+      ) : (
+        <>
+          {!firstText && (
+            <section className="chat-panel">
+              <header className="chat-header">
+                <h1>Текстовые каналы</h1>
+                <div className="chat-header-actions">{textToolbar}</div>
+              </header>
+            </section>
+          )}
+          {textChannels.filter((channel) => effectiveOpenedIds.includes(channel.id)).map((channel) => (
+            <TextChannel
+              key={channel.id} channel={channel} profile={profile} token={token}
+              members={members}
+              readState={readStates.get(channel.id)}
+              onMarkRead={markRead}
+              onLiveReadingChange={setChannelLiveReading}
+              drafts={channelDrafts}
+              active={channel.id === effectiveActiveId} disabled={disabled} connection={connection} notifications={notifications}
+              toolbar={channel.id === effectiveActiveId ? textToolbar : null}
+              openProfile={openProfile}
+            />
+          ))}
+        </>
       )}
-      {membersOpen && (
+      {showMembersPanel && (
         <>
           <button type="button" className="members-scrim" tabIndex={-1} aria-label="Закрыть панель участников" onClick={closeMembers} />
           <MembersPanel
