@@ -42,7 +42,10 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       deploy_server: ${{ steps.server_changes.outputs.deploy_server }}
+      build_server_image: ${{ steps.server_changes.outputs.build_server_image }}
       caddy_changed: ${{ steps.server_changes.outputs.caddy_changed }}
+      livekit_changed: ${{ steps.server_changes.outputs.livekit_changed }}
+      compose_changed: ${{ steps.server_changes.outputs.compose_changed }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -73,12 +76,17 @@ jobs:
         env:
           FORCE_SERVER_DEPLOY: ${{ github.event.inputs.force_server_deploy }}
         run: |
-          $serverPatterns = @(
+          $imagePatterns = @(
             '^crates/server/',
             '^crates/protocol/',
-            '^deploy/server\.Dockerfile$',
+            '^deploy/server\.Dockerfile$'
+          )
+          $configPatterns = @(
             '^deploy/Caddyfile$',
             '^deploy/livekit\.yaml$',
+            '^deploy/channels\.toml$',
+            '^deploy/transfer\.py$',
+            '^deploy/backup-sqlite\.sh$',
             '^docker-compose\.yml$',
             '^docker-compose\.prod\.yml$'
           )
@@ -88,40 +96,68 @@ jobs:
             Select-Object -First 1
 
           $deployServer = $false
+          $buildServerImage = $false
           $caddyChanged = $false
+          $livekitChanged = $false
+          $composeChanged = $false
 
           if ($env:FORCE_SERVER_DEPLOY -eq "true") {
             Write-Host "Server deploy forced via workflow_dispatch input."
             $deployServer = $true
+            $buildServerImage = $true
           }
 
           if ([string]::IsNullOrWhiteSpace($prevTag)) {
-            Write-Host "No previous v* release tag found; enabling server deploy."
+            Write-Host "No previous v* release tag found; enabling full server deploy."
             $deployServer = $true
+            $buildServerImage = $true
           } else {
             Write-Host "Comparing changes in range $prevTag..HEAD"
             $changedFiles = @(git diff --name-only "$prevTag..HEAD")
-            $matchedServerFiles = @($changedFiles | Where-Object {
+            $matchedImageFiles = @($changedFiles | Where-Object {
               $file = $_
-              $serverPatterns | Where-Object { $file -match $_ } | Select-Object -First 1
+              $imagePatterns | Where-Object { $file -match $_ } | Select-Object -First 1
             })
-            if ($matchedServerFiles.Count -gt 0) {
-              Write-Host "Detected server changes:"
-              $matchedServerFiles | ForEach-Object { Write-Host "  - $_" }
+            $matchedConfigFiles = @($changedFiles | Where-Object {
+              $file = $_
+              $configPatterns | Where-Object { $file -match $_ } | Select-Object -First 1
+            })
+            if ($matchedImageFiles.Count -gt 0) {
+              Write-Host "Detected server image changes:"
+              $matchedImageFiles | ForEach-Object { Write-Host "  - $_" }
               $deployServer = $true
-            } else {
-              Write-Host "No server files changed since $prevTag (changed files: $($changedFiles -join ', '))."
+              $buildServerImage = $true
+            }
+            if ($matchedConfigFiles.Count -gt 0) {
+              Write-Host "Detected deployment config changes:"
+              $matchedConfigFiles | ForEach-Object { Write-Host "  - $_" }
+              $deployServer = $true
+            }
+            if (-not $deployServer) {
+              Write-Host "No server or deploy config files changed since $prevTag (changed files: $($changedFiles -join ', '))."
             }
             if ($changedFiles -contains "deploy/Caddyfile") {
               $caddyChanged = $true
             }
+            if ($changedFiles -contains "deploy/livekit.yaml") {
+              $livekitChanged = $true
+            }
+            if (($changedFiles -contains "docker-compose.yml") -or ($changedFiles -contains "docker-compose.prod.yml")) {
+              $composeChanged = $true
+            }
           }
 
           $deployValue = if ($deployServer) { "true" } else { "false" }
+          $buildImageValue = if ($buildServerImage) { "true" } else { "false" }
           $caddyValue = if ($caddyChanged) { "true" } else { "false" }
+          $livekitValue = if ($livekitChanged) { "true" } else { "false" }
+          $composeValue = if ($composeChanged) { "true" } else { "false" }
           "deploy_server=$deployValue" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "build_server_image=$buildImageValue" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "caddy_changed=$caddyValue" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "deploy_server=$deployValue, caddy_changed=$caddyValue"
+          "livekit_changed=$livekitValue" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "compose_changed=$composeValue" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "deploy_server=$deployValue, build_server_image=$buildImageValue, caddy_changed=$caddyValue, livekit_changed=$livekitValue, compose_changed=$composeValue"
       - uses: actions/setup-node@v6
         with:
           node-version: 24.24.0
@@ -151,6 +187,7 @@ jobs:
         run: |
           docker compose --env-file deploy/.env.ci config -q
           docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file deploy/.env.ci config -q
+          docker compose --env-file deploy/.env.ci run --rm --no-deps -T -e CADDY_SITE=http://:8080 -e CADDY_TLS= caddy caddy validate --config /etc/xeoncraft-deploy/Caddyfile --adapter caddyfile
 
   deploy-server:
     needs: [verify, verify-compose]
@@ -176,14 +213,17 @@ jobs:
             exit 1
           fi
       - name: Set up Docker Buildx
+        if: ${{ needs.verify.outputs.build_server_image == 'true' }}
         uses: docker/setup-buildx-action@v3
       - name: Log in to GitHub Container Registry
+        if: ${{ needs.verify.outputs.build_server_image == 'true' }}
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push server image to GHCR
+        if: ${{ needs.verify.outputs.build_server_image == 'true' }}
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -217,7 +257,10 @@ jobs:
           VPS_HOST: ${{ vars.VPS_HOST || 'xeoncraft.tech' }}
           VPS_USER: ${{ vars.VPS_USER || 'root' }}
           VPS_PORT: ${{ vars.VPS_PORT || '22' }}
+          BUILD_SERVER_IMAGE: ${{ needs.verify.outputs.build_server_image }}
           CADDY_CHANGED: ${{ needs.verify.outputs.caddy_changed }}
+          LIVEKIT_CHANGED: ${{ needs.verify.outputs.livekit_changed }}
+          COMPOSE_CHANGED: ${{ needs.verify.outputs.compose_changed }}
         run: |
           set -euo pipefail
           SSH_OPTS=(
@@ -240,18 +283,30 @@ jobs:
             deploy/backup-sqlite.sh \
             | ssh "${SSH_OPTS[@]}" "${TARGET}" "tar -xf - -C /opt/xeoncraft && chmod +x /opt/xeoncraft/deploy/backup-sqlite.sh"
 
-          ssh "${SSH_OPTS[@]}" "${TARGET}" "CADDY_CHANGED='${CADDY_CHANGED}' bash -s" <<'EOF'
+          ssh "${SSH_OPTS[@]}" "${TARGET}" \
+            "BUILD_SERVER_IMAGE='${BUILD_SERVER_IMAGE}' CADDY_CHANGED='${CADDY_CHANGED}' LIVEKIT_CHANGED='${LIVEKIT_CHANGED}' COMPOSE_CHANGED='${COMPOSE_CHANGED}' bash -s" <<'EOF'
           set -euo pipefail
           cd /opt/xeoncraft
 
-          /opt/xeoncraft/deploy/backup-sqlite.sh pre-deploy
+          if [[ "${BUILD_SERVER_IMAGE}" == "true" || "${COMPOSE_CHANGED}" == "true" ]]; then
+            /opt/xeoncraft/deploy/backup-sqlite.sh pre-deploy
+            if [[ "${BUILD_SERVER_IMAGE}" == "true" ]]; then
+              docker compose pull server
+            fi
+            docker compose up -d --no-deps --wait server
+          fi
 
-          docker compose pull server
-          docker compose up -d --no-deps --wait server
+          if [[ "${COMPOSE_CHANGED}" == "true" ]]; then
+            docker compose run --rm --no-deps -T caddy caddy validate --config /etc/xeoncraft-deploy/Caddyfile --adapter caddyfile
+            docker compose up -d --no-deps caddy
+            docker compose up -d --no-deps livekit
+          elif [[ "${CADDY_CHANGED}" == "true" ]]; then
+            docker compose exec -T caddy caddy validate --config /etc/xeoncraft-deploy/Caddyfile --adapter caddyfile
+            docker compose exec -T caddy caddy reload --config /etc/xeoncraft-deploy/Caddyfile --adapter caddyfile
+          fi
 
-          if [[ "${CADDY_CHANGED}" == "true" ]]; then
-            docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
-            docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+          if [[ "${LIVEKIT_CHANGED}" == "true" ]]; then
+            docker compose up -d --no-deps --force-recreate livekit
           fi
           EOF
       - name: Verify public server readiness

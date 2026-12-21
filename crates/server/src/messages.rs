@@ -1,16 +1,21 @@
-use crate::{auth, message_images::PendingImages, now_ms, read_states, utc_iso};
+use crate::{
+    auth,
+    message_images::{self, PendingImages},
+    now_ms, read_states, utc_iso,
+};
 use anyhow::Context;
 use protocol::{
     auth::Role,
     channels::ChannelReadState,
     messages::{
-        MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_REACTIONS, Message, MessageKind, MessagePage,
-        MessagePageQuery, MessageReply, SendMessageRequest, SetMessageReactionRequest,
+        MAX_CHANNEL_PINS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_REACTIONS, Message, MessageKind,
+        MessagePage, MessagePageQuery, MessageReply, SendMessageRequest, SetMessageReactionRequest,
         UpdateMessageRequest,
     },
 };
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
+use std::path::Path;
 use uuid::Uuid;
 
 const SEND_WINDOW_MS: i64 = 5_000;
@@ -308,7 +313,8 @@ pub async fn pins(
     let mut query = QueryBuilder::<Sqlite>::new(SELECT_MESSAGES);
     query
         .push_bind(channel_id.to_string())
-        .push(" AND m.pinned_at IS NOT NULL ORDER BY m.pinned_at DESC, m.seq DESC");
+        .push(" AND m.pinned_at IS NOT NULL ORDER BY m.pinned_at DESC, m.seq DESC LIMIT ")
+        .push_bind(MAX_CHANNEL_PINS as i64);
     let rows = query
         .build_query_as::<MessageRow>()
         .fetch_all(&mut *transaction)
@@ -380,15 +386,80 @@ async fn append_message(
 }
 
 pub async fn send(
-    pool: &SqlitePool,
+    read_pool: &SqlitePool,
+    write_pool: &SqlitePool,
+    media_dir: &Path,
     token: &str,
     channel_id: Uuid,
     mut request: SendMessageRequest,
 ) -> Result<SendOutcome, MessageError> {
     let uploads = request.images.take().unwrap_or_default();
     validate_body(&request.body, !uploads.is_empty())?;
+    PendingImages::precheck(&uploads)?;
+    if !uploads.is_empty() {
+        // Verify session, text channel, tombstones, reply target, and rate limit before full pixel decoding.
+        let mut reader = read_pool.acquire().await?;
+        let author = auth::session_user(&mut *reader, token)
+            .await?
+            .ok_or(MessageError::InvalidSession)?;
+        require_text_channel(&mut reader, channel_id).await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM messages
+                WHERE channel_id = ? AND author_id = ? AND client_message_id = ?
+            )",
+        )
+        .bind(channel_id.to_string())
+        .bind(author.id.to_string())
+        .bind(request.client_message_id.to_string())
+        .fetch_one(&mut *reader)
+        .await?;
+        if !exists {
+            let deleted: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM deleted_message_attempts
+                 WHERE channel_id = ? AND author_id = ? AND client_message_id = ?)",
+            )
+            .bind(channel_id.to_string())
+            .bind(author.id.to_string())
+            .bind(request.client_message_id.to_string())
+            .fetch_one(&mut *reader)
+            .await?;
+            if deleted {
+                return Err(MessageError::Conflict);
+            }
+            if let Some(target_id) = request.reply_to_id {
+                let is_pin_notice: bool = sqlx::query_scalar(
+                    "SELECT is_pin_notice FROM messages WHERE id = ? AND channel_id = ?",
+                )
+                .bind(target_id.to_string())
+                .bind(channel_id.to_string())
+                .fetch_optional(&mut *reader)
+                .await?
+                .ok_or(MessageError::MessageNotFound)?;
+                if is_pin_notice {
+                    return Err(MessageError::Forbidden);
+                }
+            }
+            let now = now_ms();
+            let (count, oldest): (i64, Option<i64>) = sqlx::query_as(
+                "SELECT COUNT(*), MIN(sent_at) FROM message_send_rate
+                 WHERE channel_id = ? AND author_id = ? AND sent_at > ?",
+            )
+            .bind(channel_id.to_string())
+            .bind(author.id.to_string())
+            .bind(now - SEND_WINDOW_MS)
+            .fetch_one(&mut *reader)
+            .await?;
+            if let Some(oldest) = oldest.filter(|_| count >= SEND_LIMIT) {
+                let remaining_ms = (oldest + SEND_WINDOW_MS - now).max(1);
+                let seconds = u32::try_from((remaining_ms + 999) / 1000).unwrap_or(u32::MAX);
+                return Err(MessageError::RateLimited(seconds));
+            }
+        }
+    }
     let images = PendingImages::decode(uploads).await?;
-    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let staged = images.stage(media_dir).await?;
+    let mut transaction = write_pool.begin_with("BEGIN IMMEDIATE").await?;
     let author = auth::session_user(&mut *transaction, token)
         .await?
         .ok_or(MessageError::InvalidSession)?;
@@ -490,6 +561,7 @@ pub async fn send(
         .execute(&mut *transaction)
         .await?;
     transaction.commit().await?;
+    staged.commit();
     Ok(SendOutcome::Created {
         message,
         read_state: changed.then_some(read_state),
@@ -542,6 +614,7 @@ pub async fn update(
 
 pub async fn delete(
     pool: &SqlitePool,
+    media_dir: &Path,
     token: &str,
     channel_id: Uuid,
     message_id: Uuid,
@@ -561,6 +634,11 @@ pub async fn delete(
     if author_id != user.id.to_string() && role != Role::Admin {
         return Err(MessageError::Forbidden);
     }
+    let image_ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM message_images WHERE message_id = ?")
+            .bind(message_id.to_string())
+            .fetch_all(&mut *transaction)
+            .await?;
     sqlx::query(
         "INSERT INTO deleted_message_attempts (channel_id, author_id, client_message_id)
          SELECT channel_id, author_id, client_message_id FROM messages WHERE id = ? AND channel_id = ?",
@@ -575,6 +653,7 @@ pub async fn delete(
         .execute(&mut *transaction)
         .await?;
     transaction.commit().await?;
+    message_images::remove_files(media_dir, &image_ids).await;
     Ok(())
 }
 
@@ -602,6 +681,15 @@ pub async fn pin(
             notice: None,
             read_state: None,
         });
+    }
+    let pinned_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE channel_id = ? AND pinned_at IS NOT NULL",
+    )
+    .bind(channel_id.to_string())
+    .fetch_one(&mut *transaction)
+    .await?;
+    if pinned_count >= MAX_CHANNEL_PINS as i64 {
+        return Err(MessageError::InvalidRequest);
     }
     let pinned_at = now_ms();
     sqlx::query("UPDATE messages SET pinned_at = ?, pinned_by = ?, revision = revision + 1 WHERE id = ? AND channel_id = ?")

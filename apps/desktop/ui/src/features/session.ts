@@ -4,6 +4,7 @@ import type {
   AccountProfile, Bootstrap, DesktopBootstrap, RedeemRequest, UpdateProfileRequest,
 } from "../generated/protocol";
 import { desktopBootstrap, forgetSession, nativeMessage, rememberSession } from "../native/desktop";
+import { clearMessageImageCache } from "./message-image-cache";
 
 type SessionState = {
   desktop: DesktopBootstrap | null;
@@ -80,6 +81,7 @@ export const useSession = create<SessionState>((set, get) => ({
   },
   expireSession: async (token) => {
     if (get().token !== token) return;
+    clearMessageImageCache();
     set({ token: null, data: null, busy: true, error: "" });
     const forgotten = await forgetSession().then(() => true, () => false);
     set({
@@ -126,6 +128,7 @@ export const useSession = create<SessionState>((set, get) => ({
   signOut: async () => {
     const { desktop, token } = get();
     if (!desktop || !token) return;
+    clearMessageImageCache();
     set({ token: null, data: null, busy: true, error: "", notice: "" });
     const confirmed = await logout(desktop.profile, token).then(
       () => true,

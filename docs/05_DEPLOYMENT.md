@@ -8,9 +8,9 @@
 
 | Сервис | Сеть и тома |
 |---|---|
-| `server` | Сеть `application` (`internal: true`). Том `server-data:/var/lib/xeoncraft` (SQLite). `${CHANNELS_FILE:-./deploy/channels.toml}` (read-only). Порт наружу не публикуется. |
-| `livekit` | Сети `edge` (интерфейс `edge0`) и `application`. Конфиг [deploy/livekit.yaml](../deploy/livekit.yaml). RoomService (`:7880`) только внутри `application`. |
-| `caddy` | Сети `edge` и `application` (статический IP `CADDY_APP_IP`, по умолчанию `172.30.77.2`, вне динамического пула `172.30.77.8/29`). Том `caddy-data:/data`. Конфиг [deploy/Caddyfile](../deploy/Caddyfile). Проксирует `/api/v1/*`, `/health/ready` → `server:3000`, `/rtc*` (с проверкой Origin) → `livekit:7880`. `/twirp` закрыт; `/rtc*` исключён из access-логов. |
+| `server` | Сеть `application` (`internal: true`). Том `server-data:/var/lib/xeoncraft` (SQLite и каталог вложений `media/`). `${CHANNELS_FILE:-./deploy/channels.toml}` (read-only). Переменная `XEON_ALLOWED_ORIGINS` передаётся из `.env`. Порт наружу не публикуется. |
+| `livekit` | Сети `edge` (интерфейс `edge0`) и `application`. Каталог `./deploy:/etc/xeoncraft-deploy:ro` (конфиг `/etc/xeoncraft-deploy/livekit.yaml`). RoomService (`:7880`) только внутри `application`. |
+| `caddy` | Сети `edge` и `application` (статический IP `CADDY_APP_IP`, по умолчанию `172.30.77.2`, вне динамического пула `172.30.77.8/29`). Том `caddy-data:/data`. Каталог `./deploy:/etc/xeoncraft-deploy:ro` (конфиг `/etc/xeoncraft-deploy/Caddyfile`; локальный `admin 127.0.0.1:2019` для `caddy reload`). Проксирует `/api/v1/*`, `/health/ready` → `server:3000` (с `X-Real-IP` на `/api/v1/auth/redeem` и `/api/v1/ws`), `/rtc*` (с проверкой `Origin` по `XEON_ALLOWED_ORIGINS`) → `livekit:7880`. `/twirp` закрыт; `/rtc*` исключён из access-логов. |
 
 Файлы окружения: [deploy/.env.vps.example](../deploy/.env.vps.example) (VPS), [.env.example](../.env.example) (Tailscale), [deploy/.env.ci](../deploy/.env.ci) (только тесты/CI).
 
@@ -35,12 +35,12 @@
 | `7881/tcp` | LiveKit ICE/TCP. |
 | `3478/udp` | TURN/UDP (если будет включён). |
 
-### Автобэкапы SQLite на VPS
+### Автобэкапы SQLite и медиа на VPS
 
-[deploy/backup-sqlite.sh](../deploy/backup-sqlite.sh) делает проверенный снимок через `deploy/transfer.py backup` под `flock` в `/opt/xeoncraft/backups/` (`chmod 700`/`600`) и ротирует старые копии:
+[deploy/backup-sqlite.sh](../deploy/backup-sqlite.sh) проверяет свободное место на диске, делает проверенный снимок SQLite через `deploy/transfer.py backup` под `flock` в `/opt/xeoncraft/backups/` (`chmod 700`/`600`), инкрементально синхронизирует неизменяемые вложения в единый каталог `/opt/xeoncraft/backups/media/` и ротирует старые снимки SQLite:
 - Еженедельно (`/etc/cron.d/xeoncraft-backup`, вс 03:30 UTC, хранить 8):
   `30 3 * * 0 root /opt/xeoncraft/deploy/backup-sqlite.sh weekly 8 >> /var/log/xeoncraft-backup.log 2>&1`
-- Перед каждым деплоем из CI: `/opt/xeoncraft/deploy/backup-sqlite.sh pre-deploy` (хранить 10).
+- Перед каждым деплоем из CI: `/opt/xeoncraft/deploy/backup-sqlite.sh pre-deploy` (хранить 4).
 
 ## Локальный профиль — Tailscale
 
@@ -82,7 +82,9 @@ python deploy/transfer.py backup xeoncraft-final.sqlite3
 python deploy/transfer.py restore xeoncraft-final.sqlite3
 ```
 
-1. На источнике останови запись (`docker compose stop server`), сними финальный снимок и сверь SHA-256 после копирования.
+Скрипт проверяет свободное место на томе и хосте, размещает временный файл снимка на томе `/var/lib/xeoncraft` (не в `/tmp` контейнера) и вместе со снимком SQLite синхронизирует/восстанавливает внешние файлы вложений (по умолчанию каталог `<имя>.media` рядом со снимком или явно заданный `--media-dir`).
+
+1. На источнике останови запись (`docker compose stop server`), сними финальный снимок и сверь SHA-256 после копирования (перенеси также каталог `.media` при наличии вложений).
 2. На целевом узле настрой `.env`, восстанови снимок в **новый пустой том** до первого запуска `server` (восстановление отказывается перезаписывать существующую БД), затем запусти `docker compose up -d --wait`.
 3. Проверь `/health/ready`, `/api/v1/server` (`server_id` совпадает), каналы, историю, WS и голос. При смене HTTPS-origin участнику потребуется войти заново по персональному коду.
 
@@ -99,6 +101,6 @@ python deploy/transfer.py restore xeoncraft-final.sqlite3
 
 1. На чистом дереве запусти [deploy/release.py](../deploy/release.py) (например, `python deploy/release.py 0.9.3`; доступны `--dry-run`, `--no-push`). Скрипт синхронизирует версию в `Cargo.toml`, `apps/desktop/ui/package.json` и `Cargo.lock`, создаёт коммит/тег `vX.Y.Z` и пушит в `origin`.
 2. [release.yml](../.github/workflows/release.yml) запускается по тегу `v*` (или `workflow_dispatch` с `notes`, `draft`, `force_server_deploy`):
-   - **verify / verify-compose:** проверка совпадения версий/тега, полный набор UI/Rust/`export-ts --check`, валидация обоих Compose-конфигов.
-   - **deploy-server:** если менялись `crates/server/`, `crates/protocol/`, `deploy/server.Dockerfile`, `deploy/Caddyfile`, `deploy/livekit.yaml`, `docker-compose.yml` или `docker-compose.prod.yml` (либо `force_server_deploy`), собирает `ghcr.io/zajjhfy/xeoncraft-server` (`:latest`, `:vX.Y.Z`, `:sha-...`), синхронизирует конфиги в `/opt/xeoncraft`, снимает `pre-deploy` бэкап, обновляет только `server` (без рестарта LiveKit), при изменении `Caddyfile` делает `caddy validate` + `caddy reload` и проверяет `https://xeoncraft.tech/health/ready` и `/api/v1/server`.
+   - **verify / verify-compose:** проверка совпадения версий/тега, полный набор UI/Rust/`export-ts --check`, валидация обоих Compose-конфигов и `deploy/Caddyfile`.
+   - **deploy-server:** если менялись файлы образа (`crates/server/`, `crates/protocol/`, `deploy/server.Dockerfile`, либо `force_server_deploy`), собирает и пушит `ghcr.io/zajjhfy/xeoncraft-server` (`:latest`, `:vX.Y.Z`, `:sha-...`). При изменении образа или конфигов деплоя (`deploy/Caddyfile`, `deploy/livekit.yaml`, `deploy/channels.toml`, `deploy/transfer.py`, `deploy/backup-sqlite.sh`, `docker-compose.yml`, `docker-compose.prod.yml`) синхронизирует файлы в `/opt/xeoncraft`: при изменении образа или Compose снимает `pre-deploy` бэкап и обновляет `server`; при изменении Compose валидирует `Caddyfile` и обновляет `caddy`/`livekit`; при изменении только `deploy/Caddyfile` выполняет `caddy validate` + `caddy reload` поверх монтирования каталога `./deploy` (без пересборки образа `server` и без рестарта LiveKit); при изменении `deploy/livekit.yaml` пересоздаёт `livekit`; затем проверяет `https://xeoncraft.tech/health/ready` и `/api/v1/server`.
    - **publish-windows:** собирает и подписывает NSIS-установщик (`desktop:release-windows`, [tauri.release.conf.json](../apps/desktop/src-tauri/tauri.release.conf.json)), формирует `latest.json` и публикует релиз в `zajjhfy/xeoncraft-2`.

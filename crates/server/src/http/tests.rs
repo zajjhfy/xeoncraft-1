@@ -1,5 +1,5 @@
 use super::*;
-use crate::realtime::EVENT_CAPACITY;
+use crate::realtime::{EVENT_CAPACITY, MAX_PRE_AUTH_PER_IP};
 use axum::body::{Body, to_bytes};
 use futures_util::{SinkExt, StreamExt};
 use protocol::realtime::{
@@ -23,6 +23,7 @@ struct TestServer {
     address: SocketAddr,
     app: Router,
     pool: SqlitePool,
+    media_dir: std::path::PathBuf,
     realtime: Realtime,
     channel: Uuid,
 }
@@ -52,6 +53,7 @@ impl TestServer {
         .unwrap();
         let db = Database::open(&config).await.unwrap();
         let pool = db.pool.clone();
+        let media_dir = db.media_dir.clone();
         let channel = channels::list(&pool)
             .await
             .unwrap()
@@ -67,7 +69,12 @@ impl TestServer {
         let address = listener.local_addr().unwrap();
         let application = app.clone();
         let listener = tokio::spawn(async move {
-            axum::serve(listener, application).await.unwrap();
+            axum::serve(
+                listener,
+                application.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
         });
         Self {
             _directory: directory,
@@ -75,6 +82,7 @@ impl TestServer {
             address,
             app,
             pool,
+            media_dir,
             realtime,
             channel,
         }
@@ -547,9 +555,16 @@ async fn broadcasts_only_new_commits_and_recovers_a_commit_without_a_broadcast()
         reply_to_id: None,
         images: None,
     };
-    let outcome = messages::send(&server.pool, &writer, server.channel, skipped)
-        .await
-        .unwrap();
+    let outcome = messages::send(
+        &server.pool,
+        &server.pool,
+        &server.media_dir,
+        &writer,
+        server.channel,
+        skipped,
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         outcome,
         messages::SendOutcome::Created { message, .. } if message.seq == "2"
@@ -911,4 +926,50 @@ async fn read_state_updates_sync_across_own_sessions_without_leaking_to_other_us
         .await
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn pre_auth_websocket_per_ip_cap_isolates_attackers_and_releases_on_auth() {
+    let server = TestServer::start().await;
+    let (token, _) = server.user("Legit").await;
+
+    let ws_for_ip = |ip: &str| {
+        let mut req = server.upgrade_request("", &[ORIGIN]);
+        req.headers_mut().insert("x-real-ip", ip.parse().unwrap());
+        req
+    };
+
+    // An attacker IP fills its per-IP pre-auth quota with silent unauthenticated sockets.
+    let mut attacker_sockets = Vec::new();
+    for _ in 0..MAX_PRE_AUTH_PER_IP {
+        let (socket, _) = connect_async(ws_for_ip("203.0.113.10")).await.unwrap();
+        attacker_sockets.push(socket);
+    }
+
+    // Additional pre-auth sockets from the same attacker IP are rejected with 503.
+    let overflow = connect_async(ws_for_ip("203.0.113.10")).await.unwrap_err();
+    assert!(matches!(
+        overflow,
+        WsError::Http(response) if response.status() == StatusCode::SERVICE_UNAVAILABLE
+    ));
+
+    // A legitimate user on another IP still connects cleanly and releases its pre-auth slot upon auth,
+    // allowing more authenticated sockets than MAX_PRE_AUTH_PER_IP from the same IP.
+    let mut legit_sockets = Vec::new();
+    for _ in 0..=MAX_PRE_AUTH_PER_IP {
+        let (mut socket, _) = connect_async(ws_for_ip("203.0.113.20")).await.unwrap();
+        frame(
+            &mut socket,
+            ClientFrame::Auth {
+                token: token.clone(),
+            },
+        )
+        .await;
+        assert!(matches!(event(&mut socket).await, ServerFrame::Ready));
+        let _ = presence(&mut socket).await;
+        legit_sockets.push(socket);
+    }
+    assert_eq!(legit_sockets.len(), MAX_PRE_AUTH_PER_IP + 1);
+    drop(attacker_sockets);
+    drop(legit_sockets);
 }

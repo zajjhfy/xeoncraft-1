@@ -67,41 +67,30 @@ fn parse_cursor(value: &str) -> Result<i64, ReadStateError> {
 }
 
 pub async fn list(pool: &SqlitePool, user_id: Uuid) -> Result<Vec<ChannelReadState>> {
-    let mut transaction = pool.begin().await?;
     let user_key = user_id.to_string();
     let rows = sqlx::query_as::<_, ReadStateRow>(
         "SELECT
             c.id AS channel_id,
             COALESCE(rs.last_read_seq, 0) AS last_read_seq,
             c.last_message_seq AS latest_seq,
-            (
-                SELECT COUNT(*)
-                FROM messages AS m
-                WHERE m.channel_id = c.id
-                  AND m.seq > COALESCE(rs.last_read_seq, 0)
-                  AND m.author_id != ?
-                  AND m.is_pin_notice = 0
-            ) AS unread_count,
-            (
-                SELECT MIN(m.seq)
-                FROM messages AS m
-                WHERE m.channel_id = c.id
-                  AND m.seq > COALESCE(rs.last_read_seq, 0)
-                  AND m.author_id != ?
-                  AND m.is_pin_notice = 0
-            ) AS first_unread_seq
+            COUNT(m.seq) AS unread_count,
+            MIN(m.seq) AS first_unread_seq
          FROM channels AS c
          LEFT JOIN channel_read_states AS rs
            ON rs.channel_id = c.id AND rs.user_id = ?
+         LEFT JOIN messages AS m
+           ON m.channel_id = c.id
+          AND m.seq > COALESCE(rs.last_read_seq, 0)
+          AND m.author_id != ?
+          AND m.is_pin_notice = 0
          WHERE c.kind = 'text'
+         GROUP BY c.id
          ORDER BY c.position, c.id",
     )
     .bind(&user_key)
     .bind(&user_key)
-    .bind(&user_key)
-    .fetch_all(&mut *transaction)
+    .fetch_all(pool)
     .await?;
-    transaction.commit().await?;
     rows.into_iter()
         .map(ReadStateRow::into_read_state)
         .collect()
@@ -119,28 +108,19 @@ pub async fn get_in_tx(
             c.id AS channel_id,
             COALESCE(rs.last_read_seq, 0) AS last_read_seq,
             c.last_message_seq AS latest_seq,
-            (
-                SELECT COUNT(*)
-                FROM messages AS m
-                WHERE m.channel_id = c.id
-                  AND m.seq > COALESCE(rs.last_read_seq, 0)
-                  AND m.author_id != ?
-                  AND m.is_pin_notice = 0
-            ) AS unread_count,
-            (
-                SELECT MIN(m.seq)
-                FROM messages AS m
-                WHERE m.channel_id = c.id
-                  AND m.seq > COALESCE(rs.last_read_seq, 0)
-                  AND m.author_id != ?
-                  AND m.is_pin_notice = 0
-            ) AS first_unread_seq
+            COUNT(m.seq) AS unread_count,
+            MIN(m.seq) AS first_unread_seq
          FROM channels AS c
          LEFT JOIN channel_read_states AS rs
            ON rs.channel_id = c.id AND rs.user_id = ?
-         WHERE c.id = ? AND c.kind = 'text'",
+         LEFT JOIN messages AS m
+           ON m.channel_id = c.id
+          AND m.seq > COALESCE(rs.last_read_seq, 0)
+          AND m.author_id != ?
+          AND m.is_pin_notice = 0
+         WHERE c.id = ? AND c.kind = 'text'
+         GROUP BY c.id",
     )
-    .bind(&user_key)
     .bind(&user_key)
     .bind(&user_key)
     .bind(&channel_key)
@@ -187,19 +167,51 @@ pub async fn advance_in_tx(
 }
 
 pub async fn mark_read(
-    pool: &SqlitePool,
+    read_pool: &SqlitePool,
+    write_pool: &SqlitePool,
     token: &str,
     channel_id: Uuid,
     request: MarkChannelReadRequest,
 ) -> Result<MarkReadOutcome, ReadStateError> {
     let requested_seq = parse_cursor(&request.last_read_seq)?;
-    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+    // Short-circuit no-op mark_read calls on the read pool without acquiring SQLite's write lock.
+    let user = auth::session_user(read_pool, token)
+        .await?
+        .ok_or(ReadStateError::InvalidSession)?;
+    let user_key = user.id.to_string();
+    let channel_key = channel_id.to_string();
+    let (kind, head, current): (String, i64, i64) = sqlx::query_as(
+        "SELECT c.kind, c.last_message_seq, COALESCE(rs.last_read_seq, 0)
+         FROM channels AS c
+         LEFT JOIN channel_read_states AS rs
+           ON rs.channel_id = c.id AND rs.user_id = ?
+         WHERE c.id = ?",
+    )
+    .bind(&user_key)
+    .bind(&channel_key)
+    .fetch_optional(read_pool)
+    .await?
+    .ok_or(ReadStateError::ChannelNotFound)?;
+    if kind != "text" {
+        return Err(ReadStateError::ChannelNotText);
+    }
+    if requested_seq.min(head) <= current {
+        let mut reader = read_pool.acquire().await?;
+        let read_state = get_in_tx(&mut reader, user.id, channel_id).await?;
+        return Ok(MarkReadOutcome {
+            user_id: user.id,
+            read_state,
+            changed: false,
+        });
+    }
+
+    let mut transaction = write_pool.begin_with("BEGIN IMMEDIATE").await?;
     let user = auth::session_user(&mut *transaction, token)
         .await?
         .ok_or(ReadStateError::InvalidSession)?;
     let (kind, head): (String, i64) =
         sqlx::query_as("SELECT kind, last_message_seq FROM channels WHERE id = ?")
-            .bind(channel_id.to_string())
+            .bind(&channel_key)
             .fetch_optional(&mut *transaction)
             .await?
             .ok_or(ReadStateError::ChannelNotFound)?;

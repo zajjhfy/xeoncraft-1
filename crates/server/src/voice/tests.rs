@@ -14,7 +14,7 @@ use protocol::auth::RedeemRequest;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicU8, Ordering},
 };
 use tempfile::TempDir;
@@ -245,6 +245,7 @@ struct FakeRoomService {
     sessions: [Uuid; 2],
     scenario: AtomicU8,
     deafened: AtomicBool,
+    removed: Mutex<Vec<(Uuid, Uuid)>>,
 }
 
 async fn room_service(
@@ -318,6 +319,16 @@ async fn room_service(
             service.deafened.store(value == "true", Ordering::Relaxed);
             Json(json!({})).into_response()
         }
+        "RemoveParticipant" => {
+            assert_eq!(
+                claims["video"],
+                json!({"room": service.channel, "roomAdmin": true})
+            );
+            let room: Uuid = serde_json::from_value(body["room"].clone()).unwrap();
+            let identity: Uuid = serde_json::from_value(body["identity"].clone()).unwrap();
+            service.removed.lock().unwrap().push((room, identity));
+            Json(json!({})).into_response()
+        }
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -348,6 +359,7 @@ async fn presence_deduplicates_user_sessions_and_recovers_the_complete_snapshot_
         sessions: [session, second],
         scenario: AtomicU8::new(0),
         deafened: AtomicBool::new(false),
+        removed: Mutex::default(),
     });
     let fake = Router::new()
         .route("/twirp/livekit.RoomService/{method}", post(room_service))
@@ -460,5 +472,141 @@ async fn presence_deduplicates_user_sessions_and_recovers_the_complete_snapshot_
             participants: vec![]
         }]
     );
+    listener.abort();
+}
+
+#[tokio::test]
+async fn revoked_expired_and_logged_out_sessions_are_omitted_and_removed_from_livekit() {
+    let directory = TempDir::new().unwrap();
+    let (config, database) = database(&directory).await;
+    let pool = database.pool.clone();
+    let read_pool = database.read_pool.clone();
+    let (first_token, first_session, account) = user(&pool).await;
+    let code = auth::issue_code(
+        &pool,
+        auth::InviteFor::DeviceLogin {
+            user_id: account.id,
+        },
+        5,
+    )
+    .await
+    .unwrap();
+    let second_token = auth::redeem(&pool, RedeemRequest::DeviceLogin { code })
+        .await
+        .unwrap()
+        .token;
+    let (second_session, _) = auth::active_session(&pool, &second_token)
+        .await
+        .unwrap()
+        .unwrap();
+    let channel = channels::list(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.kind == ChannelKind::Voice)
+        .unwrap()
+        .id;
+    let service = Arc::new(FakeRoomService {
+        channel,
+        sessions: [first_session, second_session],
+        scenario: AtomicU8::new(0),
+        deafened: AtomicBool::new(false),
+        removed: Mutex::default(),
+    });
+    let fake = Router::new()
+        .route("/twirp/livekit.RoomService/{method}", post(room_service))
+        .with_state(service.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let listener = tokio::spawn(async { axum::serve(listener, fake).await.unwrap() });
+    let voice = Voice::new(&url, KEY.into(), SECRET.into()).unwrap();
+    let app = http::router_with_voice(database, &config, voice.clone())
+        .await
+        .unwrap();
+
+    // Revoke second session via admin helper: snapshot omits it and triggers RemoveParticipant.
+    assert!(auth::revoke_session(&pool, second_session).await.unwrap());
+    let snapshot = voice.snapshot(&read_pool).await.unwrap();
+    assert_eq!(snapshot.rooms[0].participants.len(), 1);
+    assert_eq!(snapshot.rooms[0].participants[0].user.id, account.id);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if service
+                .removed
+                .lock()
+                .unwrap()
+                .contains(&(channel, second_session))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("revoked session should be evicted via RemoveParticipant");
+
+    // Expire first session directly in DB: snapshot becomes empty and triggers RemoveParticipant.
+    service.removed.lock().unwrap().clear();
+    sqlx::query("UPDATE sessions SET created_at = 0, expires_at = 1 WHERE id = ?")
+        .bind(first_session.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let after_expiry = voice.snapshot(&read_pool).await.unwrap();
+    assert!(after_expiry.rooms[0].participants.is_empty());
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if service
+                .removed
+                .lock()
+                .unwrap()
+                .contains(&(channel, first_session))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("expired session should be evicted via RemoveParticipant");
+
+    // Restore first session and verify POST /api/v1/auth/logout triggers immediate eviction.
+    service.removed.lock().unwrap().clear();
+    sqlx::query("UPDATE sessions SET expires_at = ? WHERE id = ?")
+        .bind(now_ms() + 60_000)
+        .bind(first_session.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let logout_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/logout")
+                .header("origin", "https://tauri.localhost")
+                .header("authorization", format!("Bearer {first_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(logout_response.status(), StatusCode::NO_CONTENT);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if service
+                .removed
+                .lock()
+                .unwrap()
+                .contains(&(channel, first_session))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("logout should trigger immediate RemoveParticipant");
+
     listener.abort();
 }

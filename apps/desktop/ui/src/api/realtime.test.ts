@@ -220,6 +220,22 @@ describe("application WebSocket", () => {
     expect(socket.close).toHaveBeenCalled();
   });
 
+  it("does not emit wake on focus or visibilitychange while the socket is healthy, but emits wake while reconnecting", () => {
+    const { connection, socket, updates } = start();
+    socket.receive({ type: "ready" });
+    updates.mockClear();
+
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(updates).not.toHaveBeenCalled();
+    expect(connection.getStatus()).toBe("ready");
+
+    socket.onclose?.({ code: 1006 });
+    expect(connection.getStatus()).toBe("reconnecting");
+    window.dispatchEvent(new Event("focus"));
+    expect(updates).toHaveBeenCalledExactlyOnceWith({ type: "wake" });
+  });
+
   it("retries after a missed heartbeat and cancels retries when the session closes locally", () => {
     const { connection, socket } = start();
     socket.receive({ type: "ready" });

@@ -608,7 +608,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
         }}
         onKeyDown={handleSidebarResizeKey}
       />
-      {viewingVoiceCall && activeVoiceChannel ? (
+      {viewingVoiceCall && activeVoiceChannel && (
         <VoiceCallScreen
           key={activeVoiceChannel.id}
           channel={activeVoiceChannel}
@@ -621,31 +621,28 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
           closeProfile={closeProfile}
           profileAnchor={profileCard?.anchor}
         />
-      ) : (
-        <>
-          {!firstText && (
-            <section className="chat-panel">
-              <header className="chat-header">
-                <h1>Текстовые каналы</h1>
-                <div className="chat-header-actions">{textToolbar}</div>
-              </header>
-            </section>
-          )}
-          {textChannels.filter((channel) => effectiveOpenedIds.includes(channel.id)).map((channel) => (
-            <TextChannel
-              key={channel.id} channel={channel} profile={profile} token={token}
-              members={members}
-              readState={readStates.get(channel.id)}
-              onMarkRead={markRead}
-              onLiveReadingChange={setChannelLiveReading}
-              drafts={channelDrafts}
-              active={channel.id === effectiveActiveId} disabled={disabled} connection={connection} notifications={notifications}
-              toolbar={channel.id === effectiveActiveId ? textToolbar : null}
-              openProfile={openProfile}
-            />
-          ))}
-        </>
       )}
+      {!viewingVoiceCall && !firstText && (
+        <section className="chat-panel">
+          <header className="chat-header">
+            <h1>Текстовые каналы</h1>
+            <div className="chat-header-actions">{textToolbar}</div>
+          </header>
+        </section>
+      )}
+      {textChannels.filter((channel) => effectiveOpenedIds.includes(channel.id)).map((channel) => (
+        <TextChannel
+          key={channel.id} channel={channel} profile={profile} token={token}
+          members={members}
+          readState={readStates.get(channel.id)}
+          onMarkRead={markRead}
+          onLiveReadingChange={setChannelLiveReading}
+          drafts={channelDrafts}
+          active={!viewingVoiceCall && channel.id === effectiveActiveId} disabled={disabled} connection={connection} notifications={notifications}
+          toolbar={!viewingVoiceCall && channel.id === effectiveActiveId ? textToolbar : null}
+          openProfile={openProfile}
+        />
+      ))}
       {showMembersPanel && (
         <>
           <button type="button" className="members-scrim" tabIndex={-1} aria-label="Закрыть панель участников" onClick={closeMembers} />

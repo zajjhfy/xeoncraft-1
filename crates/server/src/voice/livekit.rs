@@ -193,6 +193,66 @@ impl LiveKit {
         Ok(())
     }
 
+    pub(super) async fn rooms_with_participant(
+        &self,
+        channels: &[Uuid],
+        session: Uuid,
+    ) -> Result<Vec<Uuid>> {
+        if channels.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rooms: Rooms = self
+            .call(
+                "ListRooms",
+                &json!({ "names": channels }),
+                json!({ "roomList": true }),
+            )
+            .await?;
+        let target = session.to_string();
+        let streams = stream::iter(
+            rooms
+                .rooms
+                .into_iter()
+                .filter_map(|room| {
+                    let id = Uuid::parse_str(&room.name).ok()?;
+                    (id.to_string() == room.name && channels.contains(&id)).then_some(id)
+                })
+                .map(|channel| {
+                    let target = target.clone();
+                    async move {
+                        let result: Participants = self
+                            .call(
+                                "ListParticipants",
+                                &json!({ "room": channel }),
+                                json!({ "room": channel, "roomAdmin": true }),
+                            )
+                            .await?;
+                        let present = result
+                            .participants
+                            .into_iter()
+                            .any(|participant| participant.identity == target);
+                        Ok::<_, anyhow::Error>(present.then_some(channel))
+                    }
+                }),
+        );
+        let found: Vec<Option<Uuid>> = streams.buffer_unordered(4).try_collect().await?;
+        Ok(found.into_iter().flatten().collect())
+    }
+
+    pub(super) async fn remove_participant(&self, channel: Uuid, session: Uuid) -> Result<()> {
+        let _: Value = self
+            .call(
+                "RemoveParticipant",
+                &json!({
+                    "room": channel,
+                    "identity": session,
+                }),
+                json!({ "room": channel, "roomAdmin": true }),
+            )
+            .await?;
+        Ok(())
+    }
+
     pub(super) async fn delete_room(&self, channel: Uuid) -> Result<()> {
         let _: Value = self
             .call(

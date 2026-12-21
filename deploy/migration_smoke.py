@@ -1,6 +1,7 @@
 """Rehearse a cutover between two disposable Compose projects on the same runner."""
 
 import argparse
+import base64
 import os
 from pathlib import Path
 import subprocess
@@ -56,8 +57,11 @@ def verify_migration(source, target, url, ca_file):
     })
     channel_id = next(channel["id"] for channel in writer_screen["channels"] if channel["kind"] == "text")
     route = f"/api/v1/channels/{channel_id}/messages"
-    draft = {"client_message_id": str(uuid.uuid4()), "body": "before migration"}
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQ+c8IAAKHAS2xtUYIAAAAAElFTkSuQmCC"
+    draft = {"client_message_id": str(uuid.uuid4()), "body": "before migration", "images": [png]}
     recorded, _ = current.request("POST", route, 201, headers=writer, body=draft)
+    image_id = recorded["images"][0]["id"]
+    image_route = f"/api/v1/message-images/{image_id}"
     # Sending changes the writer's read cursor and the reader's unread count.
     writer_screen, _ = current.request("GET", "/api/v1/bootstrap", 200, headers=writer)
     reader_screen, _ = current.request("GET", "/api/v1/bootstrap", 200, headers=reader)
@@ -92,6 +96,9 @@ def verify_migration(source, target, url, ca_file):
         assert recovered.request("GET", "/api/v1/server", 200)[0] == original
         assert recovered.request("GET", "/api/v1/bootstrap", 200, headers=reader)[0] == reader_screen
         assert recovered.request("GET", route, 200, headers=reader)[0] == history
+        restored_image, restored_image_headers = recovered.request("GET", image_route, 200, headers=reader)
+        assert restored_image == base64.b64decode(png)
+        assert restored_image_headers["Content-Type"] == "image/png"
         recovered.request("GET", "/api/v1/bootstrap", 401, headers=writer)
 
         # Direct ingress uses the socket peer, even if a trusted-proxy header is forged.

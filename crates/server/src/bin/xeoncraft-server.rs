@@ -10,6 +10,10 @@ async fn main() -> Result<()> {
         .init();
     let config = Config::from_env()?;
     let db = Database::open(&config).await?;
+    let pruned = db.prune_orphaned_media().await?;
+    if pruned > 0 {
+        tracing::info!(pruned, "removed orphaned message image files on startup");
+    }
     let app = match Voice::from_env()? {
         Some(voice) => http::router_with_voice(db, &config, voice).await?,
         None => http::router(db, &config).await?,

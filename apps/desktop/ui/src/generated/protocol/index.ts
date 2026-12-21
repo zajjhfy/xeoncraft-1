@@ -60,6 +60,8 @@ export const MAX_MESSAGE_IMAGES_BYTES = 25165824;
 
 export const MAX_MESSAGE_REACTIONS = 20;
 
+export const MAX_CHANNEL_PINS = 50;
+
 export type MessagePageQuery = { before?: string, after?: string, until?: string, limit?: number, };
 
 export type SendMessageRequest = { client_message_id: string, body: string, reply_to_id?: string, images?: Array<string>, };

@@ -1,4 +1,4 @@
-use crate::{auth, now_ms};
+use crate::{auth, message_images, now_ms};
 use anyhow::{Context, Result, ensure};
 use protocol::{
     auth::Role,
@@ -214,6 +214,7 @@ pub async fn update(
 
 pub async fn delete(
     pool: &SqlitePool,
+    media_dir: &Path,
     token: &str,
     channel_id: Uuid,
 ) -> Result<Channel, ChannelError> {
@@ -228,6 +229,14 @@ pub async fn delete(
     .await?
     .ok_or(ChannelError::ChannelNotFound)?;
     let channel = row.into_channel()?;
+    let image_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT mi.id FROM message_images AS mi
+         JOIN messages AS m ON m.id = mi.message_id
+         WHERE m.channel_id = ?",
+    )
+    .bind(&id)
+    .fetch_all(&mut *transaction)
+    .await?;
     sqlx::query("DELETE FROM messages WHERE channel_id = ?")
         .bind(&id)
         .execute(&mut *transaction)
@@ -237,6 +246,7 @@ pub async fn delete(
         .execute(&mut *transaction)
         .await?;
     transaction.commit().await?;
+    message_images::remove_files(media_dir, &image_ids).await;
     Ok(channel)
 }
 

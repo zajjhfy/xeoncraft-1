@@ -19,9 +19,18 @@ export function useMemberDirectory(profile: ServerProfile, token: string, connec
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let lastFailed = false;
+
+    const scheduleFallback = () => {
+      clearTimeout(timer);
+      if (lastFailed || connection.getStatus() !== "ready") {
+        timer = setTimeout(() => void refresh(), REFRESH_INTERVAL);
+      }
+    };
 
     async function refresh() {
       clearTimeout(timer);
+      timer = undefined;
       inFlightRef.current?.controller.abort();
       const request = { controller: new AbortController(), updates: new Map<string, MemberSummary>() };
       inFlightRef.current = request;
@@ -32,6 +41,7 @@ export function useMemberDirectory(profile: ServerProfile, token: string, connec
         // A roster request may have read before an update arrived on the socket.
         for (const [id, member] of request.updates) directory.set(id, member);
         setMembers(directory);
+        lastFailed = false;
         setLoadFailed(false);
       } catch (failure) {
         if (request.controller.signal.aborted) return;
@@ -39,23 +49,35 @@ export function useMemberDirectory(profile: ServerProfile, token: string, connec
           void expireSession(token);
           return;
         }
+        lastFailed = true;
         setLoadFailed(true);
       } finally {
         if (inFlightRef.current === request) inFlightRef.current = undefined;
       }
-      timer = setTimeout(refresh, REFRESH_INTERVAL);
+      scheduleFallback();
     }
 
     const unsubscribe = connection.subscribe((update) => {
       if (update.type === "member.updated") {
         upsertMember(update.member);
-      } else if (update.type === "ready") {
+      } else if (update.type === "ready" || update.type === "wake") {
         void refresh();
+      }
+    });
+    const unsubscribeStatus = connection.subscribeStatus(() => {
+      if (connection.getStatus() === "ready") {
+        if (!lastFailed) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+      } else if (!inFlightRef.current && timer === undefined) {
+        scheduleFallback();
       }
     });
     void refresh();
     return () => {
       unsubscribe();
+      unsubscribeStatus();
       inFlightRef.current?.controller.abort();
       inFlightRef.current = undefined;
       clearTimeout(timer);

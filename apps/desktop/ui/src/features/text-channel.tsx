@@ -4,7 +4,7 @@ import type { FormEvent, ReactNode } from "react";
 import { deleteMessage, HttpError, listPins, pinMessage, readMessages, sendMessage, setMessageReaction, unpinMessage, updateMessage } from "../api/client";
 import type { ChatConnection } from "../api/realtime";
 import { Button } from "../components/ui/button";
-import { MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_REACTIONS } from "../generated/protocol";
+import { MAX_CHANNEL_PINS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_REACTIONS } from "../generated/protocol";
 import type { Channel, MemberSummary, Message, MessagePage, SendMessageRequest, ServerProfile } from "../generated/protocol";
 import { ChannelTimeline } from "./channel-timeline";
 import { applyMessageChange, applyPinChange, canDeleteMessage, canEditMessage, canSendMessage, canUnpinMessage, mergeMessages, messageAttempt, messageBytes } from "./chat-model";
@@ -35,6 +35,7 @@ const dayAndMonth = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long
 const RECONCILE_INTERVAL = 20_000;
 const BOTTOM_THRESHOLD = 72;
 const MAX_UNREAD_JUMP_PAGES = 50;
+const MAX_MESSAGE_JUMP_PAGES = 50;
 
 function chatError(error: unknown, fallback: string): string {
   if (error instanceof HttpError) {
@@ -139,6 +140,10 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
   const pinsToggle = useRef<HTMLButtonElement>(null);
   const oldestCursor = useRef<string | null>(null);
   const scrollTarget = useRef<ScrollTarget | null>(null);
+  const savedScrollTop = useRef<number | null>(null);
+  const wasActive = useRef(active);
+  const activeRef = useRef(active);
+  const needsFullRefreshRef = useRef(false);
   const jumpHighlight = useRef<Animation | null>(null);
   const body = draftBody(draft);
   const bytes = messageBytes(body);
@@ -186,6 +191,10 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
       drafts.set(channel.id, { draft, images, replyId });
     }
   }, [channel.id, draft, drafts, images, replyId]);
+
+  useEffect(() => {
+    activeRef.current = active;
+  }, [active]);
 
   useEffect(() => {
     hasSeenUnreadStart.current = false;
@@ -298,18 +307,24 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
         let nextBefore: string | null = before;
         const messages: Message[] = [];
         let found = false;
+        let pages = 0;
         do {
-          const page = await readMessages(profile, token, channel.id, { before: nextBefore }, signal);
+          const page = await readMessages(profile, token, channel.id, { before: nextBefore, limit: 100 }, signal);
           signal?.throwIfAborted();
           messages.push(...page.messages);
           nextBefore = page.next_before;
+          pages += 1;
           found = targetId !== undefined && page.messages.some((message) => message.id === targetId);
-        } while (targetId && !found && nextBefore !== null);
+        } while (targetId && !found && nextBefore !== null && pages < MAX_MESSAGE_JUMP_PAGES);
         const loaded = changes.reduce(applyMessageChange, messages);
         if (target && loaded.some((message) => message.id === target.messageId)) {
           scrollTarget.current = target;
         } else {
-          if (targetId) setHistoryError("Сообщение больше недоступно.");
+          if (targetId) {
+            setHistoryError(nextBefore !== null
+              ? "Сообщение слишком далеко в истории. Загрузите более ранние сообщения вручную."
+              : "Сообщение больше недоступно.");
+          }
           scrollTarget.current = viewport.current
             ? { height: viewport.current.scrollHeight, top: viewport.current.scrollTop } : "bottom";
         }
@@ -406,6 +421,8 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
       applyChange({ message: update.message });
     } else if (update.type === "message.deleted" && update.channel_id === channel.id) {
       applyChange({ deletedId: update.message_id });
+    } else if (update.type === "ready" && !activeRef.current) {
+      needsFullRefreshRef.current = true;
     }
   }), [applyChange, channel.id, connection]);
 
@@ -430,8 +447,10 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
       running = true;
       setChecking(true);
       let success = false;
+      const shouldRefresh = refresh || needsFullRefreshRef.current;
+      const wasInitialized = timeline.initialized;
       try {
-        const rewind = refresh && timeline.initialized
+        const rewind = shouldRefresh && wasInitialized
           ? oldestCursor.current === null ? "0" : (BigInt(oldestCursor.current) - 1n).toString()
           : undefined;
         await timeline.trackChanges((changes) => timeline.reconcile(
@@ -439,6 +458,9 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
           (messages, initial) => recovered(messages, initial, rewind, changes),
           scope.signal, rewind,
         ));
+        if (!wasInitialized || shouldRefresh) {
+          needsFullRefreshRef.current = false;
+        }
         setHistoryError("");
         success = true;
       } catch (error) {
@@ -476,9 +498,14 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
       }
     });
     acceptMessage.current = offer;
-    // Load over REST even when WebSocket is unavailable.
-    const first = window.setTimeout(() => { if (!running) void sync(true); }, 0);
-    const periodic = window.setInterval(() => { if (!running) void sync(true); }, RECONCILE_INTERVAL);
+    // Initial load or catch-up when returning to the channel; full reread only if WS recovered while inactive.
+    const first = window.setTimeout(() => { if (!running) void sync(needsFullRefreshRef.current); }, 0);
+    // Fallback polling runs only while WebSocket is degraded or initial history has not loaded yet.
+    const periodic = window.setInterval(() => {
+      if (!running && (connection.getStatus() !== "ready" || !timeline.initialized)) {
+        void sync(connection.getStatus() !== "ready");
+      }
+    }, RECONCILE_INTERVAL);
     return () => {
       scope.abort();
       unsubscribe();
@@ -517,7 +544,9 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
       if (update.type === "ready" || update.type === "wake") void refreshPins();
     });
     const first = window.setTimeout(() => void refreshPins(), 0);
-    const periodic = window.setInterval(() => void refreshPins(), RECONCILE_INTERVAL);
+    const periodic = window.setInterval(() => {
+      if (connection.getStatus() !== "ready") void refreshPins();
+    }, RECONCILE_INTERVAL);
     return () => {
       scope.abort();
       unsubscribe();
@@ -527,6 +556,8 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
   }, [active, channel.id, connection, expireSession, pinsOpen, profile, timeline, token]);
 
   useLayoutEffect(() => {
+    const becameActive = active && !wasActive.current;
+    wasActive.current = active;
     const element = viewport.current;
     const target = scrollTarget.current;
     if (!active || !element) return;
@@ -547,6 +578,9 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
       } else {
         element.scrollTop = target.top + element.scrollHeight - target.height;
       }
+      savedScrollTop.current = element.scrollTop;
+    } else if (becameActive && savedScrollTop.current !== null) {
+      element.scrollTop = savedScrollTop.current;
     }
     const frame = window.requestAnimationFrame(evaluateUnreadViewport);
     return () => window.cancelAnimationFrame(frame);
@@ -558,7 +592,10 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
       return;
     }
     const element = viewport.current;
-    const onCheck = () => evaluateUnreadViewport();
+    const onCheck = () => {
+      if (element) savedScrollTop.current = element.scrollTop;
+      evaluateUnreadViewport();
+    };
     element?.addEventListener("scroll", onCheck, { passive: true });
     window.addEventListener("focus", onCheck);
     window.addEventListener("blur", onCheck);
@@ -629,7 +666,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
 
   async function mutateMessage(
     message: Message, mutate: (signal?: AbortSignal) => Promise<Message | void>, fallback: string,
-    reportError = setActionError,
+    reportError = setActionError, formatError: (error: unknown, fallback: string) => string = chatError,
   ) {
     if (disabled || busyIds.has(message.id)) return false;
     const signal = lifetime.current?.signal;
@@ -653,7 +690,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
         await expireSession(token);
       } else {
         if (error instanceof HttpError && error.code === "MESSAGE_NOT_FOUND") applyChange({ deletedId: message.id });
-        reportError(chatError(error, fallback));
+        reportError(formatError(error, fallback));
       }
       return false;
     } finally {
@@ -675,10 +712,14 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
 
   function togglePin(message: Message, reportError = setActionError) {
     if (message.pinned_at && !canUnpinMessage(message, self?.id, self?.role)) return;
-    const operation = message.pinned_at ? unpinMessage : pinMessage;
+    const unpinning = Boolean(message.pinned_at);
+    const operation = unpinning ? unpinMessage : pinMessage;
     void mutateMessage(message, (signal) => operation(profile, token, channel.id, message.id, signal),
-      message.pinned_at ? "Не удалось открепить сообщение." : "Не удалось закрепить сообщение.",
-      reportError);
+      unpinning ? "Не удалось открепить сообщение." : "Не удалось закрепить сообщение.",
+      reportError,
+      (error, fallback) => (!unpinning && error instanceof HttpError && error.code === "INVALID_REQUEST"
+        ? `В канале уже закреплено максимум ${MAX_CHANNEL_PINS} сообщений.`
+        : chatError(error, fallback)));
   }
 
   async function copyMessage(message: Message) {

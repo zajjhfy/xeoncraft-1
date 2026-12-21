@@ -9,7 +9,7 @@ use axum::{
         rejection::{JsonRejection, PathRejection, QueryRejection},
         ws::WebSocketUpgrade,
     },
-    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
+    http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post},
@@ -43,6 +43,8 @@ use uuid::Uuid;
 
 const REDEEM_WINDOW: Duration = Duration::from_secs(60);
 const MAX_RATE_BUCKETS: usize = 4096;
+const PROFILE_BODY_TIMEOUT: Duration = Duration::from_secs(30);
+const SEND_MESSAGE_BODY_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[cfg(test)]
 mod tests;
@@ -66,7 +68,7 @@ pub async fn router_with_voice(
     config: &Config,
     voice: Voice,
 ) -> anyhow::Result<Router> {
-    let realtime = Realtime::with_voice(voice.observe(db.pool.clone()));
+    let realtime = Realtime::with_voice(voice.observe(db.read_pool.clone()));
     build_router(db, config, realtime, Some(voice)).await
 }
 
@@ -84,7 +86,7 @@ async fn build_router(
     realtime: Realtime,
     voice: Option<Voice>,
 ) -> anyhow::Result<Router> {
-    realtime.observe_profiles(db.pool.clone()).await?;
+    realtime.observe_profiles(db.read_pool.clone()).await?;
     let state = AppState {
         db: Arc::new(db),
         allowed_origins: config.allowed_origins.clone().into(),
@@ -192,7 +194,7 @@ async fn server_info(State(state): State<AppState>) -> Json<ServerInfo> {
 
 async fn ready(State(state): State<AppState>) -> Result<StatusCode, ApiFailure> {
     sqlx::query("SELECT 1")
-        .execute(&state.db.pool)
+        .execute(&state.db.read_pool)
         .await
         .map_err(ApiFailure::internal)?;
     Ok(StatusCode::NO_CONTENT)
@@ -200,30 +202,50 @@ async fn ready(State(state): State<AppState>) -> Result<StatusCode, ApiFailure> 
 
 async fn upgrade_websocket(
     State(state): State<AppState>,
+    extensions: Extensions,
+    headers: HeaderMap,
     uri: Uri,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiFailure> {
     if uri.query().is_some() {
         return Err(ApiFailure::invalid_request());
     }
+    let ip = extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .and_then(|ConnectInfo(addr)| client_ip(&headers, addr.ip(), state.trusted_caddy_ip));
     state
         .realtime
-        .upgrade(upgrade, state.db.pool.clone())
+        .upgrade(
+            upgrade,
+            state.db.read_pool.clone(),
+            state.db.pool.clone(),
+            ip,
+        )
         .ok_or_else(ApiFailure::unavailable)
+}
+
+async fn read_json_body<T: serde::de::DeserializeOwned>(
+    request: Request,
+    state: &AppState,
+    limit: Duration,
+) -> Result<T, ApiFailure> {
+    match tokio::time::timeout(limit, Json::<T>::from_request(request, state)).await {
+        Ok(Ok(Json(payload))) => Ok(payload),
+        Ok(Err(_)) | Err(_) => Err(ApiFailure::invalid_request()),
+    }
 }
 
 async fn redeem(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    payload: Result<Json<RedeemRequest>, JsonRejection>,
+    request: Request,
 ) -> Result<Json<SessionGrant>, ApiFailure> {
-    let ip = client_ip(&headers, peer.ip(), state.trusted_caddy_ip)
+    let ip = client_ip(request.headers(), peer.ip(), state.trusted_caddy_ip)
         .ok_or_else(ApiFailure::unavailable)?;
     state.limiter.check(ip)?;
-    let Json(request) = payload.map_err(|_| ApiFailure::invalid_request())?;
+    let request: RedeemRequest = read_json_body(request, &state, PROFILE_BODY_TIMEOUT).await?;
     let registration = matches!(request, RedeemRequest::Registration { .. });
-    let grant = auth::redeem(&state.db.pool, request)
+    let grant = auth::redeem_with_pools(&state.db.read_pool, &state.db.pool, request)
         .await
         .map_err(|error| match error {
             auth::RedeemError::InvalidRequest => ApiFailure::invalid_request(),
@@ -247,14 +269,14 @@ async fn bootstrap(
     headers: HeaderMap,
 ) -> Result<Json<Bootstrap>, ApiFailure> {
     let identity = require_user(&state, &headers).await?;
-    let user = profiles::get(&state.db.pool, identity.id)
+    let user = profiles::get(&state.db.read_pool, identity.id)
         .await
         .map_err(ApiFailure::internal)?
         .ok_or_else(ApiFailure::session_invalid)?;
-    let channels = channels::list(&state.db.pool)
+    let channels = channels::list(&state.db.read_pool)
         .await
         .map_err(ApiFailure::internal)?;
-    let read_states = read_states::list(&state.db.pool, identity.id)
+    let read_states = read_states::list(&state.db.read_pool, identity.id)
         .await
         .map_err(ApiFailure::internal)?;
     Ok(Json(Bootstrap {
@@ -265,7 +287,7 @@ async fn bootstrap(
 }
 
 async fn require_user(state: &AppState, headers: &HeaderMap) -> Result<User, ApiFailure> {
-    auth::session_user(&state.db.pool, bearer(headers)?)
+    auth::session_user(&state.db.read_pool, bearer(headers)?)
         .await
         .map_err(ApiFailure::internal)?
         .ok_or_else(ApiFailure::session_invalid)
@@ -277,7 +299,7 @@ async fn list_members(
 ) -> Result<Json<Vec<MemberSummary>>, ApiFailure> {
     require_user(&state, &headers).await?;
     Ok(Json(
-        profiles::members(&state.db.pool)
+        profiles::members(&state.db.read_pool)
             .await
             .map_err(ApiFailure::internal)?,
     ))
@@ -290,7 +312,7 @@ async fn read_profile(
 ) -> Result<Json<AccountProfile>, ApiFailure> {
     require_user(&state, &headers).await?;
     let Path(id) = path.map_err(|_| ApiFailure::invalid_request())?;
-    let profile = profiles::get(&state.db.pool, id)
+    let profile = profiles::get(&state.db.read_pool, id)
         .await
         .map_err(ApiFailure::internal)?
         .ok_or_else(|| ApiFailure::new(StatusCode::NOT_FOUND, ErrorCode::ProfileNotFound))?;
@@ -299,12 +321,13 @@ async fn read_profile(
 
 async fn update_profile(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    payload: Result<Json<UpdateProfileRequest>, JsonRejection>,
+    request: Request,
 ) -> Result<Json<AccountProfile>, ApiFailure> {
-    require_user(&state, &headers).await?;
-    let Json(request) = payload.map_err(|_| ApiFailure::invalid_request())?;
-    let update = profiles::ProfileUpdate::parse(request)
+    let token = bearer(request.headers())?.to_owned();
+    require_user(&state, request.headers()).await?;
+    let payload: UpdateProfileRequest =
+        read_json_body(request, &state, PROFILE_BODY_TIMEOUT).await?;
+    let update = profiles::ProfileUpdate::parse(payload)
         .await
         .map_err(|error| match error {
             profiles::InputError::InvalidText => ApiFailure::invalid_request(),
@@ -312,7 +335,7 @@ async fn update_profile(
             profiles::InputError::Internal(error) => ApiFailure::internal(error),
         })?;
     let profile = update
-        .save(&state.db.pool, bearer(&headers)?)
+        .save(&state.db.pool, &token)
         .await
         .map_err(ApiFailure::internal)?
         .ok_or_else(ApiFailure::session_invalid)?;
@@ -327,7 +350,7 @@ async fn read_avatar(
 ) -> Result<Response, ApiFailure> {
     require_user(&state, &headers).await?;
     let Path(id) = path.map_err(|_| ApiFailure::invalid_request())?;
-    let png = profiles::avatar(&state.db.pool, id)
+    let png = profiles::avatar(&state.db.read_pool, id)
         .await
         .map_err(ApiFailure::internal)?
         .ok_or_else(|| ApiFailure::new(StatusCode::NOT_FOUND, ErrorCode::AvatarNotFound))?;
@@ -347,7 +370,7 @@ async fn list_channels(
 ) -> Result<Json<Vec<Channel>>, ApiFailure> {
     require_user(&state, &headers).await?;
     Ok(Json(
-        channels::list(&state.db.pool)
+        channels::list(&state.db.read_pool)
             .await
             .map_err(ApiFailure::internal)?,
     ))
@@ -359,7 +382,7 @@ async fn list_read_states(
 ) -> Result<Json<Vec<ChannelReadState>>, ApiFailure> {
     let identity = require_user(&state, &headers).await?;
     Ok(Json(
-        read_states::list(&state.db.pool, identity.id)
+        read_states::list(&state.db.read_pool, identity.id)
             .await
             .map_err(ApiFailure::internal)?,
     ))
@@ -374,7 +397,14 @@ async fn mark_channel_read(
     let token = bearer(&headers)?;
     let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
     let Json(request) = payload.map_err(|_| ApiFailure::invalid_request())?;
-    let outcome = read_states::mark_read(&state.db.pool, token, channel_id, request).await?;
+    let outcome = read_states::mark_read(
+        &state.db.read_pool,
+        &state.db.pool,
+        token,
+        channel_id,
+        request,
+    )
+    .await?;
     if outcome.changed {
         state
             .realtime
@@ -390,7 +420,8 @@ async fn read_message_image(
 ) -> Result<Response, ApiFailure> {
     let token = bearer(&headers)?;
     let Path(id) = path.map_err(|_| ApiFailure::invalid_request())?;
-    let (mime, contents) = message_images::read(&state.db.pool, token, id).await?;
+    let (mime, contents) =
+        message_images::read(&state.db.read_pool, &state.db.media_dir, token, id).await?;
     Ok((
         [
             (header::CONTENT_TYPE, mime.as_str()),
@@ -437,7 +468,7 @@ async fn delete_channel(
     let token = bearer(&headers)?;
     require_user(&state, &headers).await?;
     let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
-    let channel = channels::delete(&state.db.pool, token, channel_id).await?;
+    let channel = channels::delete(&state.db.pool, &state.db.media_dir, token, channel_id).await?;
     state.realtime.channel_deleted(channel.id);
     if channel.kind == ChannelKind::Voice
         && let Some(voice) = &state.voice
@@ -451,10 +482,13 @@ async fn logout(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiFailure> {
-    if auth::logout(&state.db.pool, bearer(&headers)?)
+    if let Some(session_id) = auth::logout_session(&state.db.pool, bearer(&headers)?)
         .await
         .map_err(ApiFailure::internal)?
     {
+        if let Some(voice) = &state.voice {
+            voice.evict_session(state.db.read_pool.clone(), session_id);
+        }
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiFailure::session_invalid())
@@ -496,12 +530,12 @@ async fn require_voice_channel(
     path: Result<Path<Uuid>, PathRejection>,
     headers: &HeaderMap,
 ) -> Result<(Uuid, Uuid, User), ApiFailure> {
-    let (session, user) = auth::active_session(&state.db.pool, bearer(headers)?)
+    let (session, user) = auth::active_session(&state.db.read_pool, bearer(headers)?)
         .await
         .map_err(ApiFailure::internal)?
         .ok_or_else(ApiFailure::session_invalid)?;
     let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
-    let channel = channels::list(&state.db.pool)
+    let channel = channels::list(&state.db.read_pool)
         .await
         .map_err(ApiFailure::internal)?
         .into_iter()
@@ -526,7 +560,7 @@ async fn list_messages(
     let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
     let Query(query) = query.map_err(|_| ApiFailure::invalid_request())?;
     Ok(Json(
-        messages::page(&state.db.pool, token, channel_id, query).await?,
+        messages::page(&state.db.read_pool, token, channel_id, query).await?,
     ))
 }
 
@@ -538,10 +572,18 @@ async fn send_message(
     let token = bearer(request.headers())?.to_owned();
     let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
     require_user(&state, request.headers()).await?;
-    let Json(payload) = Json::<SendMessageRequest>::from_request(request, &state)
-        .await
-        .map_err(|_| ApiFailure::invalid_request())?;
-    let result = match messages::send(&state.db.pool, &token, channel_id, payload).await? {
+    let payload: SendMessageRequest =
+        read_json_body(request, &state, SEND_MESSAGE_BODY_TIMEOUT).await?;
+    let result = match messages::send(
+        &state.db.read_pool,
+        &state.db.pool,
+        &state.db.media_dir,
+        &token,
+        channel_id,
+        payload,
+    )
+    .await?
+    {
         messages::SendOutcome::Created {
             message,
             read_state,
@@ -561,14 +603,15 @@ async fn send_message(
 async fn update_message(
     State(state): State<AppState>,
     path: Result<Path<(Uuid, Uuid)>, PathRejection>,
-    headers: HeaderMap,
-    payload: Result<Json<UpdateMessageRequest>, JsonRejection>,
+    request: Request,
 ) -> Result<Json<Message>, ApiFailure> {
-    let token = bearer(&headers)?;
+    let token = bearer(request.headers())?.to_owned();
     let Path((channel_id, message_id)) = path.map_err(|_| ApiFailure::invalid_request())?;
-    let Json(request) = payload.map_err(|_| ApiFailure::invalid_request())?;
+    require_user(&state, request.headers()).await?;
+    let payload: UpdateMessageRequest =
+        read_json_body(request, &state, PROFILE_BODY_TIMEOUT).await?;
     let message =
-        match messages::update(&state.db.pool, token, channel_id, message_id, request).await? {
+        match messages::update(&state.db.pool, &token, channel_id, message_id, payload).await? {
             messages::UpdateOutcome::Updated(message) => {
                 state.realtime.message_updated(message.clone());
                 message
@@ -585,7 +628,14 @@ async fn delete_message(
 ) -> Result<StatusCode, ApiFailure> {
     let token = bearer(&headers)?;
     let Path((channel_id, message_id)) = path.map_err(|_| ApiFailure::invalid_request())?;
-    messages::delete(&state.db.pool, token, channel_id, message_id).await?;
+    messages::delete(
+        &state.db.pool,
+        &state.db.media_dir,
+        token,
+        channel_id,
+        message_id,
+    )
+    .await?;
     state.realtime.message_deleted(channel_id, message_id);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -619,7 +669,7 @@ async fn list_pins(
     let token = bearer(&headers)?;
     let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
     Ok(Json(
-        messages::pins(&state.db.pool, token, channel_id).await?,
+        messages::pins(&state.db.read_pool, token, channel_id).await?,
     ))
 }
 

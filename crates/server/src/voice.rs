@@ -85,6 +85,44 @@ impl Voice {
         });
     }
 
+    pub(crate) fn evict_session(&self, pool: SqlitePool, session: Uuid) {
+        let livekit = self.livekit.clone();
+        tokio::spawn(async move {
+            let channels: Vec<_> = match channels::list(&pool).await {
+                Ok(channels) => channels
+                    .into_iter()
+                    .filter(|channel| channel.kind == ChannelKind::Voice)
+                    .map(|channel| channel.id)
+                    .collect(),
+                Err(error) => {
+                    tracing::debug!(%session, %error, "could not list voice channels to evict logged-out session");
+                    return;
+                }
+            };
+            let rooms = match livekit.rooms_with_participant(&channels, session).await {
+                Ok(rooms) => rooms,
+                Err(error) => {
+                    tracing::debug!(%session, %error, "could not inspect LiveKit rooms to evict logged-out session");
+                    return;
+                }
+            };
+            for channel in rooms {
+                if let Err(error) = livekit.remove_participant(channel, session).await {
+                    tracing::debug!(%channel, %session, %error, "could not remove logged-out participant from LiveKit room");
+                }
+            }
+        });
+    }
+
+    fn evict_participant(&self, channel: Uuid, session: Uuid) {
+        let livekit = self.livekit.clone();
+        tokio::spawn(async move {
+            if let Err(error) = livekit.remove_participant(channel, session).await {
+                tracing::debug!(%channel, %session, %error, "could not remove inactive session from LiveKit room");
+            }
+        });
+    }
+
     pub(crate) fn observe(&self, pool: SqlitePool) -> watch::Receiver<VoiceSnapshot> {
         let (output, snapshots) = watch::channel(VoiceSnapshot::unavailable());
         let voice = self.clone();
@@ -142,6 +180,7 @@ impl Voice {
             .map(|session| session.id)
             .collect::<Vec<_>>();
         let users = auth::session_users(pool, &identities).await?;
+        let mut evictions = Vec::new();
         let rooms = channels
             .into_iter()
             .map(|channel_id| {
@@ -161,6 +200,8 @@ impl Voice {
                                 deafened: session.deafened,
                                 screen_sharing: session.screen_sharing,
                             });
+                    } else {
+                        evictions.push((channel_id, session.id));
                     }
                 }
                 VoiceRoom {
@@ -169,6 +210,9 @@ impl Voice {
                 }
             })
             .collect();
+        for (channel_id, session_id) in evictions {
+            self.evict_participant(channel_id, session_id);
+        }
         Ok(VoiceSnapshot {
             rooms,
             observed_at: Some(utc_iso(now_ms())?),

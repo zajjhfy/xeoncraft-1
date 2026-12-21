@@ -8,6 +8,7 @@ pub const MAX_MESSAGE_IMAGES: usize = 10;
 pub const MAX_MESSAGE_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_MESSAGE_IMAGES_BYTES: usize = 24 * 1024 * 1024;
 pub const MAX_MESSAGE_REACTIONS: usize = 20;
+pub const MAX_CHANNEL_PINS: usize = 50;
 
 #[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]

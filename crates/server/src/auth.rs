@@ -103,11 +103,19 @@ pub async fn redeem(
     pool: &SqlitePool,
     request: RedeemRequest,
 ) -> Result<SessionGrant, RedeemError> {
+    redeem_with_pools(pool, pool, request).await
+}
+
+pub(crate) async fn redeem_with_pools(
+    read_pool: &SqlitePool,
+    write_pool: &SqlitePool,
+    request: RedeemRequest,
+) -> Result<SessionGrant, RedeemError> {
     let code = match &request {
         RedeemRequest::Registration { code, .. } | RedeemRequest::DeviceLogin { code } => code,
     };
     let code_hash = Secret::hash_input(code).ok_or(RedeemError::InvalidCode)?;
-    let (purpose, profile) = match request {
+    let (purpose, pending_registration) = match request {
         RedeemRequest::Registration {
             nickname,
             display_name,
@@ -120,6 +128,28 @@ pub async fn redeem(
                 profiles::normalize_nickname(&nickname).map_err(|_| RedeemError::InvalidRequest)?;
             let text = profiles::ProfileText::parse(display_name, status, bio)
                 .map_err(|_| RedeemError::InvalidRequest)?;
+            ("registration", Some((nickname, text, avatar_png)))
+        }
+        RedeemRequest::DeviceLogin { .. } => ("device_login", None),
+    };
+    // Verify the invite code exists and is active before spending CPU/RAM decoding an avatar.
+    let code_active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM invite_codes
+            WHERE secret_hash = ? AND purpose = ? AND revoked_at IS NULL
+              AND expires_at > ? AND use_count < max_uses
+        )",
+    )
+    .bind(code_hash.as_slice())
+    .bind(purpose)
+    .bind(now_ms())
+    .fetch_one(read_pool)
+    .await?;
+    if !code_active {
+        return Err(RedeemError::InvalidCode);
+    }
+    let profile = match pending_registration {
+        Some((nickname, text, avatar_png)) => {
             let avatar = match avatar_png {
                 Some(png) => Some(profiles::Avatar::decode(png).await.map_err(
                     |error| match error {
@@ -131,12 +161,12 @@ pub async fn redeem(
                 )?),
                 None => None,
             };
-            ("registration", Some((nickname, text, avatar)))
+            Some((nickname, text, avatar))
         }
-        RedeemRequest::DeviceLogin { .. } => ("device_login", None),
+        None => None,
     };
     let token = Secret::generate()?;
-    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut transaction = write_pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = now_ms();
     let expires = now + SESSION_TTL_MS;
     let grant = SessionGrant {
@@ -256,11 +286,15 @@ pub(crate) async fn active_session<'e>(
 
 pub(crate) async fn session_users(pool: &SqlitePool, ids: &[Uuid]) -> Result<HashMap<Uuid, User>> {
     let mut users = HashMap::new();
+    let now = now_ms();
     for batch in ids.chunks(250) {
         let mut query = QueryBuilder::new(
             "SELECT sessions.id, users.id, users.display_name, users.avatar_id FROM sessions
-             INNER JOIN users ON sessions.user_id = users.id WHERE sessions.id IN (",
+             INNER JOIN users ON sessions.user_id = users.id
+             WHERE sessions.revoked_at IS NULL AND sessions.expires_at > ",
         );
+        query.push_bind(now);
+        query.push(" AND sessions.id IN (");
         {
             let mut list = query.separated(", ");
             for id in batch {
@@ -280,14 +314,25 @@ pub(crate) async fn session_users(pool: &SqlitePool, ids: &[Uuid]) -> Result<Has
 }
 
 pub async fn logout(pool: &SqlitePool, token: &str) -> Result<bool> {
+    Ok(logout_session(pool, token).await?.is_some())
+}
+
+pub(crate) async fn logout_session(pool: &SqlitePool, token: &str) -> Result<Option<Uuid>> {
     let Some(token_hash) = Secret::hash_input(token) else {
-        return Ok(false);
+        return Ok(None);
     };
     let now = now_ms();
-    Ok(sqlx::query(
-        "UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND expires_at > ? AND revoked_at IS NULL",
+    let session_id: Option<String> = sqlx::query_scalar(
+        "UPDATE sessions SET revoked_at = ?
+         WHERE token_hash = ? AND expires_at > ? AND revoked_at IS NULL
+         RETURNING id",
     )
-    .bind(now).bind(token_hash.as_slice()).bind(now).execute(pool).await?.rows_affected() != 0)
+    .bind(now)
+    .bind(token_hash.as_slice())
+    .bind(now)
+    .fetch_optional(pool)
+    .await?;
+    session_id.map(|id| Ok(id.parse()?)).transpose()
 }
 
 pub async fn revoke_session(pool: &SqlitePool, id: Uuid) -> Result<bool> {

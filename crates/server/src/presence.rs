@@ -1,6 +1,9 @@
 use protocol::realtime::{ActivityMode, PublicActivity, ServerFrame};
 use sqlx::SqlitePool;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex as StdMutex, Weak},
+};
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
@@ -27,17 +30,32 @@ type Accounts = BTreeMap<Uuid, Account>;
 #[derive(Clone, Default)]
 pub(crate) struct Presence {
     accounts: watch::Sender<Accounts>,
-    // Keep connection registration and publication ordered with committed mode changes.
-    mode_writes: Arc<Mutex<()>>,
+    // Keep per-user connection registration and publication ordered with committed mode changes.
+    user_locks: Arc<StdMutex<HashMap<Uuid, Weak<Mutex<()>>>>>,
 }
 
 impl Presence {
+    fn user_lock(&self, user_id: Uuid) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .user_locks
+            .lock()
+            .expect("presence lock table poisoned");
+        locks.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = locks.get(&user_id).and_then(Weak::upgrade) {
+            return existing;
+        }
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(user_id, Arc::downgrade(&lock));
+        lock
+    }
+
     pub(crate) async fn connect(
         &self,
         pool: &SqlitePool,
         user_id: Uuid,
     ) -> sqlx::Result<Connection> {
-        let _guard = self.mode_writes.lock().await;
+        let lock = self.user_lock(user_id);
+        let _guard = lock.lock().await;
         let stored: String = sqlx::query_scalar("SELECT activity_mode FROM users WHERE id = ?")
             .bind(user_id.to_string())
             .fetch_one(pool)
@@ -127,7 +145,8 @@ impl Connection {
     }
 
     pub(crate) async fn set_mode(&self, pool: &SqlitePool, mode: ActivityMode) -> sqlx::Result<()> {
-        let _guard = self.presence.mode_writes.lock().await;
+        let lock = self.presence.user_lock(self.user_id);
+        let _guard = lock.lock().await;
         if self.presence.accounts.borrow()[&self.user_id].mode == mode {
             return Ok(());
         }

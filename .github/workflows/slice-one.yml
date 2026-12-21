@@ -57,7 +57,7 @@ jobs:
       - name: Validate and start Compose
         run: |
           docker compose --env-file deploy/.env.ci config -q
-          docker compose --env-file deploy/.env.ci --project-name xeoncraft-ci-source run --rm --no-deps -T -e CADDY_SITE=http://:8080 -e CADDY_TLS= caddy caddy validate --config /etc/caddy/Caddyfile
+          docker compose --env-file deploy/.env.ci --project-name xeoncraft-ci-source run --rm --no-deps -T -e CADDY_SITE=http://:8080 -e CADDY_TLS= caddy caddy validate --config /etc/xeoncraft-deploy/Caddyfile --adapter caddyfile
           docker compose --env-file deploy/.env.ci --project-name xeoncraft-ci-source up -d --build --wait --wait-timeout 120
       - name: Verify access and chat through HTTPS and WSS
         run: |

@@ -858,3 +858,96 @@ async fn https_edge_contract_checks_origin_peer_and_client_rate_bucket() {
     let stale = send(&app, authenticated("GET", "/api/v1/bootstrap"), PROXY).await;
     assert_eq!(stale.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn redeem_and_profile_enforce_auth_rate_limit_and_invite_check_before_decoding() {
+    let (_dir, config, db) = fixture().await;
+    let app = http::router(db, &config).await.unwrap();
+
+    // Unauthenticated POST /api/v1/profile with malformed JSON must fail with 401 before body parsing.
+    let unauth_profile = send(
+        &app,
+        Request::post("/api/v1/profile")
+            .header("Origin", ORIGIN)
+            .header("Content-Type", "application/json")
+            .body(Body::from("{not-valid-json"))
+            .unwrap(),
+        PROXY,
+    )
+    .await;
+    assert_eq!(unauth_profile.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        json_body::<ApiError>(unauth_profile).await.code,
+        ErrorCode::SessionInvalid
+    );
+
+    // Missing verified X-Real-IP on /api/v1/auth/redeem with malformed JSON must fail with 503 before parsing.
+    let no_ip_redeem = send(
+        &app,
+        Request::post("/api/v1/auth/redeem")
+            .header("Origin", ORIGIN)
+            .header("Content-Type", "application/json")
+            .body(Body::from("{not-valid-json"))
+            .unwrap(),
+        PROXY,
+    )
+    .await;
+    assert_eq!(no_ip_redeem.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        json_body::<ApiError>(no_ip_redeem).await.code,
+        ErrorCode::Unavailable
+    );
+
+    // Non-existent 43-char base64url code with corrupt avatar must fail with CODE_INVALID before Avatar::decode.
+    let dummy_code = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    assert_eq!(dummy_code.len(), 43);
+    let bad_code = send(
+        &app,
+        redeem_request(
+            ORIGIN,
+            Some("100.64.9.1"),
+            json!({
+                "purpose": "registration",
+                "code": dummy_code,
+                "nickname": "attacker",
+                "avatar_png": STANDARD.encode(b"corrupt-not-an-image"),
+            }),
+        ),
+        PROXY,
+    )
+    .await;
+    assert_eq!(bad_code.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_body::<ApiError>(bad_code).await.code,
+        ErrorCode::CodeInvalid
+    );
+
+    // Exhaust the 2-attempt limit for 100.64.9.1, then malformed JSON must fail with 429 before body parsing.
+    let second_bad = send(
+        &app,
+        redeem_request(
+            ORIGIN,
+            Some("100.64.9.1"),
+            json!({ "purpose": "device_login", "code": dummy_code }),
+        ),
+        PROXY,
+    )
+    .await;
+    assert_eq!(second_bad.status(), StatusCode::BAD_REQUEST);
+    let limited_malformed = send(
+        &app,
+        Request::post("/api/v1/auth/redeem")
+            .header("Origin", ORIGIN)
+            .header("X-Real-IP", "100.64.9.1")
+            .header("Content-Type", "application/json")
+            .body(Body::from("{not-valid-json"))
+            .unwrap(),
+        PROXY,
+    )
+    .await;
+    assert_eq!(limited_malformed.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        json_body::<ApiError>(limited_malformed).await.code,
+        ErrorCode::RateLimited
+    );
+}

@@ -291,7 +291,9 @@ export class ChatConnection {
     if (this.stopped || this.status === "protocol-error") return;
     if (this.socket && Date.now() >= this.deadline) this.retry();
     this.checkIdle();
-    this.emit({ type: "wake" });
+    if (this.status !== "ready") {
+      this.emit({ type: "wake" });
+    }
   };
 
   private checkIdle = () => {

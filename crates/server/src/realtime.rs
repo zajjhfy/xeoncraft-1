@@ -11,14 +11,21 @@ use protocol::{
     voice::VoiceSnapshot,
 };
 use sqlx::SqlitePool;
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    net::IpAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{
-    sync::{Semaphore, broadcast, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, broadcast, watch},
     time::{Instant, MissedTickBehavior, interval_at, timeout},
 };
 use uuid::Uuid;
 
-const MAX_CONNECTIONS: usize = 64;
+pub(crate) const MAX_PRE_AUTH_CONNECTIONS: usize = 16;
+pub(crate) const MAX_PRE_AUTH_PER_IP: usize = 4;
+const MAX_CONNECTIONS: usize = 256;
 pub(crate) const EVENT_CAPACITY: usize = 128;
 const MAX_INCOMING_BYTES: usize = 1024;
 const AUTH_DEADLINE: Duration = Duration::from_secs(5);
@@ -32,9 +39,30 @@ enum RealtimeEvent {
     User { user_id: Uuid, payload: Utf8Bytes },
 }
 
+struct PreAuthIpGuard {
+    ip: IpAddr,
+    counts: Arc<Mutex<HashMap<IpAddr, usize>>>,
+}
+
+impl Drop for PreAuthIpGuard {
+    fn drop(&mut self) {
+        if let Ok(mut counts) = self.counts.lock()
+            && let Some(count) = counts.get_mut(&self.ip)
+        {
+            if *count <= 1 {
+                counts.remove(&self.ip);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Realtime {
     events: broadcast::Sender<RealtimeEvent>,
+    pre_auth: Arc<Semaphore>,
+    pre_auth_by_ip: Arc<Mutex<HashMap<IpAddr, usize>>>,
     connections: Arc<Semaphore>,
     voice: Option<watch::Receiver<VoiceSnapshot>>,
     presence: Presence,
@@ -45,6 +73,8 @@ impl Default for Realtime {
     fn default() -> Self {
         Self {
             events: broadcast::channel(EVENT_CAPACITY).0,
+            pre_auth: Arc::new(Semaphore::new(MAX_PRE_AUTH_CONNECTIONS)),
+            pre_auth_by_ip: Arc::new(Mutex::default()),
             connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             voice: None,
             presence: Presence::default(),
@@ -61,8 +91,32 @@ impl Realtime {
         }
     }
 
-    pub(crate) fn upgrade(&self, upgrade: WebSocketUpgrade, pool: SqlitePool) -> Option<Response> {
-        let permit = self.connections.clone().try_acquire_owned().ok()?;
+    fn acquire_pre_auth_ip(&self, ip: IpAddr) -> Option<PreAuthIpGuard> {
+        let mut counts = self.pre_auth_by_ip.lock().ok()?;
+        let entry = counts.entry(ip).or_insert(0);
+        if *entry >= MAX_PRE_AUTH_PER_IP {
+            return None;
+        }
+        *entry += 1;
+        Some(PreAuthIpGuard {
+            ip,
+            counts: self.pre_auth_by_ip.clone(),
+        })
+    }
+
+    pub(crate) fn upgrade(
+        &self,
+        upgrade: WebSocketUpgrade,
+        read_pool: SqlitePool,
+        write_pool: SqlitePool,
+        client_ip: Option<IpAddr>,
+    ) -> Option<Response> {
+        let ip_guard = match client_ip {
+            Some(ip) => Some(self.acquire_pre_auth_ip(ip)?),
+            None => None,
+        };
+        let pre_auth_permit = self.pre_auth.clone().try_acquire_owned().ok()?;
+        let connections = self.connections.clone();
         let events = self.events.clone();
         let voice = self.voice.clone();
         let presence = self.presence.clone();
@@ -73,8 +127,18 @@ impl Realtime {
                 .write_buffer_size(0)
                 .max_write_buffer_size(64 * 1024)
                 .on_upgrade(move |socket| async move {
-                    let _permit = permit;
-                    serve(socket, pool, events, voice, presence).await;
+                    serve(
+                        socket,
+                        read_pool,
+                        write_pool,
+                        events,
+                        voice,
+                        presence,
+                        connections,
+                        pre_auth_permit,
+                        ip_guard,
+                    )
+                    .await;
                 }),
         )
     }
@@ -175,12 +239,17 @@ async fn profile_index(pool: &SqlitePool) -> anyhow::Result<BTreeMap<Uuid, Accou
         .collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve(
     mut socket: WebSocket,
-    pool: SqlitePool,
+    read_pool: SqlitePool,
+    write_pool: SqlitePool,
     events: broadcast::Sender<RealtimeEvent>,
     mut voice: Option<watch::Receiver<VoiceSnapshot>>,
     presence: Presence,
+    connections: Arc<Semaphore>,
+    pre_auth_permit: OwnedSemaphorePermit,
+    ip_guard: Option<PreAuthIpGuard>,
 ) {
     let token = match timeout(AUTH_DEADLINE, socket.recv()).await {
         Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str(&text) {
@@ -190,14 +259,19 @@ async fn serve(
         Ok(Some(Ok(Message::Close(_))) | None) => return,
         _ => return close(&mut socket, PROTOCOL_CLOSED).await,
     };
-    let user_id = match check_session(&pool, &token).await {
+    let user_id = match check_session(&read_pool, &token).await {
         Ok(user_id) => user_id,
         Err(code) => return close(&mut socket, code).await,
     };
+    let Ok(_auth_permit) = connections.try_acquire_owned() else {
+        return close(&mut socket, close_code::AGAIN).await;
+    };
+    drop(pre_auth_permit);
+    drop(ip_guard);
 
     // Register the subscription before the client can start taking its REST snapshot.
     let mut subscription = events.subscribe();
-    let mut connection = match presence.connect(&pool, user_id).await {
+    let mut connection = match presence.connect(&read_pool, user_id).await {
         Ok(connection) => connection,
         Err(error) => {
             tracing::error!(%error, "could not load activity mode");
@@ -225,7 +299,7 @@ async fn serve(
         tokio::select! {
             biased;
             _ = heartbeat.tick() => {
-                if let Err(code) = check_session(&pool, &token).await {
+                if let Err(code) = check_session(&read_pool, &token).await {
                     break code;
                 }
                 if pending_pong.is_some() {
@@ -245,7 +319,7 @@ async fn serve(
                     }
                     Ok(ClientFrame::SetIdle { idle }) => connection.set_idle(idle),
                     Ok(ClientFrame::SetActivityMode { mode }) => {
-                        if let Err(error) = connection.set_mode(&pool, mode).await {
+                        if let Err(error) = connection.set_mode(&write_pool, mode).await {
                             tracing::error!(%error, "could not save activity mode");
                             break close_code::AGAIN;
                         }

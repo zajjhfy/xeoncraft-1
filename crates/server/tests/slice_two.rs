@@ -14,8 +14,8 @@ use protocol::{
         MAX_CHANNEL_NAME_LENGTH,
     },
     messages::{
-        MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_IMAGES, Message, MessageKind, MessagePage,
-        MessageReply, SendMessageRequest,
+        MAX_CHANNEL_PINS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_IMAGES, Message, MessageKind,
+        MessagePage, MessageReply, SendMessageRequest,
     },
 };
 use serde::de::DeserializeOwned;
@@ -2009,4 +2009,404 @@ async fn read_states_migration_seeds_existing_users_as_caught_up() {
             first_unread_seq: Some("3".into()),
         }
     );
+}
+
+#[tokio::test]
+async fn channel_pins_are_capped_and_repinning_remains_idempotent() {
+    let test = TestServer::new().await;
+    let mut ids = Vec::with_capacity(MAX_CHANNEL_PINS + 1);
+    for index in 0..=MAX_CHANNEL_PINS {
+        if index > 0 && index % 5 == 0 {
+            sqlx::query("DELETE FROM message_send_rate")
+                .execute(&test.pool)
+                .await
+                .unwrap();
+        }
+        let message: Message = read_json(
+            send(
+                &test.app,
+                test.text,
+                &test.token,
+                Uuid::new_v4(),
+                &format!("msg-{index}"),
+            )
+            .await,
+        )
+        .await;
+        ids.push(message.id);
+    }
+    let pin = |id: Uuid, method: &str| {
+        test.app.clone().oneshot(request(
+            method,
+            format!("/api/v1/channels/{}/messages/{id}/pin", test.text),
+            Some(&test.token),
+            None,
+        ))
+    };
+    for &id in &ids[..MAX_CHANNEL_PINS] {
+        assert_eq!(pin(id, "POST").await.unwrap().status(), StatusCode::OK);
+    }
+    // Re-pinning an already-pinned message stays idempotent at the cap.
+    assert_eq!(pin(ids[0], "POST").await.unwrap().status(), StatusCode::OK);
+
+    // Pinning beyond MAX_CHANNEL_PINS is rejected with 400 INVALID_REQUEST.
+    assert_error(
+        pin(ids[MAX_CHANNEL_PINS], "POST").await.unwrap(),
+        StatusCode::BAD_REQUEST,
+        ErrorCode::InvalidRequest,
+    )
+    .await;
+
+    let listed: Vec<Message> = read_json(
+        test.app
+            .clone()
+            .oneshot(request(
+                "GET",
+                format!("/api/v1/channels/{}/pins", test.text),
+                Some(&test.token),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(listed.len(), MAX_CHANNEL_PINS);
+
+    // Unpinning one message frees a slot for the next pin.
+    assert_eq!(
+        pin(ids[0], "DELETE").await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        pin(ids[MAX_CHANNEL_PINS], "POST").await.unwrap().status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn external_message_images_migrate_legacy_blobs_and_clean_up_files() {
+    let directory = TempDir::new().unwrap();
+    let cfg = config(&directory);
+    tokio::fs::write(&cfg.seed_path, SEED).await.unwrap();
+
+    // Build a pre-migration-12 database with an inline message_images.contents BLOB.
+    let pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(&cfg.db_path)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    let mut previous = sqlx::migrate!();
+    previous
+        .migrations
+        .to_mut()
+        .retain(|migration| migration.version < 12);
+    previous.run(&pool).await.unwrap();
+
+    let token = new_user(&pool, "Лена").await;
+    let author_id = auth::session_user(&pool, &token).await.unwrap().unwrap().id;
+    let channel_id = Uuid::new_v4();
+    let message_id = Uuid::new_v4();
+    let legacy_image_id = Uuid::new_v4();
+    let mut png_bytes = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(2, 2)
+        .write_to(&mut png_bytes, ImageFormat::Png)
+        .unwrap();
+    let png_bytes = png_bytes.into_inner();
+    sqlx::query(
+        "INSERT INTO channels (id, slug, name, kind, position, last_message_seq)
+         VALUES (?, 'legacy-media', 'Legacy Media', 'text', 1, 1)",
+    )
+    .bind(channel_id.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO messages (id, channel_id, author_id, client_message_id, seq, body, created_at, original_images_hash)
+         VALUES (?, ?, ?, ?, 1, '', 1, ?)",
+    )
+    .bind(message_id.to_string())
+    .bind(channel_id.to_string())
+    .bind(author_id.to_string())
+    .bind(Uuid::new_v4().to_string())
+    .bind(&Sha256::digest(&png_bytes)[..])
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO message_images (id, message_id, position, mime, width, height, contents)
+         VALUES (?, ?, 0, 'image/png', 2, 2, ?)",
+    )
+    .bind(legacy_image_id.to_string())
+    .bind(message_id.to_string())
+    .bind(&png_bytes)
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    // Opening Database runs migration 12 + migrates legacy BLOB to media/<id> and nulls contents.
+    let db = Database::open(&cfg).await.unwrap();
+    let media_dir = db.media_dir.clone();
+    let db_pool = db.pool.clone();
+    let legacy_file = media_dir.join(legacy_image_id.to_string());
+    assert!(legacy_file.is_file());
+    assert_eq!(tokio::fs::read(&legacy_file).await.unwrap(), png_bytes);
+    let stored_blob: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT contents FROM message_images WHERE id = ?")
+            .bind(legacy_image_id.to_string())
+            .fetch_one(&db_pool)
+            .await
+            .unwrap();
+    assert!(stored_blob.is_none());
+
+    // Orphaned file is removed by prune_orphaned_media without affecting referenced files.
+    let orphan_file = media_dir.join(Uuid::new_v4().to_string());
+    tokio::fs::write(&orphan_file, b"orphan").await.unwrap();
+    assert_eq!(db.prune_orphaned_media().await.unwrap(), 1);
+    assert!(!orphan_file.exists());
+    assert!(legacy_file.is_file());
+
+    let app = http::router(db, &cfg).await.unwrap();
+    let fetched = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            format!("/api/v1/message-images/{legacy_image_id}"),
+            Some(&token),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(fetched.status(), StatusCode::OK);
+    assert_eq!(
+        to_bytes(fetched.into_body(), 64 * 1024)
+            .await
+            .unwrap()
+            .as_ref(),
+        png_bytes.as_slice()
+    );
+
+    // Uploading a new image writes to disk with contents = NULL, and deleting removes the file.
+    let created: Message = read_json(
+        app.clone()
+            .oneshot(request(
+                "POST",
+                path(channel_id, ""),
+                Some(&token),
+                Some(SendMessageRequest {
+                    client_message_id: Uuid::new_v4(),
+                    body: String::new(),
+                    reply_to_id: None,
+                    images: Some(vec![STANDARD.encode(&png_bytes)]),
+                }),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let new_image_id = created.images.unwrap()[0].id;
+    let new_file = media_dir.join(new_image_id.to_string());
+    assert!(new_file.is_file());
+    let new_blob: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT contents FROM message_images WHERE id = ?")
+            .bind(new_image_id.to_string())
+            .fetch_one(&db_pool)
+            .await
+            .unwrap();
+    assert!(new_blob.is_none());
+
+    assert_eq!(
+        app.clone()
+            .oneshot(request(
+                "DELETE",
+                path(channel_id, &format!("/{}", created.id)),
+                Some(&token),
+                None,
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(!new_file.exists());
+
+    // Deleting the channel removes remaining message image files on disk.
+    assert!(
+        auth::set_role(&db_pool, author_id, Role::Admin)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(request(
+                "DELETE",
+                format!("/api/v1/channels/{channel_id}"),
+                Some(&token),
+                None,
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(!legacy_file.exists());
+}
+
+#[tokio::test]
+async fn unread_query_uses_covering_index_and_reads_bypass_active_writer_lock() {
+    let test = TestServer::new().await;
+    let bob = new_user(&test.pool, "Боб").await;
+    let bob_id = auth::session_user(&test.pool, &bob)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    send(&test.app, test.text, &test.token, Uuid::new_v4(), "hello").await;
+
+    let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+        "EXPLAIN QUERY PLAN
+         SELECT
+            c.id AS channel_id,
+            COALESCE(rs.last_read_seq, 0) AS last_read_seq,
+            c.last_message_seq AS latest_seq,
+            COUNT(m.seq) AS unread_count,
+            MIN(m.seq) AS first_unread_seq
+         FROM channels AS c
+         LEFT JOIN channel_read_states AS rs
+           ON rs.channel_id = c.id AND rs.user_id = ?
+         LEFT JOIN messages AS m
+           ON m.channel_id = c.id
+          AND m.seq > COALESCE(rs.last_read_seq, 0)
+          AND m.author_id != ?
+          AND m.is_pin_notice = 0
+         WHERE c.kind = 'text'
+         GROUP BY c.id
+         ORDER BY c.position, c.id",
+    )
+    .bind(bob_id.to_string())
+    .bind(bob_id.to_string())
+    .fetch_all(&test.pool)
+    .await
+    .unwrap();
+    let details: Vec<&str> = plan
+        .iter()
+        .map(|(_, _, _, detail)| detail.as_str())
+        .collect();
+    assert!(
+        details
+            .iter()
+            .any(|detail| detail.contains("COVERING INDEX idx_messages_unread")),
+        "expected covering index idx_messages_unread in plan: {details:?}"
+    );
+
+    // Hold the single writer connection in BEGIN IMMEDIATE; WAL reads, /health/ready, and no-op mark_read must still succeed without blocking.
+    let writer_lock = test.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let ready = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        test.app
+            .clone()
+            .oneshot(Request::get("/health/ready").body(Body::empty()).unwrap()),
+    )
+    .await
+    .expect("/health/ready must not block behind writer")
+    .unwrap();
+    assert_eq!(ready.status(), StatusCode::NO_CONTENT);
+
+    let read_states_res = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        test.app.clone().oneshot(request(
+            "GET",
+            "/api/v1/read-states".into(),
+            Some(&bob),
+            None,
+        )),
+    )
+    .await
+    .expect("GET /read-states must not block behind writer")
+    .unwrap();
+    assert_eq!(read_states_res.status(), StatusCode::OK);
+
+    let noop_mark = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        mark_read_request(
+            &test.app,
+            test.text,
+            Some(&bob),
+            serde_json::json!({"last_read_seq": "0"}),
+        ),
+    )
+    .await
+    .expect("no-op mark_read must short-circuit on read pool without waiting on writer lock");
+    assert_eq!(noop_mark.status(), StatusCode::OK);
+    writer_lock.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn send_message_rejects_voice_channel_and_rate_limit_before_decoding_images() {
+    let test = TestServer::new().await;
+    let corrupt_image = STANDARD.encode(b"not-an-image");
+
+    // Corrupt image sent to a voice channel returns 403 CHANNEL_NOT_TEXT (pre-decode check).
+    let voice_reply = test
+        .app
+        .clone()
+        .oneshot(request(
+            "POST",
+            path(test.voice, ""),
+            Some(&test.token),
+            Some(SendMessageRequest {
+                client_message_id: Uuid::new_v4(),
+                body: String::new(),
+                reply_to_id: None,
+                images: Some(vec![corrupt_image.clone()]),
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_error(
+        voice_reply,
+        StatusCode::FORBIDDEN,
+        ErrorCode::ChannelNotText,
+    )
+    .await;
+
+    // Exhaust the 5-message rate window, then a 6th message with a corrupt image returns 429 RATE_LIMITED before pixel decode.
+    for index in 0..5 {
+        assert_eq!(
+            send(
+                &test.app,
+                test.text,
+                &test.token,
+                Uuid::new_v4(),
+                &format!("burst-{index}")
+            )
+            .await
+            .status(),
+            StatusCode::CREATED
+        );
+    }
+    let limited_image = test
+        .app
+        .clone()
+        .oneshot(request(
+            "POST",
+            path(test.text, ""),
+            Some(&test.token),
+            Some(SendMessageRequest {
+                client_message_id: Uuid::new_v4(),
+                body: String::new(),
+                reply_to_id: None,
+                images: Some(vec![corrupt_image]),
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_error(
+        limited_image,
+        StatusCode::TOO_MANY_REQUESTS,
+        ErrorCode::RateLimited,
+    )
+    .await;
 }

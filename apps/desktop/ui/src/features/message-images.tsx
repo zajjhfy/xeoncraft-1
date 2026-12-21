@@ -1,9 +1,10 @@
 import { ImageIcon, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { messageImageTypes, readMessageImage } from "../api/client";
+import { messageImageTypes } from "../api/client";
 import { Button } from "../components/ui/button";
 import { MAX_MESSAGE_IMAGE_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_IMAGES_BYTES } from "../generated/protocol";
 import type { MessageImage, ServerProfile } from "../generated/protocol";
+import { messageImageCache } from "./message-image-cache";
 
 export const imageFileAccept = [...messageImageTypes, ".png", ".jpeg", ".jpg", ".gif", ".webp"].join(",");
 
@@ -63,40 +64,39 @@ export function ChatImage({ image, index, profile, token }: {
 }) {
   const tile = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const [visit, setVisit] = useState(0);
-  const [result, setResult] = useState<{ visit: number; url?: string }>();
+  const [visible, setVisible] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const active = visible || dialogOpen;
+  const cacheKey = `${profile.origin}\0${token}\0${image.id}\0${attempt}`;
+  const [result, setResult] = useState<{ key: string; url?: string }>();
   const label = `Изображение ${index + 1}`;
-  const current = visit !== 0 && result?.visit === visit ? result : undefined;
-  const url = current?.url;
-  const failed = current && !url;
+  const current = active && result?.key === cacheKey ? result : undefined;
+  const cachedUrl = active ? messageImageCache.peek(profile, token, image.id) : undefined;
+  const url = current?.url ?? cachedUrl;
+  const failed = current !== undefined && !url;
 
   useEffect(() => {
     if (!tile.current) return;
-    let visits = 0;
     const observer = new IntersectionObserver(([entry]) => {
-      setVisit(entry.isIntersecting ? ++visits : 0);
+      setVisible(entry.isIntersecting);
     }, { root: tile.current.closest(".chat-history"), rootMargin: "200px 0px" });
     observer.observe(tile.current);
     return () => observer.disconnect();
   }, []);
 
   useEffect(() => {
-    if (visit === 0) return;
-    const controller = new AbortController();
-    let objectUrl: string | undefined;
-    void readMessageImage(profile, token, image.id, controller.signal).then((blob) => {
-      if (controller.signal.aborted) return;
-      objectUrl = URL.createObjectURL(blob);
-      setResult({ visit, url: objectUrl });
-    }, () => {
-      if (!controller.signal.aborted) setResult({ visit });
+    if (!active) return;
+    let cancelled = false;
+    const handle = messageImageCache.acquire(profile, token, image.id);
+    void handle.promise.then((loadedUrl) => {
+      if (!cancelled) setResult({ key: cacheKey, url: loadedUrl });
     });
     return () => {
-      controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      cancelled = true;
+      handle.release();
     };
-  }, [attempt, image.id, profile, token, visit]);
+  }, [active, cacheKey, image.id, profile, token]);
 
   return (
     <>
@@ -106,10 +106,12 @@ export function ChatImage({ image, index, profile, token }: {
         aria-haspopup={url ? "dialog" : undefined}
         aria-disabled={!url && !failed}
         onClick={() => {
-          if (url) dialog.current?.showModal();
-          else if (failed) {
+          if (url) {
+            setDialogOpen(true);
+            dialog.current?.showModal();
+          } else if (failed) {
             setResult(undefined);
-            setAttempt(attempt + 1);
+            setAttempt((value) => value + 1);
           }
         }}>
         {url ? <img src={url} alt={label} decoding="async" />
@@ -117,6 +119,7 @@ export function ChatImage({ image, index, profile, token }: {
       </button>
       {url && (
         <dialog ref={dialog} className="chat-image-dialog" aria-label={label}
+          onClose={() => setDialogOpen(false)}
           onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
           onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
           <Button variant="ghost" aria-label="Закрыть изображение" onClick={() => dialog.current?.close()}>

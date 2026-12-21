@@ -1,4 +1,4 @@
-use crate::auth;
+use crate::{acquire_image_decode_permit, auth};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, imageops::FilterType};
 use protocol::auth::{
@@ -88,9 +88,13 @@ impl Avatar {
         if base64.len() > MAX_BASE64_BYTES {
             return Err(InputError::InvalidAvatar);
         }
-        let png = tokio::task::spawn_blocking(move || normalize_avatar(&base64))
-            .await?
-            .ok_or(InputError::InvalidAvatar)?;
+        let permit = acquire_image_decode_permit().await;
+        let png = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            normalize_avatar(&base64)
+        })
+        .await?
+        .ok_or(InputError::InvalidAvatar)?;
         Ok(Self {
             id: Uuid::new_v4().to_string(),
             png,
