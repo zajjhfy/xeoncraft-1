@@ -58,6 +58,7 @@ pub(super) struct VoiceSession {
     pub id: Uuid,
     pub microphone_muted: bool,
     pub deafened: bool,
+    pub screen_sharing: bool,
 }
 
 const DEAFENED_ATTRIBUTE: &str = "xeoncraft.deafened";
@@ -102,8 +103,8 @@ impl LiveKit {
             "metadata": user.to_string(),
             "video": {
                 "room": channel, "roomJoin": true, "canSubscribe": true, "canPublish": true,
-                "canPublishSources": ["microphone"], "canPublishData": false,
-                "canUpdateOwnMetadata": false
+                "canPublishSources": ["microphone", "screen_share", "screen_share_audio"],
+                "canPublishData": false, "canUpdateOwnMetadata": false
             }
         }))
     }
@@ -149,6 +150,10 @@ impl LiveKit {
                                 .iter()
                                 .filter(|track| track.source == "MICROPHONE")
                                 .peekable();
+                            let screen_sharing = participant
+                                .tracks
+                                .iter()
+                                .any(|track| track.source == "SCREEN_SHARE" && !track.muted);
                             Some(VoiceSession {
                                 id,
                                 microphone_muted: microphones.peek().is_some()
@@ -157,6 +162,7 @@ impl LiveKit {
                                     .attributes
                                     .get(DEAFENED_ATTRIBUTE)
                                     .is_some_and(|value| value == "true"),
+                                screen_sharing,
                             })
                         })
                         .collect::<Vec<_>>();

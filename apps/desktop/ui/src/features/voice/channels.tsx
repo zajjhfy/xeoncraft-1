@@ -1,4 +1,7 @@
-import { AudioLines, Check, ChevronDown, ChevronUp, Headphones, HeadphoneOff, Mic, MicOff, Plus, Settings, Signal, Volume2 } from "lucide-react";
+import {
+  AudioLines, Check, ChevronDown, ChevronUp, Headphones, HeadphoneOff, Mic, MicOff,
+  Plus, ScreenShare, ScreenShareOff, Settings, Signal, Volume2,
+} from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatConnection } from "../../api/realtime";
 import { Button } from "../../components/ui/button";
@@ -61,17 +64,20 @@ export function useVoiceRooms(
   return { call, callView, snapshot, stale: !snapshot || snapshot.stale || network !== "ready" };
 }
 
-type VoiceRooms = ReturnType<typeof useVoiceRooms>;
+export type VoiceRooms = ReturnType<typeof useVoiceRooms>;
 
-type VolumeMenuAnchor = { userId: string; channelId: string; trigger: HTMLButtonElement; x: number; y: number };
+export type VolumeMenuAnchor = { userId: string; channelId: string; trigger: HTMLButtonElement; x: number; y: number };
 
 export function VoiceChannels({
-  channels, voice, members, selfId, openProfile, closeProfile, profileAnchor, disabled, onCreate, onEdit,
+  channels, voice, members, selfId, viewingCall, onOpenCallScreen,
+  openProfile, closeProfile, profileAnchor, disabled, onCreate, onEdit,
 }: {
   channels: Channel[];
   voice: VoiceRooms;
   members?: ReadonlyMap<string, MemberSummary>;
   selfId: string;
+  viewingCall: boolean;
+  onOpenCallScreen: () => void;
   openProfile: OpenProfile;
   closeProfile: () => void;
   profileAnchor?: HTMLButtonElement;
@@ -82,11 +88,19 @@ export function VoiceChannels({
   const { call, callView, snapshot, stale } = voice;
   const [volumeMenu, setVolumeMenu] = useState<VolumeMenuAnchor | null>(null);
   const closeVolume = useCallback(() => setVolumeMenu(null), []);
-  const activeMenu = volumeMenu && channels.some(({ id }) => id === volumeMenu.channelId)
-    && snapshot?.rooms.find(({ channel_id }) => channel_id === volumeMenu.channelId)
-      ?.participants.find(({ id }) => id === volumeMenu.userId);
+  const activeMenuSnapshot = volumeMenu && channels.some(({ id }) => id === volumeMenu.channelId)
+    ? snapshot?.rooms.find(({ channel_id }) => channel_id === volumeMenu.channelId)
+      ?.participants.find(({ id }) => id === volumeMenu.userId)
+    : undefined;
+  const activeMenuLive = volumeMenu
+    && callView.channelId === volumeMenu.channelId
+    && callView.phase !== "idle"
+    ? callView.roomParticipants.find(({ userId }) => userId === volumeMenu.userId)
+    : undefined;
+  const activeMenuParticipant = activeMenuSnapshot
+    ?? (activeMenuLive ? (members?.get(activeMenuLive.userId) ?? { id: activeMenuLive.userId, display_name: activeMenuLive.name ?? "Участник" }) : undefined);
 
-  if (volumeMenu && !activeMenu) setVolumeMenu(null);
+  if (volumeMenu && !activeMenuParticipant) setVolumeMenu(null);
 
   return (
     <section className="channel-section" aria-labelledby="channels-voice">
@@ -114,19 +128,56 @@ export function VoiceChannels({
             {channels.map((channel) => {
               const { id, name } = channel;
               const phase = callView.channelId === id ? callView.phase : "idle";
-              const participants = snapshot?.rooms.find((room) => room.channel_id === id)?.participants ?? [];
+              const isCurrent = phase !== "idle";
+              const isConnectedRoom = phase === "connected" || phase === "reconnecting";
+              const snapshotParticipants = snapshot?.rooms.find((room) => room.channel_id === id)?.participants ?? [];
+              const liveByUserId = isConnectedRoom
+                ? new Map(callView.roomParticipants.map((entry) => [entry.userId, entry]))
+                : undefined;
+              const mergedParticipants = (() => {
+                if (!liveByUserId || liveByUserId.size === 0) return snapshotParticipants;
+                const seen = new Set<string>();
+                const list = snapshotParticipants.map((entry) => {
+                  seen.add(entry.id);
+                  return entry;
+                });
+                for (const live of liveByUserId.values()) {
+                  if (seen.has(live.userId)) continue;
+                  const member = members?.get(live.userId);
+                  list.push({
+                    id: live.userId,
+                    display_name: member?.display_name ?? live.name ?? "Участник",
+                    avatar_id: member?.avatar_id,
+                    microphone_muted: live.microphoneMuted,
+                    deafened: live.deafened,
+                    screen_sharing: live.screenSharing,
+                  });
+                }
+                return list;
+              })();
               return (
                 <li key={id}>
-                  <div className="channel-row" data-active={phase !== "idle" ? "true" : undefined}>
+                  <div
+                    className="channel-row"
+                    data-active={isCurrent && viewingCall ? "true" : undefined}
+                    data-connected={isCurrent ? "true" : undefined}
+                  >
                     <button
-                      type="button" className="channel-item" aria-pressed={phase !== "idle"}
-                      aria-label={phase === "idle" ? `Войти в голосовой канал ${name}` : `Выйти из канала ${name}`}
-                      disabled={disabled || callView.phase === "leaving" || (phase === "idle" && callView.phase !== "idle")}
-                      onClick={() => { void (phase === "idle" ? call.join(id) : call.leave()); }}
+                      type="button" className="channel-item" aria-pressed={isCurrent && viewingCall}
+                      aria-label={isCurrent ? `Открыть экран звонка ${name}` : `Войти в голосовой канал ${name}`}
+                      disabled={disabled || callView.phase === "leaving"}
+                      onClick={() => {
+                        closeProfile();
+                        closeVolume();
+                        if (!isCurrent) void call.join(id);
+                        onOpenCallScreen();
+                      }}
                     >
                       <Volume2 size={16} aria-hidden="true" />
                       <span className="channel-name">{name}</span>
-                      {participants.length > 0 && <span className="channel-count" aria-hidden="true">{participants.length}</span>}
+                      {mergedParticipants.length > 0 && (
+                        <span className="channel-count" aria-hidden="true">{mergedParticipants.length}</span>
+                      )}
                     </button>
                     {onEdit && (
                       <button
@@ -140,20 +191,34 @@ export function VoiceChannels({
                   {callView.channelId === id && callView.error && (
                     <p className="error voice-error" role="alert">{callView.error}</p>
                   )}
-                  {participants.length > 0 && (
+                  {mergedParticipants.length > 0 && (
                     <ul className="voice-participants" aria-label={`Участники канала ${name}`}>
-                      {participants.map((entry) => {
+                      {mergedParticipants.map((entry) => {
                         const participant = members?.get(entry.id) ?? entry;
                         const buttonId = `voice-participant-${id}-${participant.id}`;
-                        const local = entry.id === selfId && (phase === "connected" || phase === "reconnecting");
-                        const microphoneMuted = local ? callView.muted : entry.microphone_muted;
-                        const deafened = local ? callView.deafened : entry.deafened;
+                        const local = entry.id === selfId && isConnectedRoom;
+                        const live = liveByUserId?.get(entry.id);
+                        const microphoneMuted = local
+                          ? callView.muted
+                          : (live?.microphoneMuted ?? entry.microphone_muted);
+                        const deafened = local
+                          ? callView.deafened
+                          : (live?.deafened ?? entry.deafened);
+                        const speaking = isConnectedRoom
+                          && !microphoneMuted
+                          && callView.speakingUserIds.has(entry.id);
+                        const screenSharing = local
+                          ? (callView.screenSharing || callView.screenSharingUserIds.has(entry.id))
+                          : isConnectedRoom
+                            ? (live?.screenSharing ?? (callView.screenSharingUserIds.has(entry.id) || Boolean(entry.screen_sharing)))
+                            : Boolean(entry.screen_sharing);
                         return (
                           <li key={participant.id}>
                             <button
                               id={buttonId}
                               type="button" className="member-card voice-participant" aria-haspopup="dialog"
                               aria-expanded={profileAnchor?.id === buttonId}
+                              data-speaking={speaking ? "true" : undefined}
                               onClick={(event) => {
                                 closeVolume();
                                 openProfile(participant.id, event.currentTarget);
@@ -173,16 +238,29 @@ export function VoiceChannels({
                             >
                               <ServerAvatar user={participant} />
                               <span className="truncate" title={participant.display_name}>{participant.display_name}</span>
-                              {(microphoneMuted || deafened) && (
-                                <span className="voice-participant-audio">
-                                  {microphoneMuted && (
-                                    <span role="img" aria-label="Микрофон выключен" title="Микрофон выключен">
-                                      <MicOff size={13} aria-hidden="true" />
+                              {(screenSharing || microphoneMuted || deafened) && (
+                                <span className="voice-participant-indicators">
+                                  {screenSharing && (
+                                    <span
+                                      className="voice-live-badge"
+                                      aria-label="Идёт демонстрация экрана"
+                                      title="Идёт демонстрация экрана"
+                                    >
+                                      LIVE
                                     </span>
                                   )}
-                                  {deafened && (
-                                    <span role="img" aria-label="Наушники отключены" title="Наушники отключены">
-                                      <HeadphoneOff size={13} aria-hidden="true" />
+                                  {(microphoneMuted || deafened) && (
+                                    <span className="voice-participant-audio">
+                                      {microphoneMuted && (
+                                        <span role="img" aria-label="Микрофон выключен" title="Микрофон выключен">
+                                          <MicOff size={13} aria-hidden="true" />
+                                        </span>
+                                      )}
+                                      {deafened && (
+                                        <span role="img" aria-label="Наушники отключены" title="Наушники отключены">
+                                          <HeadphoneOff size={13} aria-hidden="true" />
+                                        </span>
+                                      )}
                                     </span>
                                   )}
                                 </span>
@@ -199,16 +277,16 @@ export function VoiceChannels({
           </ul>
         </>
       ) : <p className="empty-list">Нет каналов</p>}
-      {volumeMenu && activeMenu && (
+      {volumeMenu && activeMenuParticipant && (
         <ParticipantVolumeMenu
-          voice={voice} anchor={volumeMenu} participant={members?.get(activeMenu.id) ?? activeMenu} close={closeVolume}
+          voice={voice} anchor={volumeMenu} participant={members?.get(activeMenuParticipant.id) ?? activeMenuParticipant} close={closeVolume}
         />
       )}
     </section>
   );
 }
 
-function ParticipantVolumeMenu({ voice, anchor, participant, close }: {
+export function ParticipantVolumeMenu({ voice, anchor, participant, close }: {
   voice: VoiceRooms;
   anchor: VolumeMenuAnchor;
   participant: { display_name: string };
@@ -281,7 +359,7 @@ const noiseShortLabels: Record<NoiseSuppressionMode, string> = {
   off: "Выкл",
 };
 
-function pingQuality(connected: boolean, pingMs: number | undefined): "good" | "fair" | "poor" | "pending" {
+export function pingQuality(connected: boolean, pingMs: number | undefined): "good" | "fair" | "poor" | "pending" {
   if (!connected || pingMs === undefined) return "pending";
   if (pingMs < 80) return "good";
   if (pingMs < 180) return "fair";
@@ -384,13 +462,18 @@ function VoiceNoiseMenu({ voice, anchor, trigger, disabled, close }: {
   );
 }
 
-export function VoiceCallStatus({ voice, channels, disabled }: {
+export function VoiceCallStatus({ voice, channels, disabled, viewingCall, onOpenCallScreen }: {
   voice: VoiceRooms;
   channels: Channel[];
   disabled: boolean;
+  viewingCall: boolean;
+  onOpenCallScreen: () => void;
 }) {
   const { call, callView } = voice;
-  const { phase, pingMs, playbackBlocked, noiseSuppression, audio } = callView;
+  const {
+    phase, pingMs, playbackBlocked, noiseSuppression, audio,
+    screenSharing, screenShareBusy, screenShareError,
+  } = callView;
   const [noiseMenu, setNoiseMenu] = useState<{ anchor: HTMLElement; trigger: HTMLButtonElement } | null>(null);
   const closeNoiseMenu = useCallback(() => setNoiseMenu(null), []);
 
@@ -407,12 +490,22 @@ export function VoiceCallStatus({ voice, channels, disabled }: {
   const currentNoiseLabel = noiseSuppressionModes.find(({ value }) => value === noiseSuppression)?.label
     ?? noiseShortLabels[noiseSuppression];
   const noiseDisabled = disabled || Boolean(audio?.busy) || !connected;
+  const screenShareLabel = screenSharing ? "Остановить демонстрацию экрана" : "Демонстрация экрана";
 
   return (
     <section className="voice-call" aria-label="Голос">
       <div className="voice-call-heading">
-        <span className="presence-dot" data-active={connected} aria-hidden="true" />
-        <strong className="truncate" title={name}>{name}</strong>
+        <button
+          type="button"
+          className="voice-call-channel"
+          data-viewing={viewingCall ? "true" : undefined}
+          aria-label={`Открыть экран звонка ${name ?? ""}`.trim()}
+          title="Открыть экран звонка"
+          onClick={onOpenCallScreen}
+        >
+          <span className="presence-dot" data-active={connected} aria-hidden="true" />
+          <strong className="truncate">{name}</strong>
+        </button>
         <Button
           variant="ghost" className="voice-leave" aria-label="Выйти из голосового"
           disabled={disabled || phase === "leaving"} onClick={call.leave}
@@ -429,27 +522,46 @@ export function VoiceCallStatus({ voice, channels, disabled }: {
           <Signal size={13} aria-hidden="true" />
           <span>{pingText}</span>
         </span>
-        <button
-          type="button"
-          className="voice-noise-trigger"
-          data-active={noiseSuppression !== "off" ? "true" : undefined}
-          aria-label={`Шумоподавление: ${currentNoiseLabel}`}
-          title={`Шумоподавление: ${currentNoiseLabel}`}
-          aria-haspopup="dialog"
-          aria-expanded={connected && noiseMenu !== null}
-          disabled={noiseDisabled}
-          onClick={(event) => {
-            const trigger = event.currentTarget;
-            setNoiseMenu((current) => (current ? null : { anchor: trigger, trigger }));
-          }}
-        >
-          <AudioLines size={13} aria-hidden="true" />
-          <span>{noiseShortLabels[noiseSuppression]}</span>
-          <ChevronUp size={11} aria-hidden="true" />
-        </button>
+        <div className="voice-call-quick-actions">
+          <button
+            type="button"
+            className="voice-screen-trigger"
+            data-active={screenSharing ? "true" : undefined}
+            aria-pressed={screenSharing}
+            aria-label={screenShareLabel}
+            title={screenShareLabel}
+            disabled={disabled || !connected || screenShareBusy}
+            onClick={() => { void call.toggleScreenShare(); }}
+          >
+            {screenSharing
+              ? <ScreenShareOff size={13} aria-hidden="true" />
+              : <ScreenShare size={13} aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
+            className="voice-noise-trigger"
+            data-active={noiseSuppression !== "off" ? "true" : undefined}
+            aria-label={`Шумоподавление: ${currentNoiseLabel}`}
+            title={`Шумоподавление: ${currentNoiseLabel}`}
+            aria-haspopup="dialog"
+            aria-expanded={connected && noiseMenu !== null}
+            disabled={noiseDisabled}
+            onClick={(event) => {
+              const trigger = event.currentTarget;
+              setNoiseMenu((current) => (current ? null : { anchor: trigger, trigger }));
+            }}
+          >
+            <AudioLines size={13} aria-hidden="true" />
+            <span>{noiseShortLabels[noiseSuppression]}</span>
+            <ChevronUp size={11} aria-hidden="true" />
+          </button>
+        </div>
       </div>
       {connected && playbackBlocked && (
         <Button variant="ghost" className="voice-play" onClick={call.play}>Разрешить звук</Button>
+      )}
+      {screenShareError && !viewingCall && (
+        <p className="error voice-call-inline-error" role="alert">{screenShareError}</p>
       )}
       {connected && noiseMenu && (
         <VoiceNoiseMenu

@@ -140,7 +140,8 @@ async fn voice_token_for_an_active_session_grants_only_its_room_and_microphone_f
         claims["video"],
         json!({
             "room": voice, "roomJoin": true, "canSubscribe": true, "canPublish": true,
-            "canPublishSources": ["microphone"], "canPublishData": false, "canUpdateOwnMetadata": false
+            "canPublishSources": ["microphone", "screen_share", "screen_share_audio"],
+            "canPublishData": false, "canUpdateOwnMetadata": false
         })
     );
     assert!(auth::revoke_session(&pool, session).await.unwrap());
@@ -280,10 +281,22 @@ async fn room_service(
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
             let first_deafened = service.deafened.load(Ordering::Relaxed);
-            let both_muted = service.scenario.load(Ordering::Relaxed) == 3;
+            let scenario = service.scenario.load(Ordering::Relaxed);
+            let both_muted = scenario == 3;
+            let first_tracks = if scenario == 3 {
+                json!([
+                    {"source": "MICROPHONE", "muted": true},
+                    {"source": "SCREEN_SHARE", "muted": false}
+                ])
+            } else {
+                json!([
+                    {"source": "MICROPHONE", "muted": true},
+                    {"source": "SCREEN_SHARE", "muted": true}
+                ])
+            };
             Json(json!({"participants": [
                 {"identity": service.sessions[0], "state": "ACTIVE",
-                    "tracks": [{"source": "MICROPHONE", "muted": true}],
+                    "tracks": first_tracks,
                     "attributes": {"xeoncraft.deafened": first_deafened.to_string()}},
                 {"identity": service.sessions[1], "state": "ACTIVE",
                     "tracks": [{"source": "MICROPHONE", "muted": both_muted}],
@@ -362,6 +375,7 @@ async fn presence_deduplicates_user_sessions_and_recovers_the_complete_snapshot_
                 user,
                 microphone_muted: false,
                 deafened: false,
+                screen_sharing: false,
             }]
         }]
     );
@@ -407,6 +421,7 @@ async fn presence_deduplicates_user_sessions_and_recovers_the_complete_snapshot_
     let muted = snapshots.borrow_and_update().clone();
     assert!(muted.rooms[0].participants[0].microphone_muted);
     assert!(muted.rooms[0].participants[0].deafened);
+    assert!(muted.rooms[0].participants[0].screen_sharing);
     assert_eq!(
         set_deafened(&first_token, json!({"deafened": false}))
             .await

@@ -35,6 +35,7 @@ import {
 import { SoundEffects } from "./sound-effects";
 import { TextChannel } from "./text-channel";
 import { UpdateCompactBanner, UpdateToolbarButton } from "./update-controls";
+import { VoiceCallScreen } from "./voice/call-screen";
 import { useVoiceRooms, VoiceCallStatus, VoiceChannels, VoiceQuickControls } from "./voice/channels";
 import { matchesShortcut, readVoiceShortcuts, saveVoiceShortcuts } from "./voice/shortcuts";
 
@@ -257,6 +258,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   const updateState = useSyncExternalStore(updater.subscribe, updater.getState);
   const serverMenu = useRef<HTMLDetailsElement>(null);
   const [activeId, setActiveId] = useState(() => data.channels.find((channel) => channel.kind === "text")?.id);
+  const [centerView, setCenterView] = useState<"text" | "voice">("text");
   const [openedIds, setOpenedIds] = useState(() => {
     const initial = data.channels.find((channel) => channel.kind === "text");
     return initial ? [initial.id] : [];
@@ -282,13 +284,25 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   const informationChannels = textChannels.filter((channel) => informationSlugs.has(channel.slug));
   const voiceChannels = channels.filter((channel) => channel.kind === "voice");
   const effectiveActiveId = textChannels.some((channel) => channel.id === activeId) ? activeId : firstText?.id;
-  const activeChannelIdRef = useRef(effectiveActiveId);
   const effectiveOpenedIds = effectiveActiveId && !openedIds.includes(effectiveActiveId)
     ? [...openedIds, effectiveActiveId]
     : openedIds;
   const isAdmin = data.user.role === "admin";
   const editingChannel = isAdmin ? channels.find((channel) => channel.id === editingChannelId) : undefined;
   const voice = useVoiceRooms(connection, profile, token, data.user.id, sounds);
+  const activeVoiceChannel = voice.callView.phase !== "idle" && voice.callView.channelId
+    ? voiceChannels.find((channel) => channel.id === voice.callView.channelId)
+    : undefined;
+  const viewingVoiceCall = centerView === "voice" && Boolean(activeVoiceChannel);
+  if (centerView === "voice" && voice.callView.phase === "idle") {
+    setCenterView("text");
+  }
+  const activeTextChannelId = viewingVoiceCall ? undefined : effectiveActiveId;
+  const activeChannelIdRef = useRef(activeTextChannelId);
+  const openVoiceCall = useCallback(() => {
+    closeProfile();
+    setCenterView("voice");
+  }, [closeProfile]);
   const { members, loadFailed, upsertMember } = useMemberDirectory(profile, token, connection);
   const self = members?.get(data.user.id) ?? { ...data.user, status: data.user.status ?? undefined };
   const activity = presence?.ownMode === "invisible" ? "invisible" : presence?.activity.get(self.id) ?? "offline";
@@ -311,8 +325,8 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
     return () => { sounds.dispose(); };
   }, [sounds]);
   useEffect(() => {
-    activeChannelIdRef.current = effectiveActiveId;
-  }, [effectiveActiveId]);
+    activeChannelIdRef.current = activeTextChannelId;
+  }, [activeTextChannelId]);
   useEffect(() => notifications.syncChannels(channels), [channels, notifications]);
   useEffect(() => {
     if (voice.callView.phase !== "idle" && voice.callView.channelId
@@ -358,6 +372,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   }, [connection, data.user.id, expireSession, profile, syncUser, token]);
   function select(id: string) {
     closeProfile();
+    setCenterView("text");
     setActiveId(id);
     setOpenedIds((opened) => opened.includes(id) ? opened : [...opened, id]);
   }
@@ -506,26 +521,33 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
           }[status]}</p>
           {informationChannels.length > 0 && (
             <TextChannels
-              title="Информация" channels={informationChannels} activeId={effectiveActiveId}
+              title="Информация" channels={informationChannels} activeId={activeTextChannelId}
               readStates={readStates} select={select}
               disabled={disabled} onEdit={isAdmin ? (channel) => setEditingChannelId(channel.id) : undefined}
             />
           )}
           <TextChannels
             title="Текстовые каналы" channels={textChannels.filter((channel) => !informationSlugs.has(channel.slug))}
-            activeId={effectiveActiveId} readStates={readStates} select={select} disabled={disabled}
+            activeId={activeTextChannelId} readStates={readStates} select={select} disabled={disabled}
             onCreate={isAdmin ? () => setCreateKind("text") : undefined}
             onEdit={isAdmin ? (channel) => setEditingChannelId(channel.id) : undefined}
           />
           <VoiceChannels
             channels={voiceChannels} voice={voice} members={members} disabled={disabled}
-            selfId={self.id} openProfile={openProfile} closeProfile={closeProfile} profileAnchor={profileCard?.anchor}
+            selfId={self.id} viewingCall={viewingVoiceCall} onOpenCallScreen={openVoiceCall}
+            openProfile={openProfile} closeProfile={closeProfile} profileAnchor={profileCard?.anchor}
             onCreate={isAdmin ? () => setCreateKind("voice") : undefined}
             onEdit={isAdmin ? (channel) => setEditingChannelId(channel.id) : undefined}
           />
         </nav>
         <footer className="sidebar-footer">
-          <VoiceCallStatus voice={voice} channels={voiceChannels} disabled={disabled} />
+          <VoiceCallStatus
+            voice={voice}
+            channels={voiceChannels}
+            disabled={disabled}
+            viewingCall={viewingVoiceCall}
+            onOpenCallScreen={openVoiceCall}
+          />
           <div className="server-profile">
             <button
               type="button"
@@ -575,7 +597,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
         }}
         onKeyDown={handleSidebarResizeKey}
       />
-      {!firstText && (
+      {!firstText && !viewingVoiceCall && (
         <section className="chat-panel">
           <header className="chat-header">
             <h1>Текстовые каналы</h1>
@@ -590,11 +612,25 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
           readState={readStates.get(channel.id)}
           onMarkRead={markRead}
           onLiveReadingChange={setChannelLiveReading}
-          active={channel.id === effectiveActiveId} disabled={disabled} connection={connection} notifications={notifications}
-          toolbar={channel.id === effectiveActiveId ? toolbar : null}
+          active={!viewingVoiceCall && channel.id === effectiveActiveId} disabled={disabled} connection={connection} notifications={notifications}
+          toolbar={!viewingVoiceCall && channel.id === effectiveActiveId ? toolbar : null}
           openProfile={openProfile}
         />
       ))}
+      {viewingVoiceCall && activeVoiceChannel && (
+        <VoiceCallScreen
+          key={activeVoiceChannel.id}
+          channel={activeVoiceChannel}
+          voice={voice}
+          members={members}
+          self={self}
+          disabled={disabled}
+          toolbar={toolbar}
+          openProfile={openProfile}
+          closeProfile={closeProfile}
+          profileAnchor={profileCard?.anchor}
+        />
+      )}
       {membersOpen && (
         <>
           <button type="button" className="members-scrim" tabIndex={-1} aria-label="Закрыть панель участников" onClick={closeMembers} />

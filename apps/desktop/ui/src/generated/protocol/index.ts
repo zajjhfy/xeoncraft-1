@@ -84,7 +84,7 @@ export type VoiceToken = { token: string, expires_at: string, };
 
 export type VoiceDeafenRequest = { deafened: boolean, };
 
-export type VoiceParticipant = { microphone_muted: boolean, deafened: boolean, id: string, display_name: string, avatar_id?: string, };
+export type VoiceParticipant = { microphone_muted: boolean, deafened: boolean, screen_sharing: boolean, id: string, display_name: string, avatar_id?: string, };
 
 export type VoiceRoom = { channel_id: string, participants: Array<VoiceParticipant>, };
 

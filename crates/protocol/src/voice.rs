@@ -23,6 +23,8 @@ pub struct VoiceParticipant {
     pub microphone_muted: bool,
     #[serde(default)]
     pub deafened: bool,
+    #[serde(default)]
+    pub screen_sharing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

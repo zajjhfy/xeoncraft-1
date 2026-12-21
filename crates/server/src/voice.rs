@@ -153,11 +153,13 @@ impl Voice {
                             .and_modify(|participant| {
                                 participant.microphone_muted &= session.microphone_muted;
                                 participant.deafened &= session.deafened;
+                                participant.screen_sharing |= session.screen_sharing;
                             })
                             .or_insert_with(|| VoiceParticipant {
                                 user: user.clone(),
                                 microphone_muted: session.microphone_muted,
                                 deafened: session.deafened,
+                                screen_sharing: session.screen_sharing,
                             });
                     }
                 }

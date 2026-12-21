@@ -263,10 +263,14 @@ fn extend_csp(policy: &str, origin: &str) -> Option<String> {
 
 fn media_permission(main: bool, kind: PermissionKind) -> PermissionResponse {
     match kind {
-        PermissionKind::Microphone if main && cfg!(target_os = "linux") => {
+        PermissionKind::Microphone | PermissionKind::DisplayCapture
+            if main && cfg!(target_os = "linux") =>
+        {
             PermissionResponse::Allow
         }
-        PermissionKind::Microphone if main => PermissionResponse::Default,
+        PermissionKind::Microphone | PermissionKind::DisplayCapture if main => {
+            PermissionResponse::Default
+        }
         PermissionKind::Microphone | PermissionKind::Camera | PermissionKind::DisplayCapture => {
             PermissionResponse::Deny
         }
@@ -445,22 +449,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn setup_cannot_capture_and_only_the_main_window_can_request_a_microphone() {
-        for kind in [PermissionKind::Camera, PermissionKind::DisplayCapture] {
+    fn setup_cannot_capture_and_only_the_main_window_can_request_microphone_or_display() {
+        assert!(matches!(
+            media_permission(true, PermissionKind::Camera),
+            PermissionResponse::Deny
+        ));
+        for kind in [
+            PermissionKind::Microphone,
+            PermissionKind::Camera,
+            PermissionKind::DisplayCapture,
+        ] {
             assert!(matches!(
-                media_permission(true, kind),
+                media_permission(false, kind),
                 PermissionResponse::Deny
             ));
         }
-        assert!(matches!(
-            media_permission(false, PermissionKind::Microphone),
-            PermissionResponse::Deny
-        ));
-        let response = media_permission(true, PermissionKind::Microphone);
-        if cfg!(target_os = "linux") {
-            assert!(matches!(response, PermissionResponse::Allow));
-        } else {
-            assert!(matches!(response, PermissionResponse::Default));
+        for kind in [PermissionKind::Microphone, PermissionKind::DisplayCapture] {
+            let response = media_permission(true, kind);
+            if cfg!(target_os = "linux") {
+                assert!(matches!(response, PermissionResponse::Allow));
+            } else {
+                assert!(matches!(response, PermissionResponse::Default));
+            }
         }
     }
 

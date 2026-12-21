@@ -3,6 +3,79 @@ import { HttpError, publishVoiceDeafened, voiceToken } from "../../api/client";
 import type { SoundEffect } from "../sound-effects";
 import { VoiceCall, connectionPingMs, selectedIcePair } from "./call";
 
+type FakeTrack = {
+  kind: "audio" | "video";
+  source?: string;
+  stop: ReturnType<typeof vi.fn>;
+  mediaStreamTrack?: {
+    readyState: string;
+    addEventListener: ReturnType<typeof vi.fn>;
+    removeEventListener: ReturnType<typeof vi.fn>;
+    triggerEnded?: () => void;
+  };
+};
+
+type FakePublication = {
+  source: string;
+  trackSid: string;
+  isMuted: boolean;
+  isSubscribed?: boolean;
+  track?: FakeTrack;
+};
+
+type FakeParticipant = {
+  identity: string;
+  metadata?: string;
+  name?: string;
+  isLocal?: boolean;
+  isSpeaking?: boolean;
+  attributes?: Record<string, string>;
+  trackPublications?: Map<string, FakePublication>;
+  on?: (event: string, listener: (...args: unknown[]) => void) => void;
+  off?: (event: string, listener: (...args: unknown[]) => void) => void;
+  emit?: (event: string, ...args: unknown[]) => void;
+};
+
+function createEmitterParticipant(base: Omit<FakeParticipant, "on" | "off" | "emit">): FakeParticipant {
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  return {
+    ...base,
+    trackPublications: base.trackPublications ?? new Map(),
+    on(event, listener) {
+      const set = listeners.get(event) ?? new Set();
+      set.add(listener);
+      listeners.set(event, set);
+    },
+    off(event, listener) {
+      listeners.get(event)?.delete(listener);
+    },
+    emit(event, ...args) {
+      for (const listener of listeners.get(event) ?? []) listener(...args);
+    },
+  };
+}
+
+function createFakeMediaTrack() {
+  const listeners = new Set<() => void>();
+  const track = {
+    readyState: "live",
+    addEventListener: vi.fn((event: string, listener: () => void) => {
+      if (event === "ended") listeners.add(listener);
+    }),
+    removeEventListener: vi.fn((event: string, listener: () => void) => {
+      if (event === "ended") listeners.delete(listener);
+    }),
+    triggerEnded() {
+      track.readyState = "ended";
+      for (const listener of [...listeners]) {
+        listeners.delete(listener);
+        listener();
+      }
+    },
+  };
+  return track;
+}
+
 const fake = vi.hoisted(() => ({
   microphone: {
     stop: vi.fn(), getRTCStatsReport: vi.fn(), isMuted: false, mute: vi.fn(), unmute: vi.fn(),
@@ -15,7 +88,12 @@ const fake = vi.hoisted(() => ({
   connect: vi.fn(),
   disconnect: vi.fn(),
   publish: vi.fn(),
-  remoteParticipants: new Map<string, { identity: string; metadata?: string }>(),
+  unpublish: vi.fn(),
+  setScreenShareEnabled: vi.fn(),
+  localTrackPublications: new Map<string, FakePublication>(),
+  localListeners: new Map<string, Set<(...args: unknown[]) => void>>(),
+  localIsSpeaking: false,
+  remoteParticipants: new Map<string, FakeParticipant>(),
   handlers: new Map<string, (...args: unknown[]) => void>(),
 }));
 
@@ -26,7 +104,25 @@ vi.mock("livekit-client", () => ({
   Room: class {
     static getLocalDevices = (...args: unknown[]) => fake.getLocalDevices(...args as []);
     readonly canPlaybackAudio = true;
-    readonly localParticipant = { publishTrack: fake.publish };
+    readonly localParticipant = {
+      identity: "local-session",
+      metadata: "self-user",
+      name: "Я",
+      isLocal: true,
+      get isSpeaking() { return fake.localIsSpeaking; },
+      trackPublications: fake.localTrackPublications,
+      publishTrack: fake.publish,
+      unpublishTrack: fake.unpublish,
+      setScreenShareEnabled: fake.setScreenShareEnabled,
+      on(event: string, listener: (...args: unknown[]) => void) {
+        const set = fake.localListeners.get(event) ?? new Set();
+        set.add(listener);
+        fake.localListeners.set(event, set);
+      },
+      off(event: string, listener: (...args: unknown[]) => void) {
+        fake.localListeners.get(event)?.delete(listener);
+      },
+    };
     readonly remoteParticipants = fake.remoteParticipants;
     connect = fake.connect;
     disconnect = fake.disconnect;
@@ -37,13 +133,42 @@ vi.mock("livekit-client", () => ({
       return this;
     }
   },
-  Track: { Source: { Microphone: "microphone" }, Kind: { Audio: "audio" } },
+  Track: {
+    Source: {
+      Microphone: "microphone",
+      ScreenShare: "screen_share",
+      ScreenShareAudio: "screen_share_audio",
+    },
+    Kind: { Audio: "audio", Video: "video" },
+  },
   isAudioTrack: (track: { kind: string }) => track.kind === "audio",
+  isVideoTrack: (track: { kind: string }) => track.kind === "video",
+  ParticipantEvent: {
+    IsSpeakingChanged: "isSpeakingChanged",
+  },
+  TrackEvent: {
+    TrackProcessorUpdate: "trackProcessorUpdate",
+    Restarted: "restarted",
+  },
   RoomEvent: {
-    TrackSubscribed: "trackSubscribed", TrackUnsubscribed: "trackUnsubscribed",
-    ParticipantConnected: "participantConnected", ParticipantDisconnected: "participantDisconnected",
-    AudioPlaybackStatusChanged: "audioPlayback", Reconnecting: "reconnecting", SignalReconnecting: "signalReconnecting",
-    Reconnected: "reconnected", Disconnected: "disconnected", MediaDevicesChanged: "mediaDevicesChanged",
+    TrackSubscribed: "trackSubscribed",
+    TrackUnsubscribed: "trackUnsubscribed",
+    TrackPublished: "trackPublished",
+    TrackUnpublished: "trackUnpublished",
+    LocalTrackPublished: "localTrackPublished",
+    LocalTrackUnpublished: "localTrackUnpublished",
+    TrackMuted: "trackMuted",
+    TrackUnmuted: "trackUnmuted",
+    ActiveSpeakersChanged: "activeSpeakersChanged",
+    ParticipantAttributesChanged: "participantAttributesChanged",
+    ParticipantConnected: "participantConnected",
+    ParticipantDisconnected: "participantDisconnected",
+    AudioPlaybackStatusChanged: "audioPlayback",
+    Reconnecting: "reconnecting",
+    SignalReconnecting: "signalReconnecting",
+    Reconnected: "reconnected",
+    Disconnected: "disconnected",
+    MediaDevicesChanged: "mediaDevicesChanged",
   },
 }));
 
@@ -61,9 +186,19 @@ beforeEach(() => {
   fake.microphone.unmute.mockImplementation(async () => { fake.microphone.isMuted = false; });
   fake.getLocalDevices.mockResolvedValue([]);
   fake.outputSelectable = false;
-  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+  vi.stubGlobal("navigator", {
+    mediaDevices: {
+      getUserMedia: vi.fn(),
+      getDisplayMedia: vi.fn(),
+    },
+  });
   fake.capture.mockResolvedValue(fake.microphone);
   fake.disconnect.mockResolvedValue(undefined);
+  fake.unpublish.mockResolvedValue(undefined);
+  fake.setScreenShareEnabled.mockResolvedValue(undefined);
+  fake.localTrackPublications.clear();
+  fake.localListeners.clear();
+  fake.localIsSpeaking = false;
   fake.remoteParticipants.clear();
   fake.handlers.clear();
   vi.mocked(voiceToken).mockResolvedValue({ token: "voice-token", expires_at: "2030-01-01T00:00:00Z" });
@@ -158,12 +293,15 @@ describe("voice call", () => {
     await reopened.leave();
   });
 
-  it("opens one room, lets LiveKit reconnect, and requests a fresh grant after terminal failure", async () => {
+  it("ignores repeated joins to the active room, switches cleanly to another room, and requests a fresh grant after terminal failure", async () => {
     const call = new VoiceCall(profile, "session", vi.fn());
     await call.join("room-a");
-    await call.join("room-b");
+    // Repeated join to the same active channel does not disconnect or reconnect.
+    await call.join("room-a");
     expect(fake.connect).toHaveBeenCalledExactlyOnceWith("wss://server.example/", "voice-token");
     expect(fake.publish).toHaveBeenCalledExactlyOnceWith(fake.microphone, { source: "microphone" });
+    expect(fake.disconnect).not.toHaveBeenCalled();
+
     fake.handlers.get("signalReconnecting")?.();
     expect(call.getView().phase).toBe("reconnecting");
     fake.handlers.get("reconnecting")?.();
@@ -171,12 +309,40 @@ describe("voice call", () => {
     fake.handlers.get("reconnected")?.();
     expect(call.getView().phase).toBe("connected");
     expect(voiceToken).toHaveBeenCalledTimes(1);
-    fake.handlers.get("disconnected")?.();
-    await vi.waitFor(() => expect(call.getView().phase).toBe("idle"));
-    expect(fake.microphone.stop).toHaveBeenCalledTimes(1);
+
+    // Switching to another voice channel cleanly disconnects from room-a and joins room-b.
     await call.join("room-b");
+    expect(fake.disconnect).toHaveBeenCalledTimes(1);
     expect(voiceToken).toHaveBeenLastCalledWith(profile, "session", "room-b", expect.any(AbortSignal));
     expect(voiceToken).toHaveBeenCalledTimes(2);
+    expect(call.getView()).toMatchObject({ phase: "connected", channelId: "room-b" });
+
+    fake.handlers.get("disconnected")?.();
+    await vi.waitFor(() => expect(call.getView().phase).toBe("idle"));
+    expect(fake.microphone.stop).toHaveBeenCalledTimes(2);
+
+    await call.join("room-c");
+    expect(voiceToken).toHaveBeenLastCalledWith(profile, "session", "room-c", expect.any(AbortSignal));
+    expect(voiceToken).toHaveBeenCalledTimes(3);
+    await call.leave();
+  });
+
+  it("cancels superseded channel switches without leaking media", async () => {
+    let releaseDisconnect!: () => void;
+    const call = new VoiceCall(profile, "session", vi.fn());
+    await call.join("room-a");
+
+    fake.disconnect.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      releaseDisconnect = resolve;
+    }));
+    const switchingToB = call.join("room-b");
+    const switchingToC = call.join("room-c");
+    releaseDisconnect();
+    await Promise.all([switchingToB, switchingToC]);
+
+    expect(call.getView()).toMatchObject({ phase: "connected", channelId: "room-c" });
+    expect(voiceToken).toHaveBeenCalledTimes(2);
+    expect(voiceToken).toHaveBeenLastCalledWith(profile, "session", "room-c", expect.any(AbortSignal));
     await call.leave();
   });
 
@@ -207,6 +373,137 @@ describe("voice call", () => {
     expect(expire).toHaveBeenCalledExactlyOnceWith("session");
     expect(fake.microphone.stop).toHaveBeenCalledTimes(1);
     expect(fake.connect).not.toHaveBeenCalled();
+  });
+
+  it("tracks speaking indicators for local and remote participants and suppresses local speech when muted", async () => {
+    const remote = createEmitterParticipant({
+      identity: "peer-1",
+      metadata: "u-peer",
+      name: "Олег",
+    });
+    fake.remoteParticipants.set("peer-1", remote);
+
+    const call = new VoiceCall(profile, "session", vi.fn(), undefined, "self-user");
+    await call.join("room");
+    expect(call.getView().speakingUserIds.size).toBe(0);
+
+    // Local participant speaking via ParticipantEvent.IsSpeakingChanged.
+    for (const listener of fake.localListeners.get("isSpeakingChanged") ?? []) listener(true);
+    expect(call.getView().speakingUserIds.has("self-user")).toBe(true);
+
+    // Muting immediately suppresses local speaking even while LiveKit still reports active speaker.
+    await call.toggleMute();
+    expect(call.getView().speakingUserIds.has("self-user")).toBe(false);
+
+    // ActiveSpeakersChanged updates remote speaking while keeping muted local participant silent.
+    fake.handlers.get("activeSpeakersChanged")?.([
+      { identity: "local-session", metadata: "self-user", isLocal: true },
+      remote,
+    ]);
+    expect(call.getView().speakingUserIds.has("self-user")).toBe(false);
+    expect(call.getView().speakingUserIds.has("u-peer")).toBe(true);
+
+    // Unmuting restores local speaking indicator.
+    await call.toggleMute();
+    expect(call.getView().speakingUserIds.has("self-user")).toBe(true);
+
+    // Remote IsSpeakingChanged(false) clears remote indicator.
+    remote.emit?.("isSpeakingChanged", false);
+    expect(call.getView().speakingUserIds.has("u-peer")).toBe(false);
+
+    // Setting microphone volume to 0% suppresses local speaking.
+    call.setVolume("microphone", 0);
+    expect(call.getView().speakingUserIds.has("self-user")).toBe(false);
+
+    await call.leave();
+    expect(call.getView().speakingUserIds.size).toBe(0);
+  });
+
+  it("manages local and remote screen sharing, audio fallback, system stop, and cleanup", async () => {
+    const call = new VoiceCall(profile, "session", vi.fn(), undefined, "self-user");
+    await call.join("room");
+
+    // 1. User canceling picker produces no error.
+    fake.setScreenShareEnabled.mockRejectedValueOnce(new DOMException("Permission denied", "NotAllowedError"));
+    await call.toggleScreenShare();
+    expect(call.getView().screenSharing).toBe(false);
+    expect(call.getView().screenShareError).toBeUndefined();
+
+    // 2. Fallback to audio:false when display audio capture throws NotSupportedError.
+    const localMediaTrack = createFakeMediaTrack();
+    const localScreenTrack: FakeTrack = {
+      kind: "video",
+      source: "screen_share",
+      stop: vi.fn(),
+      mediaStreamTrack: localMediaTrack,
+    };
+    fake.setScreenShareEnabled
+      .mockRejectedValueOnce(new DOMException("audio unsupported", "NotSupportedError"))
+      .mockImplementationOnce(async (enabled: boolean) => {
+        if (enabled) {
+          fake.localTrackPublications.set("pub-screen", {
+            source: "screen_share",
+            trackSid: "TR_screen_1",
+            isMuted: false,
+            track: localScreenTrack,
+          });
+        }
+      });
+
+    await call.toggleScreenShare();
+    expect(fake.setScreenShareEnabled).toHaveBeenCalledTimes(3);
+    expect(fake.setScreenShareEnabled).toHaveBeenLastCalledWith(
+      true,
+      { audio: false, selfBrowserSurface: "exclude", surfaceSwitching: "include" },
+      { simulcast: true },
+    );
+    expect(call.getView().screenSharing).toBe(true);
+    expect(call.getView().screenSharingUserIds.has("self-user")).toBe(true);
+    expect(call.getView().screenShares).toHaveLength(1);
+    expect(call.getView().screenShares[0]).toMatchObject({
+      userId: "self-user",
+      isLocal: true,
+      hasAudio: false,
+    });
+
+    // 3. System-initiated stop via MediaStreamTrack "ended" cleans up tracks and state.
+    fake.setScreenShareEnabled.mockImplementationOnce(async () => {
+      fake.localTrackPublications.clear();
+    });
+    localMediaTrack.triggerEnded();
+    await vi.waitFor(() => expect(call.getView().screenSharing).toBe(false));
+    expect(call.getView().screenShares).toHaveLength(0);
+    expect(call.getView().screenSharingUserIds.size).toBe(0);
+    expect(localScreenTrack.stop).toHaveBeenCalled();
+
+    // 4. Remote participant screen share (with audio) appears and clears on unpublish.
+    const remoteScreenTrack: FakeTrack = { kind: "video", source: "screen_share", stop: vi.fn() };
+    const remoteAudioTrack: FakeTrack = { kind: "audio", source: "screen_share_audio", stop: vi.fn() };
+    const remote = createEmitterParticipant({
+      identity: "peer-stream",
+      metadata: "u-streamer",
+      name: "Лена",
+      trackPublications: new Map([
+        ["s-video", { source: "screen_share", trackSid: "TR_remote_1", isMuted: false, isSubscribed: true, track: remoteScreenTrack }],
+        ["s-audio", { source: "screen_share_audio", trackSid: "TR_remote_a", isMuted: false, isSubscribed: true, track: remoteAudioTrack }],
+      ]),
+    });
+    fake.remoteParticipants.set("peer-stream", remote);
+    fake.handlers.get("trackSubscribed")?.(remoteScreenTrack, {}, remote);
+    expect(call.getView().screenSharingUserIds.has("u-streamer")).toBe(true);
+    expect(call.getView().screenShares).toHaveLength(1);
+    expect(call.getView().screenShares[0]).toMatchObject({
+      userId: "u-streamer",
+      isLocal: false,
+      hasAudio: true,
+    });
+
+    remote.trackPublications?.clear();
+    fake.handlers.get("trackUnpublished")?.({}, remote);
+    expect(call.getView().screenShares).toHaveLength(0);
+    expect(call.getView().screenSharingUserIds.has("u-streamer")).toBe(false);
+
+    await call.leave();
   });
 
   it("reports selected ICE candidate types without exposing their addresses", () => {
@@ -246,15 +543,12 @@ describe("voice call", () => {
     const call = new VoiceCall(profile, "session", vi.fn());
     expect(call.getView()).toMatchObject({ muted: false, deafened: false });
 
-    // Deafen automatically mutes microphone.
     call.toggleDeafen();
     expect(call.getView()).toMatchObject({ muted: true, deafened: true });
 
-    // Undeafen restores unmuted state because user wasn't manually muted.
     call.toggleDeafen();
     expect(call.getView()).toMatchObject({ muted: false, deafened: false });
 
-    // Manual mute + deafen + undeafen keeps microphone muted.
     call.toggleMute();
     expect(call.getView()).toMatchObject({ muted: true, deafened: false });
     call.toggleDeafen();
@@ -262,19 +556,16 @@ describe("voice call", () => {
     call.toggleDeafen();
     expect(call.getView()).toMatchObject({ muted: true, deafened: false });
 
-    // Unmuting while deafened clears both deafen and mute.
     call.setDeafened(true);
     expect(call.getView()).toMatchObject({ muted: true, deafened: true });
     call.toggleMute();
     expect(call.getView()).toMatchObject({ muted: false, deafened: false });
 
-    // Joining while deafened applies both deafened and muted immediately.
     call.setDeafened(true);
     await call.join("room");
     expect(fake.microphone.mute).toHaveBeenCalled();
     expect(call.getView()).toMatchObject({ phase: "connected", muted: true, deafened: true });
 
-    // Leaving preserves global mute/deafen state.
     await call.leave();
     expect(call.getView()).toMatchObject({ phase: "idle", muted: true, deafened: true });
   });
@@ -315,12 +606,10 @@ describe("voice call", () => {
       setItem: (key: string, value: string) => storage.set(key, value),
     });
 
-    // Startup restores saved output device without playing any sound.
     const call = new VoiceCall(profile, "session", vi.fn(), sounds, "self-user");
     expect(sounds.setOutputDevice).toHaveBeenCalledWith("out-1");
     expect(sounds.play).not.toHaveBeenCalled();
 
-    // Outside a call: mute/unmute, deafen/undeafen (no double sounds), unmute-from-deafen, silent mic test.
     call.toggleMute();
     call.toggleMute();
     call.toggleDeafen();
@@ -339,48 +628,40 @@ describe("voice call", () => {
     ]);
     sounds.play.mockClear();
 
-    // Failed join does not play join or disconnect.
     fake.capture.mockRejectedValueOnce(new DOMException("denied", "NotAllowedError"));
     await call.join("room");
     expect(sounds.play).not.toHaveBeenCalled();
 
-    // Joining a room with pre-existing participants plays user_join only once (for self).
     fake.remoteParticipants.set("peer-existing-1", { identity: "peer-existing-1", metadata: "u1" });
     fake.remoteParticipants.set("peer-existing-2", { identity: "peer-existing-2", metadata: "u2" });
     await call.join("room");
     expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["user_join"]);
     sounds.play.mockClear();
 
-    // Other participants joining/leaving play user_join / user_leave.
     fake.handlers.get("participantConnected")?.({ identity: "peer-new", metadata: "u3" });
     fake.handlers.get("participantDisconnected")?.({ identity: "peer-new", metadata: "u3" });
-    // Duplicate/unknown or self-metadata events are ignored.
     fake.handlers.get("participantConnected")?.({ identity: "peer-existing-1", metadata: "u1" });
     fake.handlers.get("participantConnected")?.({ identity: "other-session-self", metadata: "self-user" });
     expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["user_join", "user_leave"]);
     sounds.play.mockClear();
 
-    // Reconnecting and replaying existing participants does not trigger join/leave spam.
     fake.handlers.get("signalReconnecting")?.();
     fake.handlers.get("participantDisconnected")?.({ identity: "peer-existing-1", metadata: "u1" });
     fake.handlers.get("reconnected")?.();
     fake.handlers.get("participantConnected")?.({ identity: "peer-existing-1", metadata: "u1" });
     expect(sounds.play).not.toHaveBeenCalled();
 
-    // While deafened: peer join/leave are suppressed, while system toggle and disconnect sounds still play.
     await call.toggleDeafen();
     fake.handlers.get("participantConnected")?.({ identity: "peer-quiet", metadata: "u4" });
     fake.handlers.get("participantDisconnected")?.({ identity: "peer-quiet", metadata: "u4" });
     expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["deafen"]);
     sounds.play.mockClear();
 
-    // Unexpected disconnect plays voice_disconnect even while deafened.
     fake.handlers.get("disconnected")?.();
     await vi.waitFor(() => expect(call.getView().phase).toBe("idle"));
     expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["voice_disconnect"]);
     sounds.play.mockClear();
 
-    // Normal leave also plays voice_disconnect.
     await call.join("room");
     await call.leave();
     expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["user_join", "voice_disconnect"]);
