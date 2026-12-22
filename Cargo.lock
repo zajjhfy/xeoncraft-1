@@ -3483,7 +3483,7 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -4179,7 +4179,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "anyhow",
  "axum",
@@ -6646,7 +6646,7 @@ dependencies = [
 
 [[package]]
 name = "xeoncraft-desktop"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "keyring",
  "protocol",
