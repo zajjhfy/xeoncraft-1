@@ -500,8 +500,8 @@ export function VoiceCallStatus({ voice, channels, disabled, viewingCall }: {
         <span className="presence-dot" data-active={connected} aria-hidden="true" />
         <strong className="truncate" title={name}>{name}</strong>
         <Button
-          variant="ghost" className="voice-leave" aria-label="Выйти из голосового"
-          title="Выйти из голосового"
+          variant="ghost" className="voice-leave" aria-label="Отключиться"
+          title="Отключиться"
           disabled={disabled || phase === "leaving"} onClick={call.leave}
         >
           <PhoneOff size={13} aria-hidden="true" />
