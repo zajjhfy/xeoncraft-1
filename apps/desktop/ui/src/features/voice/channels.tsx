@@ -504,7 +504,7 @@ export function VoiceCallStatus({ voice, channels, disabled, viewingCall }: {
           title="Выйти из голосового"
           disabled={disabled || phase === "leaving"} onClick={call.leave}
         >
-          <PhoneOff size={15} aria-hidden="true" />
+          <PhoneOff size={13} aria-hidden="true" />
         </Button>
       </div>
       <div className="voice-call-controls">

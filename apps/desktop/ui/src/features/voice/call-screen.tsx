@@ -718,8 +718,8 @@ export function VoiceCallScreen({
             <button
               type="button"
               className="voice-dock-button is-disconnect"
-              aria-label="Отключиться от звонка"
-              title="Отключиться от звонка"
+              aria-label="Отключиться"
+              title="Отключиться"
               disabled={disabled || phase === "leaving"}
               onClick={() => { void call.leave(); }}
             >
