@@ -57,6 +57,9 @@ export class AppUpdater {
   private disposed = false;
   private unlistenProgress: (() => void) | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private pendingCheck: Promise<UpdateInfo | null> | null = null;
+  private pendingInstall: Promise<boolean> | null = null;
+  private recovery: Promise<boolean> | null = null;
 
   constructor(
     webview: "main" | "setup" = "main",
@@ -127,13 +130,18 @@ export class AppUpdater {
       return this.state.available;
     }
 
+    this.pendingCheck = this.checkAndDownload(silent).finally(() => { this.pendingCheck = null; });
+    return this.pendingCheck;
+  };
+
+  private async checkAndDownload(silent: boolean): Promise<UpdateInfo | null> {
     const previous = this.state;
     this.update({ phase: "checking", error: null });
     let result: UpdateCheckResult;
     try {
       result = await this.adapter.checkUpdate();
     } catch (failure) {
-      this.update(silent ? { phase: previous.phase, error: previous.error } : {
+      this.update(silent && !this.recovery ? { phase: previous.phase, error: previous.error } : {
         phase: previous.phase === "downloaded" ? "downloaded" : "error",
         error: nativeMessage(failure),
       });
@@ -157,20 +165,38 @@ export class AppUpdater {
       }
     }
     return available;
-  };
+  }
+
+  async recoverConnection(message: string): Promise<string> {
+    this.recovery ??= this.installAfterCheck().finally(() => { this.recovery = null; });
+    if (await this.recovery) return "";
+    if (this.state.error) return `${message} ${this.state.error}`;
+    return `${message} Обновлений для клиента нет.`;
+  }
+
+  private async installAfterCheck(): Promise<boolean> {
+    await (this.pendingCheck ?? this.check());
+    return this.install();
+  }
 
   install = async (): Promise<boolean> => {
+    if (this.pendingInstall) return this.pendingInstall;
     const { available, phase } = this.state;
     if (this.disposed || !available || phase !== "downloaded") return false;
+    this.pendingInstall = this.installVersion(available.version).finally(() => { this.pendingInstall = null; });
+    return this.pendingInstall;
+  };
+
+  private async installVersion(version: string): Promise<boolean> {
     this.update({ phase: "installing", error: null });
     try {
-      await this.adapter.installUpdate(available.version);
+      await this.adapter.installUpdate(version);
       return true;
     } catch (failure) {
       this.update({ phase: "downloaded", error: nativeMessage(failure) });
       return false;
     }
-  };
+  }
 
   dispose() {
     this.disposed = true;

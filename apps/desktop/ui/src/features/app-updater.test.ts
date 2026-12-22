@@ -153,6 +153,66 @@ describe("AppUpdater", () => {
     } finally { updater.dispose(); vi.useRealTimers(); }
   });
 
+  it("waits for the background download and installs once when opening the server fails", async () => {
+    let finishDownload!: () => void;
+    const { adapter } = makeAdapter({
+      checkUpdate: vi.fn().mockResolvedValue({
+        current_version: "0.1.0", available: { version: "0.2.0" }, downloaded: false,
+      }),
+      downloadUpdate: vi.fn().mockReturnValue(new Promise<void>((resolve) => {
+        finishDownload = resolve;
+      })),
+    });
+    const updater = new AppUpdater("main", adapter, 0);
+    updater.start();
+    await vi.waitFor(() => expect(updater.getState().phase).toBe("downloading"));
+
+    const first = updater.recoverConnection("Сервер недоступен.");
+    const second = updater.recoverConnection("Не удалось войти.");
+    expect(adapter.installUpdate).not.toHaveBeenCalled();
+    finishDownload();
+
+    await expect(Promise.all([first, second])).resolves.toEqual(["", ""]);
+    expect(adapter.checkUpdate).toHaveBeenCalledTimes(1);
+    expect(adapter.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(adapter.installUpdate).toHaveBeenCalledExactlyOnceWith("0.2.0");
+    updater.dispose();
+  });
+
+  it("keeps the connection error when the client is up to date", async () => {
+    const { adapter } = makeAdapter();
+    const updater = new AppUpdater("main", adapter, 0);
+    await expect(updater.recoverConnection("Сервер недоступен."))
+      .resolves.toBe("Сервер недоступен. Обновлений для клиента нет.");
+    expect(adapter.installUpdate).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed background check when a connection failure is waiting for it", async () => {
+    const { adapter } = makeAdapter({
+      checkUpdate: vi.fn().mockRejectedValue("update_check_failed"),
+    });
+    const updater = new AppUpdater("main", adapter, 0);
+    updater.start();
+    await expect(updater.recoverConnection("Сервер недоступен."))
+      .resolves.toBe("Сервер недоступен. Не удалось проверить наличие обновлений.");
+    expect(adapter.installUpdate).not.toHaveBeenCalled();
+    updater.dispose();
+  });
+
+  it("keeps the connection error alongside an automatic installation failure", async () => {
+    const { adapter } = makeAdapter({
+      checkUpdate: vi.fn().mockResolvedValue({
+        current_version: "0.1.0", available: { version: "0.2.0" }, downloaded: true,
+      }),
+      installUpdate: vi.fn().mockRejectedValue("update_install_failed"),
+    });
+    const updater = new AppUpdater("main", adapter, 0);
+    await expect(updater.recoverConnection("Сервер недоступен."))
+      .resolves.toBe("Сервер недоступен. Не удалось скачать или установить обновление.");
+    expect(adapter.downloadUpdate).not.toHaveBeenCalled();
+    expect(adapter.installUpdate).toHaveBeenCalledExactlyOnceWith("0.2.0");
+  });
+
   it("formats byte sizes cleanly", () => {
     expect(formatUpdateBytes(512)).toBe("512 Б");
     expect(formatUpdateBytes(2048)).toBe("2 КБ");

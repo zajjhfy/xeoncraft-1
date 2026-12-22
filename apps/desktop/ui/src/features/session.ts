@@ -4,6 +4,7 @@ import type {
   AccountProfile, Bootstrap, DesktopBootstrap, RedeemRequest, UpdateProfileRequest,
 } from "../generated/protocol";
 import { desktopBootstrap, forgetSession, nativeMessage, rememberSession } from "../native/desktop";
+import type { AppUpdater } from "./app-updater";
 import { clearMessageImageCache } from "./message-image-cache";
 
 type SessionState = {
@@ -13,30 +14,27 @@ type SessionState = {
   busy: boolean;
   error: string;
   notice: string;
-  initialize: () => Promise<void>;
-  openServer: () => Promise<void>;
+  initialize: (updater: AppUpdater) => Promise<void>;
+  openServer: (updater: AppUpdater) => Promise<void>;
   expireSession: (token: string) => Promise<void>;
-  signIn: (request: RedeemRequest) => Promise<void>;
+  signIn: (request: RedeemRequest, updater: AppUpdater) => Promise<void>;
   saveProfile: (request: UpdateProfileRequest) => Promise<AccountProfile | undefined>;
   syncUser: (user: AccountProfile) => void;
   signOut: () => Promise<void>;
 };
 
-function signInMessage(error: unknown): string {
+function signInMessage(error: unknown): string | undefined {
   if (error instanceof HttpError) {
     switch (error.code) {
       case "CODE_INVALID": return "Код недействителен, уже использован или просрочен.";
       case "INVALID_REQUEST": return "Проверьте код и поля профиля.";
       case "NICKNAME_TAKEN": return "Этот ник уже занят. Выберите другой.";
       case "INVALID_AVATAR": return "Сервер отклонил изображение. Выберите статичный PNG, JPEG или WebP от 128 × 128 до 8 МБ.";
-      case "ORIGIN_FORBIDDEN": return "Сервер отклонил запрос из этой сборки клиента.";
       case "RATE_LIMITED": return error.retryAfter
         ? `Слишком много попыток. Повторите через ${error.retryAfter} сек.`
         : "Слишком много попыток. Повторите позже.";
-      case "UNAVAILABLE": return "Сервер временно не может обработать код. Повторите позже.";
     }
   }
-  return "Результат входа неизвестен. Если код уже погашен, обратитесь к администратору.";
 }
 
 export const useSession = create<SessionState>((set, get) => ({
@@ -46,7 +44,7 @@ export const useSession = create<SessionState>((set, get) => ({
   busy: true,
   error: "",
   notice: "",
-  initialize: async () => {
+  initialize: async (updater) => {
     set({ busy: true, error: "" });
     try {
       const desktop = await desktopBootstrap();
@@ -56,14 +54,14 @@ export const useSession = create<SessionState>((set, get) => ({
         token,
         notice: desktop.storage_unavailable ? "Системное хранилище сессии недоступно." : "",
       });
-      if (token) await get().openServer();
+      if (token) await get().openServer(updater);
     } catch (failure) {
       set({ error: nativeMessage(failure) });
     } finally {
       set({ busy: false });
     }
   },
-  openServer: async () => {
+  openServer: async (updater) => {
     const { desktop, token } = get();
     if (!desktop || !token) return;
     set({ busy: true, error: "" });
@@ -73,7 +71,10 @@ export const useSession = create<SessionState>((set, get) => ({
       if (failure instanceof HttpError && failure.status === 401) {
         await get().expireSession(token);
       } else {
-        set({ error: "Не удалось загрузить список каналов. Проверьте соединение и повторите." });
+        const error = await updater.recoverConnection(
+          "Не удалось загрузить данные сервера. Проверьте соединение и повторите.",
+        );
+        set({ error });
       }
     } finally {
       set({ busy: false });
@@ -91,7 +92,7 @@ export const useSession = create<SessionState>((set, get) => ({
         : "Сессия недействительна. Очистить запись в системном хранилище не удалось.",
     });
   },
-  signIn: async (request) => {
+  signIn: async (request, updater) => {
     const { desktop } = get();
     if (!desktop) return;
     set({ busy: true, error: "", notice: "" });
@@ -103,9 +104,18 @@ export const useSession = create<SessionState>((set, get) => ({
       } catch {
         set({ notice: "Сессия доступна в этом окне. Сохранить её для следующего запуска не удалось." });
       }
-      await get().openServer();
+      await get().openServer(updater);
     } catch (failure) {
-      set({ error: signInMessage(failure) });
+      let error = signInMessage(failure);
+      if (error === undefined) {
+        const message = failure instanceof HttpError && failure.code === "ORIGIN_FORBIDDEN"
+          ? "Сервер отклонил запрос из этой сборки клиента."
+          : failure instanceof HttpError && failure.code === "UNAVAILABLE"
+            ? "Сервер временно не может обработать код. Повторите позже."
+            : "Результат входа неизвестен. Если код уже погашен, обратитесь к администратору.";
+        error = await updater.recoverConnection(message);
+      }
+      set({ error });
     } finally {
       set({ busy: false });
     }

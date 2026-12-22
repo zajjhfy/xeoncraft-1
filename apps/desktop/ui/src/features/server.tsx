@@ -64,7 +64,7 @@ function SignIn({ updater }: { updater: AppUpdater }) {
         avatar_png: details.avatar?.action === "replace" ? details.avatar.png : undefined,
       }
       : { purpose, code: code.trim() };
-    await signIn(request);
+    await signIn(request, updater);
   }
 
   async function change() {
@@ -806,7 +806,7 @@ export function ServerScreen({ updater }: { updater: AppUpdater }) {
     try { localStorage.setItem(themeKey, next ? "contrast" : "forest"); }
     catch { /* The theme is still applied for this session. */ }
   }
-  useEffect(() => { void initialize(); }, [initialize]);
+  useEffect(() => { void initialize(updater); }, [initialize, updater]);
   useEffect(() => {
     void backgroundInfo().then(setBackground).catch(() => undefined);
   }, []);
@@ -830,7 +830,7 @@ export function ServerScreen({ updater }: { updater: AppUpdater }) {
           {error && <p className="error mt-5" role="alert">{error}</p>}
           {!busy && (
             <div className="mt-5 flex flex-wrap gap-2">
-              <Button onClick={desktop ? openServer : initialize}>Повторить</Button>
+              <Button onClick={() => { void (desktop ? openServer(updater) : initialize(updater)); }}>Повторить</Button>
               {token && <Button variant="ghost" onClick={signOut}>Выйти</Button>}
             </div>
           )}

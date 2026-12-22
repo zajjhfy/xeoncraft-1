@@ -16,23 +16,31 @@ function initialChoice(info: SetupInfo): ServerChoice {
   return "custom";
 }
 
+function connectionError(updater: AppUpdater, failure: unknown) {
+  const message = nativeMessage(failure);
+  return failure === "unreachable" || failure === "invalid_response" || failure === "incompatible_version"
+    ? updater.recoverConnection(message)
+    : message;
+}
+
 export function Setup({ updater }: { updater: AppUpdater }) {
   const [settings, setSettings] = useState<SetupInfo>();
   const [url, setUrl] = useState("");
   const [choice, setChoice] = useState<ServerChoice>("main");
   const [verified, setVerified] = useState<ProbeResult>();
   const [error, setError] = useState("");
-  const [waiting, setWaiting] = useState(false);
+  const [waiting, setWaiting] = useState(true);
 
 
   useEffect(() => {
-    void setupInfo().then((info) => {
+    void setupInfo().then(async (info) => {
       setSettings(info);
       setUrl(info.origin ?? "");
       setChoice(initialChoice(info));
-      if (info.startup_error) setError(nativeMessage(info.startup_error));
-    }).catch((failure: unknown) => setError(nativeMessage(failure)));
-  }, []);
+      if (info.startup_error) setError(await connectionError(updater, info.startup_error));
+    }).catch((failure: unknown) => setError(nativeMessage(failure)))
+      .finally(() => setWaiting(false));
+  }, [updater]);
 
   const custom = choice === "custom";
 
@@ -55,7 +63,7 @@ export function Setup({ updater }: { updater: AppUpdater }) {
         else await activateServer(result.origin);
       }
     } catch (failure) {
-      setError(nativeMessage(failure));
+      setError(await connectionError(updater, failure));
       setVerified(undefined);
     } finally {
       setWaiting(false);
