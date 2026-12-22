@@ -109,7 +109,7 @@ export function SettingsDialog({
               onClick={() => panel.current?.close()}><X size={18} aria-hidden="true" /></Button>
           </header>
           <div className="settings-body">
-            <div hidden={section !== "profile"}>
+            <div className="settings-profile-tab" hidden={section !== "profile"}>
               <EditProfile user={user} onBusy={setBusy} onProfileSaved={onProfileSaved} />
             </div>
             {section === "voice" && (
