@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH, loadSidebarWidth, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, saveSidebarWidth,
+  clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH, loadMembersWidth, loadSidebarWidth,
+  MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, saveMembersWidth, saveSidebarWidth,
 } from "./sidebar-width";
 
 describe("sidebar-width", () => {
@@ -35,5 +36,26 @@ describe("sidebar-width", () => {
 
     saveSidebarWidth(900, storage);
     expect(loadSidebarWidth(storage)).toBe(MAX_SIDEBAR_WIDTH);
+  });
+
+  it("loads and saves members width independently with the same bounds", () => {
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => { map.set(key, value); },
+    };
+
+    expect(loadMembersWidth(storage)).toBe(DEFAULT_SIDEBAR_WIDTH);
+
+    saveSidebarWidth(340, storage);
+    saveMembersWidth(400, storage);
+    expect(loadSidebarWidth(storage)).toBe(340);
+    expect(loadMembersWidth(storage)).toBe(400);
+
+    saveMembersWidth(200, storage);
+    expect(loadMembersWidth(storage)).toBe(MIN_SIDEBAR_WIDTH);
+
+    saveMembersWidth(900, storage);
+    expect(loadMembersWidth(storage)).toBe(MAX_SIDEBAR_WIDTH);
   });
 });

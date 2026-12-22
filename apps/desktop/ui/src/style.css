@@ -336,7 +336,7 @@ button.server-choice:hover:not(:disabled), .server-choice[aria-pressed="true"] {
 
 .server-page {
   --sidebar-width: 288px;
-  --members-width: 268px;
+  --members-width: 288px;
   --toolbar-height: 72px;
   --chat-inset: 32px;
   height: 100dvh;
@@ -369,6 +369,7 @@ button.server-choice:hover:not(:disabled), .server-choice[aria-pressed="true"] {
 .server-notice { margin: 8px 12px; }
 .chat-workspace {
   --effective-sidebar-width: min(var(--sidebar-width), max(180px, calc(100% - 260px)));
+  --effective-members-width: min(var(--members-width), max(180px, calc(100% - var(--effective-sidebar-width) - 240px)));
   position: relative;
   display: grid;
   grid-template: "brand chat" var(--toolbar-height) "sidebar chat" minmax(0, 1fr) / var(--effective-sidebar-width) minmax(0, 1fr);
@@ -379,18 +380,27 @@ button.server-choice:hover:not(:disabled), .server-choice[aria-pressed="true"] {
   cursor: col-resize;
   user-select: none;
 }
-.sidebar-resize-handle {
+.sidebar-resize-handle,
+.members-resize-handle {
   position: absolute;
   z-index: 4;
-  top: 0;
   bottom: 0;
-  left: var(--effective-sidebar-width);
   width: 8px;
-  margin-left: -4px;
   cursor: col-resize;
   touch-action: none;
 }
-.sidebar-resize-handle::after {
+.sidebar-resize-handle {
+  top: 0;
+  left: var(--effective-sidebar-width);
+  margin-left: -4px;
+}
+.members-resize-handle {
+  top: var(--toolbar-height);
+  right: var(--effective-members-width);
+  margin-right: -4px;
+}
+.sidebar-resize-handle::after,
+.members-resize-handle::after {
   content: "";
   position: absolute;
   inset: 0 auto 0 3px;
@@ -400,10 +410,14 @@ button.server-choice:hover:not(:disabled), .server-choice[aria-pressed="true"] {
 }
 .sidebar-resize-handle:hover::after,
 .sidebar-resize-handle:focus-visible::after,
-.sidebar-resize-handle[data-resizing="true"]::after {
+.sidebar-resize-handle[data-resizing="true"]::after,
+.members-resize-handle:hover::after,
+.members-resize-handle:focus-visible::after,
+.members-resize-handle[data-resizing="true"]::after {
   background: var(--server-accent);
 }
-.sidebar-resize-handle:focus-visible { outline: none; }
+.sidebar-resize-handle:focus-visible,
+.members-resize-handle:focus-visible { outline: none; }
 .server-brand {
   position: relative;
   grid-area: brand;
@@ -1065,7 +1079,7 @@ button.server-choice:hover:not(:disabled), .server-choice[aria-pressed="true"] {
 }
 
 .chat-panel-body { position: relative; display: flex; min-width: 0; min-height: 0; flex-direction: column; }
-.members-open .chat-panel-body { margin-right: var(--members-width); }
+.members-open .chat-panel-body { margin-right: var(--effective-members-width); }
 .chat-unread-jump-bar {
   position: absolute;
   z-index: 3;
@@ -1574,7 +1588,7 @@ button.chat-reply:hover { color: var(--server-text); }
   position: absolute;
   z-index: 2;
   inset: var(--toolbar-height) 0 0 auto;
-  width: var(--members-width);
+  width: var(--effective-members-width);
   overflow-x: hidden;
   overflow-y: auto;
   padding: 16px 20px 20px;
@@ -1636,6 +1650,7 @@ button.chat-reply:hover { color: var(--server-text); }
 
 @media (max-width: 1149px) {
   .server-page { --chat-inset: 24px; }
+  .chat-workspace { --effective-members-width: min(var(--members-width), calc(100% - 48px)); }
   .members-open .chat-panel-body { margin-right: 0; }
   .members-panel { box-shadow: -12px 0 30px #0006; }
   .members-close { display: inline-flex; }

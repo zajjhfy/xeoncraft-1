@@ -29,8 +29,8 @@ import { useSession } from "./session";
 import { SettingsDialog } from "./settings-dialog";
 import type { SettingsSection } from "./settings-dialog";
 import {
-  clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH, loadSidebarWidth, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH,
-  saveSidebarWidth, SIDEBAR_WIDTH_STEP,
+  clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH, loadMembersWidth, loadSidebarWidth, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH,
+  saveMembersWidth, saveSidebarWidth, SIDEBAR_WIDTH_STEP,
 } from "./sidebar-width";
 import { SoundEffects } from "./sound-effects";
 import { TextChannel } from "./text-channel";
@@ -280,6 +280,9 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   const [sidebarWidth, setSidebarWidth] = useState(() => loadSidebarWidth());
   const [resizingSidebar, setResizingSidebar] = useState(false);
   const sidebarDrag = useRef<{ pointerId: number; startX: number; startWidth: number; latestWidth: number } | null>(null);
+  const [membersWidth, setMembersWidth] = useState(() => loadMembersWidth());
+  const [resizingMembers, setResizingMembers] = useState(false);
+  const membersDrag = useRef<{ pointerId: number; startX: number; startWidth: number; latestWidth: number } | null>(null);
   const membersToggle = useRef<HTMLButtonElement>(null);
   const textChannels = channels.filter((channel) => channel.kind === "text");
   const informationChannels = textChannels.filter((channel) => informationSlugs.has(channel.slug));
@@ -304,6 +307,8 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   const activeChannelIdRef = useRef(activeTextChannelId);
   const openVoiceCall = useCallback(() => {
     closeProfile();
+    membersDrag.current = null;
+    setResizingMembers(false);
     setCenterView("voice");
   }, [closeProfile]);
   const { members, loadFailed, upsertMember } = useMemberDirectory(profile, token, connection);
@@ -392,6 +397,8 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
 
   function closeMembers() {
     closeProfile();
+    membersDrag.current = null;
+    setResizingMembers(false);
     setMembersOpen(false);
     membersToggle.current?.focus();
   }
@@ -440,7 +447,54 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
     saveSidebarWidth(nextWidth);
   }
 
-  const workspaceStyle = { "--sidebar-width": `${sidebarWidth}px` } as CSSProperties;
+  function startMembersResize(event: PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    membersDrag.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: membersWidth,
+      latestWidth: membersWidth,
+    };
+    setResizingMembers(true);
+  }
+
+  function moveMembersResize(event: PointerEvent<HTMLDivElement>) {
+    const drag = membersDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const nextWidth = clampSidebarWidth(drag.startWidth + (drag.startX - event.clientX));
+    drag.latestWidth = nextWidth;
+    setMembersWidth(nextWidth);
+  }
+
+  function finishMembersResize(event: PointerEvent<HTMLDivElement>) {
+    const drag = membersDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    membersDrag.current = null;
+    setResizingMembers(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    saveMembersWidth(drag.latestWidth);
+  }
+
+  function handleMembersResizeKey(event: KeyboardEvent<HTMLDivElement>) {
+    let nextWidth: number | undefined;
+    if (event.key === "ArrowLeft") nextWidth = clampSidebarWidth(membersWidth + SIDEBAR_WIDTH_STEP);
+    else if (event.key === "ArrowRight") nextWidth = clampSidebarWidth(membersWidth - SIDEBAR_WIDTH_STEP);
+    else if (event.key === "Home") nextWidth = MIN_SIDEBAR_WIDTH;
+    else if (event.key === "End") nextWidth = MAX_SIDEBAR_WIDTH;
+    if (nextWidth === undefined) return;
+    event.preventDefault();
+    setMembersWidth(nextWidth);
+    saveMembersWidth(nextWidth);
+  }
+
+  const workspaceStyle = {
+    "--sidebar-width": `${sidebarWidth}px`,
+    "--members-width": `${membersWidth}px`,
+  } as CSSProperties;
   const showMembersPanel = !viewingVoiceCall && membersOpen;
   const textToolbar = (
     <>
@@ -468,7 +522,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
     <div
       className={showMembersPanel ? "chat-workspace members-open" : "chat-workspace"}
       style={workspaceStyle}
-      data-resizing={resizingSidebar ? "true" : undefined}
+      data-resizing={resizingSidebar || (showMembersPanel && resizingMembers) ? "true" : undefined}
       onKeyDown={(event) => {
         if (event.key === "Escape" && showMembersPanel && !event.nativeEvent.isComposing) closeMembers();
         if (recordingShortcut || event.nativeEvent.isComposing) return;
@@ -653,6 +707,27 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
       {showMembersPanel && (
         <>
           <button type="button" className="members-scrim" tabIndex={-1} aria-label="Закрыть панель участников" onClick={closeMembers} />
+          <div
+            className="members-resize-handle"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Изменить ширину панели участников"
+            aria-controls="server-members"
+            aria-valuemin={MIN_SIDEBAR_WIDTH}
+            aria-valuemax={MAX_SIDEBAR_WIDTH}
+            aria-valuenow={membersWidth}
+            tabIndex={0}
+            data-resizing={resizingMembers ? "true" : undefined}
+            onPointerDown={startMembersResize}
+            onPointerMove={moveMembersResize}
+            onPointerUp={finishMembersResize}
+            onPointerCancel={finishMembersResize}
+            onDoubleClick={() => {
+              setMembersWidth(DEFAULT_SIDEBAR_WIDTH);
+              saveMembersWidth(DEFAULT_SIDEBAR_WIDTH);
+            }}
+            onKeyDown={handleMembersResizeKey}
+          />
           <MembersPanel
             self={self} roster={members} loadFailed={loadFailed} connection={connection} snapshot={voice.snapshot}
             stale={voice.stale} close={closeMembers} openProfile={openProfile} selectedId={profileCard?.id}
