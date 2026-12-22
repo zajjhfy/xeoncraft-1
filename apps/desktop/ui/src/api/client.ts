@@ -1,5 +1,5 @@
 import type {
-  AccountProfile, ApiError, Bootstrap, Channel, ChannelReadState, CreateChannelRequest, MarkChannelReadRequest,
+  AccountProfile, AccessToken, AdminAction, AdminResult, AdminSnapshot, ApiError, Bootstrap, Channel, ChannelReadState, CreateChannelRequest, MarkChannelReadRequest,
   MemberSummary, Message, MessagePage, MessageImage, MessagePageQuery, MessageReaction, MessageReply, RedeemRequest,
   SendMessageRequest, ServerProfile, SessionGrant, SetMessageReactionRequest, UpdateChannelRequest,
   UpdateMessageRequest, UpdateProfileRequest, User, VoiceDeafenRequest, VoiceToken,
@@ -16,7 +16,7 @@ type MessagePinRoute = `/api/v1/channels/${string}/messages/${string}/pin`;
 type MessageReactionRoute = `/api/v1/channels/${string}/messages/${string}/reactions`;
 type ChannelPinsRoute = `/api/v1/channels/${string}/pins`;
 type VoiceRoute = `/api/v1/channels/${string}/${"voice-token" | "voice-deafen"}`;
-type Route = "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap" | "/api/v1/profile"
+type Route = "/api/v1/admin" | "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap" | "/api/v1/profile"
   | "/api/v1/users" | `/api/v1/users/${string}` | `/api/v1/avatars/${string}` | "/api/v1/channels"
   | "/api/v1/read-states" | `/api/v1/message-images/${string}` | MessageReactionRoute
   | ChannelRoute | ChannelReadRoute | MessageRoute | MessageItemRoute | MessagePinRoute | ChannelPinsRoute | VoiceRoute;
@@ -36,7 +36,7 @@ async function request(
   route: Route,
   options: {
     token?: string;
-    body?: RedeemRequest | SendMessageRequest | UpdateMessageRequest | UpdateProfileRequest
+    body?: AdminAction | RedeemRequest | SendMessageRequest | UpdateMessageRequest | UpdateProfileRequest
       | CreateChannelRequest | UpdateChannelRequest | SetMessageReactionRequest | MarkChannelReadRequest
       | VoiceDeafenRequest;
     method?: "GET" | "POST" | "PATCH" | "DELETE";
@@ -65,6 +65,36 @@ async function request(
   const retryAfter = error?.retry_after ?? Number(response.headers.get("Retry-After"));
   throw new HttpError(response.status, error?.code,
     Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined);
+}
+
+function isAccessToken(value: Partial<AccessToken> | null) {
+  return value && typeof value.id === "string" && (value.user_id === null || typeof value.user_id === "string")
+    && (value.created_by === null || typeof value.created_by === "string")
+    && (value.kind === "registration" || value.kind === "device_login" || value.kind === "session")
+    && (value.status === "active" || value.status === "expired" || value.status === "used" || value.status === "revoked")
+    && typeof value.created_at === "string" && Number.isFinite(Date.parse(value.created_at))
+    && typeof value.expires_at === "string" && Number.isFinite(Date.parse(value.expires_at))
+    && Number.isInteger(value.use_count) && Number.isInteger(value.max_uses);
+}
+
+export async function adminSnapshot(profile: ServerProfile, token: string, signal?: AbortSignal): Promise<AdminSnapshot> {
+  const response = await request(profile, "/api/v1/admin", { token, signal });
+  const result = await response.json() as AdminSnapshot;
+  if (!result || !Array.isArray(result.users) || !result.users.every(isAccountProfile)
+    || !Array.isArray(result.connected) || !result.connected.every((id) => typeof id === "string")
+    || !Array.isArray(result.tokens) || !result.tokens.every(isAccessToken)) {
+    throw new Error("Сервер вернул некорректные данные управления.");
+  }
+  return result;
+}
+
+export async function adminAction(profile: ServerProfile, token: string, body: AdminAction): Promise<AdminResult> {
+  const response = await request(profile, "/api/v1/admin", { token, method: "POST", body });
+  const result = await response.json() as AdminResult;
+  if (!result || (result.secret !== null && (typeof result.secret !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(result.secret)))) {
+    throw new Error("Сервер вернул некорректный результат операции.");
+  }
+  return result;
 }
 
 export async function redeem(profile: ServerProfile, body: RedeemRequest): Promise<SessionGrant> {
@@ -179,7 +209,7 @@ export function isUser(value: unknown): value is User {
 export function isAccountProfile(value: unknown): value is AccountProfile {
   if (!isUser(value)) return false;
   const profile = value as Partial<AccountProfile>;
-  return typeof profile.nickname === "string" && (profile.role === "admin" || profile.role === "member")
+  return typeof profile.nickname === "string" && (profile.role === "founder" || profile.role === "admin" || profile.role === "member")
     && (profile.status === null || typeof profile.status === "string")
     && (profile.bio === null || typeof profile.bio === "string");
 }

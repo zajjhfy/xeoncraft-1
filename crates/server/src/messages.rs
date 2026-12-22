@@ -5,7 +5,6 @@ use crate::{
 };
 use anyhow::Context;
 use protocol::{
-    auth::Role,
     channels::ChannelReadState,
     messages::{
         MAX_CHANNEL_PINS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_REACTIONS, Message, MessageKind,
@@ -631,7 +630,7 @@ pub async fn delete(
             .fetch_optional(&mut *transaction)
             .await?
             .ok_or(MessageError::MessageNotFound)?;
-    if author_id != user.id.to_string() && role != Role::Admin {
+    if author_id != user.id.to_string() && !role.is_admin() {
         return Err(MessageError::Forbidden);
     }
     let image_ids: Vec<String> =
@@ -750,7 +749,7 @@ pub async fn unpin(
         transaction.commit().await?;
         return Ok(UpdateOutcome::Unchanged(row.into_message(channel_id)?));
     };
-    if role != Role::Admin && pinned_by != &user.id.to_string() {
+    if !role.is_admin() && pinned_by != &user.id.to_string() {
         return Err(MessageError::Forbidden);
     }
     sqlx::query(

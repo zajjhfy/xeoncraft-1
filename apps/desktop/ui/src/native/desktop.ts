@@ -25,7 +25,8 @@ export const setTrayMicrophone = (state: TrayMicrophone) => invoke<void>("set_tr
 export const notifyChatMessage = (channel: string, mention: boolean) => invoke<void>("notify_chat_message", { channel, mention });
 export const appVersion = () => invoke<string>("app_version");
 export const checkUpdate = () => invoke<UpdateCheckResult>("check_update");
-export const installUpdate = () => invoke<void>("install_update");
+export const downloadUpdate = (version: string) => invoke<void>("download_update", { version });
+export const installUpdate = (version: string) => invoke<void>("install_update", { version });
 export const onToggleMicrophone = (toggle: () => void) =>
   listen<null>(TOGGLE_MICROPHONE_EVENT, toggle, { target: { kind: "Webview", label: "main" } });
 export const onToggleDeafen = (toggle: () => void) =>

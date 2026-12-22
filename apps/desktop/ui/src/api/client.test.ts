@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bootstrap, createChannel, deleteChannel, HttpError, listChannels, listReadStates, markChannelRead, redeem, updateChannel } from "./client";
+import { adminSnapshot, adminAction, bootstrap, createChannel, deleteChannel, HttpError, listChannels, listReadStates, markChannelRead, redeem, updateChannel } from "./client";
 
 const profile = {
   origin: "https://host.example.ts.net",
@@ -9,6 +9,25 @@ const profile = {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("app API calls", () => {
+  it("recognizes founder profiles and checks admin responses without caching codes", async () => {
+    const users = [{ id: "owner", display_name: "Owner", nickname: "owner", role: "founder", bio: null, status: null }];
+    const snapshot = { users, connected: ["owner"], tokens: [] };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json(snapshot))
+      .mockResolvedValueOnce(Response.json({ secret: "A".repeat(43) }))
+      .mockResolvedValueOnce(Response.json({ secret: "broken" }))
+      .mockResolvedValueOnce(Response.json({ code: "PROTECTED_ACCOUNT" }, { status: 403 }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(adminSnapshot(profile, "session")).resolves.toEqual(snapshot);
+    const action = { action: "invite", uses: 2, ttl_minutes: 30 } as const;
+    await expect(adminAction(profile, "session", action)).resolves.toEqual({ secret: "A".repeat(43) });
+    expect(fetch).toHaveBeenNthCalledWith(2, new URL("/api/v1/admin", profile.origin),
+      expect.objectContaining({ method: "POST", cache: "no-store", body: JSON.stringify(action) }));
+    await expect(adminAction(profile, "session", action)).rejects.toThrow();
+    await expect(adminAction(profile, "session", { action: "delete_user", user_id: "owner" }))
+      .rejects.toMatchObject({ status: 403, code: "PROTECTED_ACCOUNT" });
+  });
+
   it("sends a code only to the selected origin without cookies or redirects", async () => {
     const fetch = vi.fn(async () => Response.json({
       token: "A".repeat(43), expires_at: "2027-01-01T00:00:00Z",

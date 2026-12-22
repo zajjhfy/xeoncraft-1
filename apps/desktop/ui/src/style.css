@@ -405,6 +405,7 @@ button.server-choice:hover:not(:disabled), .server-choice[aria-pressed="true"] {
 }
 .sidebar-resize-handle:focus-visible { outline: none; }
 .server-brand {
+  position: relative;
   grid-area: brand;
   z-index: 3;
   min-width: 0;
@@ -2098,11 +2099,15 @@ button.chat-reply:hover { color: var(--server-text); }
 .sound-reset-row { display: flex; justify-content: flex-end; }
 
 .update-toolbar-button {
+  position: absolute;
+  top: 50%;
+  right: 48px;
+  transform: translateY(-50%);
   display: inline-flex;
   min-height: 34px;
   align-items: center;
   gap: 7px;
-  padding: 0 12px;
+  padding: 0 7px;
   border: 1px solid var(--server-selected-border);
   border-radius: 8px;
   background: var(--server-selected);
@@ -2854,3 +2859,25 @@ button.chat-reply:hover { color: var(--server-text); }
     transition: none;
   }
 }
+
+.admin-dialog { width: min(760px, calc(100vw - 32px)); }
+.admin-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--server-border);
+}
+.admin-copy { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+.admin-copy span { color: var(--server-muted); font-size: 12px; }
+.admin-copy b[data-active="true"] { color: var(--server-accent); }
+.admin-row button { min-height: 34px; padding: 0 9px; font-size: 12px; }
+.admin-issue {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px auto;
+  align-items: end;
+  gap: 10px;
+}
+.admin-issue .field, .admin-issue .field select, .admin-issue .field input { min-width: 0; }

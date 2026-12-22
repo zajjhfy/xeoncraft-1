@@ -18,6 +18,7 @@ type Props = {
   onPending: (pending: boolean) => void;
   nickname: string;
   user?: User;
+  textOnly?: boolean;
 };
 
 const minDimensions = `${MIN_AVATAR_DIMENSION} × ${MIN_AVATAR_DIMENSION}`;
@@ -26,7 +27,7 @@ function limitText(value: string, limit: number): string {
   return Array.from(value).slice(0, limit).join("");
 }
 
-export function ProfileFields({ disabled, value, onChange, onPending, nickname, user }: Props) {
+export function ProfileFields({ disabled, value, onChange, onPending, nickname, user, textOnly }: Props) {
   const [cropSource, setCropSource] = useState<ValidatedAvatarSource | null>(null);
   const cropSourceRef = useRef<ValidatedAvatarSource | null>(null);
   const preview = useRef<HTMLImageElement>(null);
@@ -139,7 +140,7 @@ export function ProfileFields({ disabled, value, onChange, onPending, nickname, 
 
   return (
     <>
-      {user && avatar}
+      {user && !textOnly && avatar}
       <label className="field">
         {user ? "Отображаемое имя" : "Псевдоним"}
         <input
@@ -164,7 +165,7 @@ export function ProfileFields({ disabled, value, onChange, onPending, nickname, 
           onChange={(event) => onChange({ ...value, bio: limitText(event.target.value, MAX_BIO_LENGTH) })}
         />
       </label>
-      {!user && avatar}
+      {!user && !textOnly && avatar}
     </>
   );
 }

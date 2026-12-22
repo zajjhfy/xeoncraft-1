@@ -1,98 +1,85 @@
-import { ArrowDownToLine, CheckCircle2, Loader2, RefreshCw } from "lucide-react";
-import { useSyncExternalStore } from "react";
+import { ArrowDownToLine, CheckCircle2, Loader2, RefreshCw, X } from "lucide-react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Button } from "../components/ui/button";
 import { showToast } from "../components/ui/toast";
 import { formatUpdateBytes } from "./app-updater";
 import type { AppUpdater } from "./app-updater";
 
-export function UpdateToolbarButton({
-  updater,
-  disabled,
-}: {
-  updater: AppUpdater;
-  disabled?: boolean;
-}) {
-  const state = useSyncExternalStore(updater.subscribe, updater.getState);
-  const busy = state.phase === "downloading" || state.phase === "installing";
-  if (!state.available && !busy) return null;
-
-  const version = state.available?.version;
-  const percent = state.progress?.percent;
-  const label = state.phase === "installing"
-    ? "Устанавливаем…"
-    : state.phase === "downloading"
-      ? percent !== null && percent !== undefined ? `Загрузка ${percent}%` : "Загружаем…"
-      : "Обновить";
-  const tooltip = busy
-    ? label
-    : version
-      ? `Доступна версия v${version} — нажмите, чтобы обновить`
-      : "Обновить клиент";
-
-  async function runInstall() {
-    const ok = await updater.install();
-    if (!ok) {
-      const message = updater.getState().error ?? "Не удалось установить обновление.";
-      showToast(message, { variant: "error" });
-    }
+function status(updater: AppUpdater) {
+  const { phase, progress } = updater.getState();
+  switch (phase) {
+    case "downloaded": return "Готово к установке";
+    case "downloading": return progress?.percent == null ? "Загрузка…" : `Загрузка · ${progress.percent}%`;
+    case "installing": return "Установка…";
+    case "error": return "Ошибка обновления";
+    case "checking": return "Проверка…";
+    default: return "Доступно обновление";
   }
+}
 
+export function UpdateCenter({ updater }: { updater: AppUpdater }) {
+  const { available, menuOpen } = useSyncExternalStore(updater.subscribe, updater.getState);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const notified = useRef<string | null>(null);
+  const version = available?.version;
+
+  useEffect(() => {
+    updater.start();
+    return () => updater.dispose();
+  }, [updater]);
+
+  useEffect(() => {
+    if (!version || notified.current === version) return;
+    notified.current = version;
+    try {
+      if (localStorage.getItem("lastNotifiedVersion") === version) return;
+      localStorage.setItem("lastNotifiedVersion", version);
+    } catch { /* The in-memory guard still applies. */ }
+    showToast(`Доступно обновление v${version} · Открыть`, {
+      variant: "info", durationMs: 10000, onClick: updater.openMenu,
+    });
+  }, [version, updater]);
+
+  useEffect(() => {
+    if (menuOpen) dialog.current?.showModal();
+  }, [menuOpen]);
+
+  return menuOpen && (
+    <dialog ref={dialog} className="dialog-card profile-dialog" onClose={updater.closeMenu}
+      aria-labelledby="update-title" onKeyDown={(event) => event.stopPropagation()}>
+      <header>
+        <h1 id="update-title">Обновления {version && `· v${version}`}</h1>
+        <Button variant="ghost" className="profile-close" aria-label="Закрыть" onClick={updater.closeMenu}><X size={18} /></Button>
+      </header>
+      <UpdateControls updater={updater} />
+    </dialog>
+  );
+}
+
+type UpdateProps = { updater: AppUpdater; disabled?: boolean };
+
+export function UpdateToolbarButton({ updater, disabled }: UpdateProps) {
+  const { available, phase } = useSyncExternalStore(updater.subscribe, updater.getState);
+  if (!available) return null;
+  const tooltip = `v${available.version} · ${status(updater)}`;
   return (
-    <button
-      type="button"
-      className="update-toolbar-button"
-      data-busy={busy ? "true" : undefined}
-      aria-label={tooltip}
-      title={tooltip}
-      disabled={disabled || busy}
-      onClick={() => { void runInstall(); }}
-    >
-      {busy
-        ? <Loader2 size={15} className="server-spinner" aria-hidden="true" />
-        : <ArrowDownToLine size={15} aria-hidden="true" />}
-      <span>{label}</span>
+    <button type="button" className="update-toolbar-button" title={tooltip} aria-label={tooltip}
+      disabled={disabled} onClick={updater.openMenu}>
+      {phase === "downloading" ? <Loader2 className="server-spinner" size={18} /> : <ArrowDownToLine size={18} />}
     </button>
   );
 }
 
-export function UpdateCompactBanner({
-  updater,
-  disabled,
-}: {
-  updater: AppUpdater;
-  disabled?: boolean;
-}) {
-  const state = useSyncExternalStore(updater.subscribe, updater.getState);
-  const busy = state.phase === "downloading" || state.phase === "installing";
-  if (!state.available && !busy) return null;
-
-  const version = state.available?.version;
-  const percent = state.progress?.percent;
-
+export function UpdateCompactBanner({ updater, disabled }: UpdateProps) {
+  const { available } = useSyncExternalStore(updater.subscribe, updater.getState);
+  if (!available) return null;
   return (
     <div className="update-banner" role="status">
       <div className="update-banner-copy">
-        <strong>{version ? `Доступна версия v${version}` : "Доступно обновление"}</strong>
-        <span>
-          {state.phase === "installing"
-            ? "Устанавливаем обновление и перезапускаем клиент…"
-            : state.phase === "downloading"
-              ? percent !== null && percent !== undefined
-                ? `Загрузка обновления: ${percent}%`
-                : "Загружаем обновление…"
-              : "Установите актуальную версию клиента"}
-        </span>
+        <strong>Доступна версия v{available.version}</strong>
+        <span>{status(updater)}</span>
       </div>
-      <Button
-        className="update-banner-action"
-        disabled={disabled || busy}
-        onClick={() => { void updater.install(); }}
-      >
-        {busy
-          ? <Loader2 size={15} className="server-spinner" aria-hidden="true" />
-          : <ArrowDownToLine size={15} aria-hidden="true" />}
-        {busy ? "Обновляем…" : "Обновить"}
-      </Button>
+      <Button className="update-banner-action" disabled={disabled} onClick={updater.openMenu}>Открыть</Button>
     </div>
   );
 }
@@ -103,19 +90,10 @@ export function UpdateControls({ updater }: { updater: AppUpdater }) {
   const installing = state.phase === "downloading" || state.phase === "installing";
   const percent = state.progress?.percent;
 
-  const statusText = state.phase === "checking"
-    ? "Проверяем наличие обновлений…"
-    : state.phase === "installing"
-      ? "Устанавливаем обновление…"
-      : state.phase === "downloading"
-        ? percent !== null && percent !== undefined
-          ? `Загрузка обновления · ${percent}%`
-          : "Загружаем обновление…"
-        : state.available
-          ? `Доступна новая версия v${state.available.version}`
-          : state.phase === "up-to-date"
-            ? "Установлена актуальная версия"
-            : "Автоматическая проверка обновлений включена";
+  const statusText = state.available ? `v${state.available.version} · ${status(updater)}`
+    : state.phase === "checking" ? "Проверяем наличие обновлений…"
+    : state.phase === "up-to-date" ? "Установлена актуальная версия"
+    : "Автоматическая проверка обновлений включена";
 
   return (
     <div className="settings-updates">
@@ -169,17 +147,17 @@ export function UpdateControls({ updater }: { updater: AppUpdater }) {
         )}
 
         <div className="update-card-actions">
-          {state.available && (
+          {state.available && state.phase === "downloaded" && (
             <Button disabled={busy} onClick={() => { void updater.install(); }}>
               {installing
                 ? <Loader2 size={15} className="server-spinner" aria-hidden="true" />
                 : <ArrowDownToLine size={15} aria-hidden="true" />}
-              {installing ? "Обновляем…" : `Обновить до v${state.available.version}`}
+              Установить и перезапустить
             </Button>
           )}
           <Button variant="ghost" disabled={busy} onClick={() => { void updater.check(); }}>
             <RefreshCw size={15} className={state.phase === "checking" ? "server-spinner" : undefined} aria-hidden="true" />
-            {state.phase === "checking" ? "Проверяем…" : "Проверить обновления"}
+            {state.phase === "checking" ? "Проверяем…" : state.phase === "error" ? "Повторить" : "Проверить обновления"}
           </Button>
         </div>
       </div>

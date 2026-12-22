@@ -2,6 +2,9 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { createRoot } from "react-dom/client";
 import { ServerScreen } from "./features/server";
 import { Setup } from "./features/setup";
+import { AppUpdater } from "./features/app-updater";
+import { UpdateCenter } from "./features/update-controls";
+import { ToastViewport } from "./components/ui/toast";
 import "./style.css";
 
 const textInputTypes = new Set(["text", "search", "url", "tel", "email", "password", "number"]);
@@ -31,4 +34,10 @@ window.addEventListener("contextmenu", (event) => {
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing UI root");
-createRoot(root).render(getCurrentWebview().label === "setup" ? <Setup /> : <ServerScreen />);
+const setup = getCurrentWebview().label === "setup";
+const updater = new AppUpdater(setup ? "setup" : "main");
+createRoot(root).render(<>
+  {setup ? <Setup updater={updater} /> : <ServerScreen updater={updater} />}
+  <UpdateCenter updater={updater} />
+  <ToastViewport />
+</>);

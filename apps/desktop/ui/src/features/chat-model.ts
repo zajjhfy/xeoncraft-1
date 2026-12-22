@@ -16,12 +16,12 @@ export function canEditMessage(message: Message, selfId?: string): boolean {
 }
 
 export function canDeleteMessage(message: Message, selfId?: string, selfRole?: Role): boolean {
-  return selfId !== undefined && (message.author.id === selfId || selfRole === "admin");
+  return selfId !== undefined && (message.author.id === selfId || selfRole === "admin" || selfRole === "founder");
 }
 
 export function canUnpinMessage(message: Message, selfId?: string, selfRole?: Role): boolean {
   return selfId !== undefined && message.pinned_by !== undefined
-    && (message.pinned_by.id === selfId || selfRole === "admin");
+    && (message.pinned_by.id === selfId || selfRole === "admin" || selfRole === "founder");
 }
 
 export function messageAttempt(

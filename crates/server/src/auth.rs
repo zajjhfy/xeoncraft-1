@@ -40,6 +40,18 @@ pub enum InviteFor {
 }
 
 pub async fn issue_code(pool: &SqlitePool, invite: InviteFor, ttl_minutes: u32) -> Result<String> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let code = issue_in(&mut tx, invite, ttl_minutes, None).await?;
+    tx.commit().await?;
+    Ok(code)
+}
+
+pub(crate) async fn issue_in(
+    conn: &mut sqlx::SqliteConnection,
+    invite: InviteFor,
+    ttl_minutes: u32,
+    issuer: Option<Uuid>,
+) -> Result<String> {
     ensure!(
         (1..=43_200).contains(&ttl_minutes),
         "code lifetime must be 1–43200 minutes"
@@ -57,25 +69,33 @@ pub async fn issue_code(pool: &SqlitePool, invite: InviteFor, ttl_minutes: u32) 
     if let Some(user_id) = &target_user_id {
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)")
             .bind(user_id)
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await?;
         ensure!(exists, "unknown user");
     }
+    let id = Uuid::new_v4().to_string();
     let secret = Secret::generate()?;
     let now = now_ms();
     sqlx::query(
         "INSERT INTO invite_codes (id, secret_hash, purpose, target_user_id, max_uses, created_at, expires_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(Uuid::new_v4().to_string())
+    .bind(&id)
     .bind(secret.hash.as_slice())
     .bind(purpose)
     .bind(target_user_id)
     .bind(i64::from(uses))
     .bind(now)
     .bind(now + i64::from(ttl_minutes) * 60_000)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
+    if let Some(issuer) = issuer {
+        sqlx::query("UPDATE invite_codes SET created_by=? WHERE id=?")
+            .bind(issuer.to_string())
+            .bind(id)
+            .execute(conn)
+            .await?;
+    }
     Ok(secret.value)
 }
 
@@ -360,13 +380,15 @@ pub async fn users(pool: &SqlitePool) -> Result<Vec<AccountProfile>> {
 }
 
 pub async fn set_role(pool: &SqlitePool, user_id: Uuid, role: Role) -> Result<bool> {
-    Ok(sqlx::query("UPDATE users SET role = ? WHERE id = ?")
-        .bind(role.as_str())
-        .bind(user_id.to_string())
-        .execute(pool)
-        .await?
-        .rows_affected()
-        != 0)
+    Ok(
+        sqlx::query("UPDATE users SET role = ? WHERE id = ? AND deleted_at IS NULL")
+            .bind(role.as_str())
+            .bind(user_id.to_string())
+            .execute(pool)
+            .await?
+            .rows_affected()
+            != 0,
+    )
 }
 
 #[derive(sqlx::FromRow)]

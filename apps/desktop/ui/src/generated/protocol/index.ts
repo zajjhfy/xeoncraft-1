@@ -2,7 +2,7 @@
 
 export type ServerInfo = { server_id: string, protocol_version: number, };
 
-export type ErrorCode = "INVALID_REQUEST" | "CODE_INVALID" | "NICKNAME_TAKEN" | "INVALID_AVATAR" | "PROFILE_NOT_FOUND" | "AVATAR_NOT_FOUND" | "SESSION_INVALID" | "ADMIN_REQUIRED" | "ORIGIN_FORBIDDEN" | "CHANNEL_NOT_FOUND" | "CHANNEL_NOT_TEXT" | "CHANNEL_NOT_VOICE" | "MESSAGE_NOT_FOUND" | "MESSAGE_FORBIDDEN" | "MESSAGE_CONFLICT" | "RATE_LIMITED" | "UNAVAILABLE";
+export type ErrorCode = "INVALID_REQUEST" | "CODE_INVALID" | "NICKNAME_TAKEN" | "INVALID_AVATAR" | "PROFILE_NOT_FOUND" | "AVATAR_NOT_FOUND" | "SESSION_INVALID" | "ADMIN_REQUIRED" | "FOUNDER_REQUIRED" | "PROTECTED_ACCOUNT" | "TOKEN_NOT_FOUND" | "ORIGIN_FORBIDDEN" | "CHANNEL_NOT_FOUND" | "CHANNEL_NOT_TEXT" | "CHANNEL_NOT_VOICE" | "MESSAGE_NOT_FOUND" | "MESSAGE_FORBIDDEN" | "MESSAGE_CONFLICT" | "RATE_LIMITED" | "UNAVAILABLE";
 
 export type ApiError = { code: ErrorCode, retry_after?: number, };
 
@@ -14,7 +14,19 @@ export type User = { id: string, display_name: string, avatar_id?: string, };
 
 export type MemberSummary = { nickname?: string, status?: string, id: string, display_name: string, avatar_id?: string, };
 
-export type Role = "admin" | "member";
+export type Role = "founder" | "admin" | "member";
+
+export type AdminSnapshot = { users: Array<AccountProfile>, connected: Array<string>, tokens: Array<AccessToken>, };
+
+export type TokenKind = "registration" | "device_login" | "session";
+
+export type TokenStatus = "active" | "revoked" | "expired" | "used";
+
+export type AccessToken = { id: string, kind: TokenKind, user_id: string | null, created_by: string | null, created_at: string, expires_at: string, status: TokenStatus, use_count: number, max_uses: number, };
+
+export type AdminAction = { "action": "create_user", nickname: string, display_name: string, status: string, bio: string, role: Role, } | { "action": "edit_user", user_id: string, display_name: string, status: string, bio: string, } | { "action": "set_role", user_id: string, role: Role, } | { "action": "disconnect", user_id: string, } | { "action": "delete_user", user_id: string, } | { "action": "invite", uses: number, ttl_minutes: number, } | { "action": "login_code", user_id: string, ttl_minutes: number, } | { "action": "revoke_code", id: string, } | { "action": "revoke_session", id: string, };
+
+export type AdminResult = { secret: string | null, };
 
 export type AccountProfile = { nickname: string, role: Role, status: string | null, bio: string | null, id: string, display_name: string, avatar_id?: string, };
 
@@ -104,7 +116,7 @@ export type PublicActivity = "online" | "away" | "do_not_disturb";
 
 export type ClientFrame = { "type": "auth", token: string, } | { "type": "pong", id: string, } | { "type": "presence.set_mode", mode: ActivityMode, } | { "type": "presence.set_idle", idle: boolean, };
 
-export type ServerFrame = { "type": "ready" } | { "type": "message.created", message: Message, } | { "type": "message.updated", message: Message, } | { "type": "message.deleted", channel_id: string, message_id: string, } | { "type": "channel.created", channel: Channel, } | { "type": "channel.updated", channel: Channel, } | { "type": "channel.deleted", channel_id: string, } | { "type": "read_state.updated", read_state: ChannelReadState, } | { "type": "member.updated", member: MemberSummary, profile?: AccountProfile, } | { "type": "voice.snapshot", snapshot: VoiceSnapshot, } | { "type": "presence.snapshot", online_user_ids: Array<string>, activity?: { [key in string]?: PublicActivity }, own_mode?: ActivityMode, } | { "type": "ping", id: string, };
+export type ServerFrame = { "type": "ready" } | { "type": "message.created", message: Message, } | { "type": "message.updated", message: Message, } | { "type": "message.deleted", channel_id: string, message_id: string, } | { "type": "channel.created", channel: Channel, } | { "type": "channel.updated", channel: Channel, } | { "type": "channel.deleted", channel_id: string, } | { "type": "read_state.updated", read_state: ChannelReadState, } | { "type": "member.deleted", user_id: string, } | { "type": "member.updated", member: MemberSummary, profile?: AccountProfile, } | { "type": "voice.snapshot", snapshot: VoiceSnapshot, } | { "type": "presence.snapshot", online_user_ids: Array<string>, activity?: { [key in string]?: PublicActivity }, own_mode?: ActivityMode, } | { "type": "ping", id: string, };
 
 export type ServerProfile = { origin: string, server_id: string, };
 
@@ -130,7 +142,7 @@ export type TrayMicrophone = { available: boolean, muted: boolean, };
 
 export type UpdateInfo = { current_version: string, version: string, notes: string | null, published_at: string | null, };
 
-export type UpdateCheckResult = { current_version: string, available: UpdateInfo | null, };
+export type UpdateCheckResult = { current_version: string, available: UpdateInfo | null, downloaded: boolean, };
 
 export type UpdateStage = "downloading" | "installing";
 

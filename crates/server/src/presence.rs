@@ -35,6 +35,10 @@ pub(crate) struct Presence {
 }
 
 impl Presence {
+    pub(crate) fn connected(&self) -> Vec<Uuid> {
+        self.accounts.borrow().keys().copied().collect()
+    }
+
     fn user_lock(&self, user_id: Uuid) -> Arc<Mutex<()>> {
         let mut locks = self
             .user_locks

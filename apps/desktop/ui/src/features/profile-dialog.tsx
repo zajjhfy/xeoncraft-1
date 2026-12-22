@@ -9,7 +9,7 @@ import type { ActivityStatus } from "./activity-status";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
 
-export const roleNames: Record<Role, string> = { admin: "Админ", member: "Участник" };
+export const roleNames: Record<Role, string> = { founder: "Основатель", admin: "Админ", member: "Участник" };
 export type OpenProfile = (id: string, anchor: HTMLButtonElement) => void;
 
 export function ProfileDialog({

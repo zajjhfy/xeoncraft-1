@@ -1,3 +1,6 @@
+use protocol::admin::{
+    AccessToken, AdminAction, AdminResult, AdminSnapshot, TokenKind, TokenStatus,
+};
 use protocol::auth::{
     AVATAR_SIZE, AccountProfile, AvatarUpdate, MAX_AVATAR_SOURCE_BYTES, MAX_BIO_LENGTH,
     MAX_DISPLAY_NAME_LENGTH, MAX_STATUS_LENGTH, MIN_AVATAR_DIMENSION, MemberSummary, RedeemRequest,
@@ -50,6 +53,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         declaration::<User>(),
         declaration::<MemberSummary>(),
         declaration::<Role>(),
+        declaration::<AdminSnapshot>(),
+        declaration::<TokenKind>(),
+        declaration::<TokenStatus>(),
+        declaration::<AccessToken>(),
+        declaration::<AdminAction>(),
+        declaration::<AdminResult>(),
         declaration::<AccountProfile>(),
         declaration::<AvatarUpdate>(),
         declaration::<UpdateProfileRequest>(),

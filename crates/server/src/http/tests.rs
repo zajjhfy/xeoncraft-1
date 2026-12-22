@@ -973,3 +973,321 @@ async fn pre_auth_websocket_per_ip_cap_isolates_attackers_and_releases_on_auth()
     drop(attacker_sockets);
     drop(legit_sockets);
 }
+
+async fn manage(
+    server: &TestServer,
+    token: &str,
+    action: serde_json::Value,
+    status: StatusCode,
+) -> serde_json::Value {
+    let request = Request::builder()
+        .method(if action.is_null() { "GET" } else { "POST" })
+        .uri("/api/v1/admin")
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(action.to_string()))
+        .unwrap();
+    let response = server.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), status);
+    serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap()
+}
+
+async fn account(server: &TestServer, token: &str) -> Uuid {
+    auth::session_user(&server.pool, token)
+        .await
+        .unwrap()
+        .unwrap()
+        .id
+}
+
+#[tokio::test]
+async fn founder_protection_and_live_demotion_are_enforced_by_http_and_ws() {
+    use protocol::auth::Role;
+    use serde_json::json;
+    let server = TestServer::start().await;
+    let (owner, owner_session) = server.user("Owner").await;
+    let (admin, _) = server.user("Admin").await;
+    let founder = account(&server, &owner).await;
+    let user = account(&server, &admin).await;
+    auth::set_role(&server.pool, founder, Role::Founder)
+        .await
+        .unwrap();
+    let ok = StatusCode::OK;
+    let denied = StatusCode::FORBIDDEN;
+    manage(&server, &admin, json!(null), denied).await;
+    manage(
+        &server,
+        &owner,
+        json!({"action":"set_role","user_id":user,"role":"admin"}),
+        ok,
+    )
+    .await;
+    let mut socket = server.ready_socket(&admin).await;
+    let login = json!({"action":"login_code","user_id":founder,"ttl_minutes":5});
+    manage(&server, &owner, login.clone(), ok).await;
+    let snapshot = manage(&server, &owner, json!(null), ok).await;
+    let code = snapshot["tokens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["kind"] == "device_login")
+        .unwrap();
+    let visible = manage(&server, &admin, json!(null), ok).await;
+    assert!(
+        visible["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["user_id"] != json!(founder))
+    );
+    for action in [
+        login,
+        json!({"action":"delete_user","user_id":founder}),
+        json!({"action":"disconnect","user_id":founder}),
+        json!({"action":"revoke_session","id":owner_session}),
+        json!({"action":"revoke_code","id":code["id"]}),
+        json!({"action":"edit_user","user_id":founder,"display_name":"new","bio":"","status":""}),
+        json!({"action":"set_role","user_id":user,"role":"member"}),
+        json!({"action":"create_user","nickname":"new","display_name":"","bio":"","status":"","role":"admin"}),
+    ] {
+        manage(&server, &admin, action, denied).await;
+    }
+    manage(
+        &server,
+        &owner,
+        json!({"action":"delete_user","user_id":founder}),
+        denied,
+    )
+    .await;
+    manage(
+        &server,
+        &owner,
+        json!({"action":"set_role","user_id":founder,"role":"member"}),
+        denied,
+    )
+    .await;
+    manage(
+        &server,
+        &owner,
+        json!({"action":"set_role","user_id":user,"role":"member"}),
+        ok,
+    )
+    .await;
+    manage(&server, &admin, json!(null), denied).await;
+    timeout(Duration::from_secs(2), async {
+        loop {
+            if let ServerFrame::MemberUpdated {
+                profile: Some(p), ..
+            } = event(&mut socket).await
+                && p.user.id == user
+                && p.role == Role::Member
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn admin_codes_are_one_time_and_revocations_close_only_the_intended_connections() {
+    use protocol::auth::Role;
+    use serde_json::json;
+    let server = TestServer::start().await;
+    let (admin, _) = server.user("Admin").await;
+    let (member, session) = server.user("Reader").await;
+    let user = account(&server, &member).await;
+    auth::set_role(&server.pool, account(&server, &admin).await, Role::Admin)
+        .await
+        .unwrap();
+    let ok = StatusCode::OK;
+    let invite = manage(
+        &server,
+        &admin,
+        json!({"action":"invite","uses":1,"ttl_minutes":5}),
+        ok,
+    )
+    .await;
+    let listing = manage(&server, &admin, json!(null), ok).await;
+    let code = invite["secret"].as_str().unwrap();
+    assert!(!listing.to_string().contains(code));
+    let entry = listing["tokens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["kind"] == "registration" && t["status"] == "active")
+        .unwrap();
+    manage(
+        &server,
+        &admin,
+        json!({"action":"revoke_code","id":entry["id"]}),
+        ok,
+    )
+    .await;
+    assert!(matches!(
+        auth::redeem(
+            &server.pool,
+            RedeemRequest::Registration {
+                code: code.into(),
+                nickname: "guest".into(),
+                display_name: None,
+                status: None,
+                bio: None,
+                avatar_png: None
+            }
+        )
+        .await,
+        Err(auth::RedeemError::InvalidCode)
+    ));
+    let login = json!({"action":"login_code","user_id":user,"ttl_minutes":5});
+    let result = manage(&server, &admin, login.clone(), ok).await;
+    let request = || RedeemRequest::DeviceLogin {
+        code: result["secret"].as_str().unwrap().into(),
+    };
+    let second = auth::redeem(&server.pool, request()).await.unwrap().token;
+    assert!(auth::redeem(&server.pool, request()).await.is_err());
+    let mut first_ws = server.ready_socket(&member).await;
+    let mut second_ws = server.ready_socket(&second).await;
+    manage(
+        &server,
+        &admin,
+        json!({"action":"revoke_session","id":session}),
+        ok,
+    )
+    .await;
+    timeout(
+        Duration::from_secs(2),
+        assert_close(&mut first_ws, SESSION_CLOSED),
+    )
+    .await
+    .unwrap();
+    assert!(
+        auth::session_user(&server.pool, &member)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(account(&server, &second).await, user);
+    let unused = manage(&server, &admin, login, ok).await;
+    manage(
+        &server,
+        &admin,
+        json!({"action":"delete_user","user_id":user}),
+        ok,
+    )
+    .await;
+    timeout(
+        Duration::from_secs(2),
+        assert_close(&mut second_ws, SESSION_CLOSED),
+    )
+    .await
+    .unwrap();
+    assert!(
+        auth::session_user(&server.pool, &second)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        auth::redeem(
+            &server.pool,
+            RedeemRequest::DeviceLogin {
+                code: unused["secret"].as_str().unwrap().into()
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert!(profiles::get(&server.pool, user).await.unwrap().is_none());
+    assert!(
+        auth::issue_code(
+            &server.pool,
+            auth::InviteFor::DeviceLogin { user_id: user },
+            5
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn founder_creates_and_edits_normalized_profiles_and_disconnects_all_sessions() {
+    use protocol::auth::Role;
+    use serde_json::json;
+    let server = TestServer::start().await;
+    let (owner, _) = server.user("Owner").await;
+    auth::set_role(&server.pool, account(&server, &owner).await, Role::Founder)
+        .await
+        .unwrap();
+    let ok = StatusCode::OK;
+    let create = |nick: &str, role: &str| json!({"action":"create_user","nickname":nick,"role":role,"display_name":"","bio":"","status":""});
+    manage(
+        &server,
+        &owner,
+        create("aa", "member"),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    manage(
+        &server,
+        &owner,
+        create("new", "founder"),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    manage(&server, &owner, create("New", "admin"), ok).await;
+    manage(
+        &server,
+        &owner,
+        create("new", "member"),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let user = auth::users(&server.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.nickname == "new")
+        .unwrap();
+    assert_eq!(user.role, Role::Admin);
+    let id = user.user.id;
+    manage(&server,&owner,json!({"action":"edit_user","user_id":id,"display_name":"New name","status":"Online","bio":"Bio"}),ok).await;
+    assert_eq!(
+        profiles::get(&server.pool, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .user
+            .display_name,
+        "New name"
+    );
+    let mut sockets = Vec::new();
+    for _ in 0..2 {
+        let code = auth::issue_code(
+            &server.pool,
+            auth::InviteFor::DeviceLogin { user_id: id },
+            5,
+        )
+        .await
+        .unwrap();
+        let token = auth::redeem(&server.pool, RedeemRequest::DeviceLogin { code })
+            .await
+            .unwrap()
+            .token;
+        sockets.push(server.ready_socket(&token).await);
+    }
+    manage(
+        &server,
+        &owner,
+        json!({"action":"disconnect","user_id":id}),
+        ok,
+    )
+    .await;
+    for socket in &mut sockets {
+        timeout(Duration::from_secs(2), assert_close(socket, SESSION_CLOSED))
+            .await
+            .unwrap();
+    }
+}

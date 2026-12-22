@@ -46,6 +46,7 @@ const MAX_RATE_BUCKETS: usize = 4096;
 const PROFILE_BODY_TIMEOUT: Duration = Duration::from_secs(30);
 const SEND_MESSAGE_BODY_TIMEOUT: Duration = Duration::from_secs(120);
 
+mod admin;
 #[cfg(test)]
 mod tests;
 
@@ -104,6 +105,12 @@ async fn build_router(
             post(redeem).layer(DefaultBodyLimit::max(profiles::MAX_PROFILE_BODY_BYTES)),
         )
         .route("/api/v1/auth/logout", post(logout))
+        .route(
+            "/api/v1/admin",
+            get(admin::snapshot)
+                .post(admin::apply)
+                .layer(DefaultBodyLimit::max(16384)),
+        )
         .route("/api/v1/bootstrap", get(bootstrap))
         .route(
             "/api/v1/profile",
@@ -486,6 +493,7 @@ async fn logout(
         .await
         .map_err(ApiFailure::internal)?
     {
+        state.realtime.revoked(vec![session_id]);
         if let Some(voice) = &state.voice {
             voice.evict_session(state.db.read_pool.clone(), session_id);
         }

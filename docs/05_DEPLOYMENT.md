@@ -68,10 +68,12 @@ docker compose exec -T server xeoncraft-admin invite create --uses 2
 | `invite create [--uses 1] [--ttl-minutes 1440]` | Создать регистрационный инвайт. |
 | `login-code create --user-id <UUID> [--ttl-minutes 15]` | Создать одноразовый код входа. |
 | `users` | Вывести `UUID`, псевдоним, ник и роль всех аккаунтов. |
-| `set-role --user-id <UUID> --role <admin\|member>` | Назначить роль аккаунту. |
+| `set-role --user-id <UUID> --role <founder\|admin\|member>` | Назначить роль аккаунту. |
 | `sessions --user-id <UUID>` | Список сессий пользователя (`id`, `expires_at`, `revoked_at`). |
 | `revoke-session --session-id <UUID>` | Отозвать сессию. |
 | `backup --output <path>` / `restore --input <path>` | Низкоуровневый снимок/восстановление SQLite (`VACUUM INTO`, проверки целостности). |
+
+При переходе на миграцию 0013 сделайте бэкап, проверьте ники через `users` и обновите клиенты вместе с сервером. Старые клиенты не распознают роль `founder`. На новой БД или при отсутствии нужного ника проверьте UUID доверенного аккаунта и выполните `docker compose exec -T server xeoncraft-admin set-role --user-id <UUID> --role founder`. Для передачи доступа сначала назначьте нового основателя. Вручную созданный через панель пользователь входит по одноразовому коду из раздела «Токены» → «Авторизация».
 
 ## Бэкап и перенос между хостами
 

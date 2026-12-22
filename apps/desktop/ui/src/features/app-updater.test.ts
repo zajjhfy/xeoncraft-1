@@ -9,6 +9,7 @@ function makeAdapter(overrides: Partial<AppUpdaterAdapter> = {}) {
   const adapter: AppUpdaterAdapter = {
     appVersion: vi.fn().mockResolvedValue("0.1.0"),
     checkUpdate: vi.fn().mockResolvedValue({ current_version: "0.1.0", available: null }),
+    downloadUpdate: vi.fn().mockResolvedValue(undefined),
     installUpdate: vi.fn().mockResolvedValue(undefined),
     onUpdateProgress: vi.fn().mockImplementation((listener: (progress: UpdateProgress) => void) => {
       progressListener = listener;
@@ -39,7 +40,7 @@ describe("AppUpdater", () => {
   });
 
   it("reports available update on startup and tracks download and install progress", async () => {
-    let resolveInstall!: () => void;
+    let resolveDownload!: () => void;
     const { adapter, emitProgress, unlisten } = makeAdapter({
       checkUpdate: vi.fn().mockResolvedValue({
         current_version: "0.1.0",
@@ -50,19 +51,19 @@ describe("AppUpdater", () => {
           published_at: "2026-12-18T17:00:00Z",
         },
       }),
-      installUpdate: vi.fn().mockImplementation(() => new Promise<void>((resolve) => {
-        resolveInstall = resolve;
+      downloadUpdate: vi.fn().mockImplementation(() => new Promise<void>((resolve) => {
+        resolveDownload = resolve;
       })),
     });
 
     const updater = new AppUpdater("main", adapter, 0);
     updater.start();
     await vi.waitFor(() => {
-      expect(updater.getState().phase).toBe("available");
+      expect(updater.getState().phase).toBe("downloading");
     });
     expect(updater.getState().available?.version).toBe("0.2.0");
 
-    const installPromise = updater.install();
+    await expect(updater.install()).resolves.toBe(false);
     expect(updater.getState().phase).toBe("downloading");
 
     emitProgress({
@@ -73,16 +74,13 @@ describe("AppUpdater", () => {
     });
     expect(updater.getState().progress?.percent).toBe(50);
 
-    emitProgress({
-      stage: "installing",
-      downloaded_bytes: 10_485_760,
-      total_bytes: 10_485_760,
-      percent: 100,
-    });
-    expect(updater.getState().phase).toBe("installing");
-
-    resolveInstall();
-    await expect(installPromise).resolves.toBe(true);
+    resolveDownload();
+    await vi.waitFor(() => expect(updater.getState().phase).toBe("downloaded"));
+    await updater.check();
+    expect(adapter.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(adapter.installUpdate).not.toHaveBeenCalled();
+    await expect(updater.install()).resolves.toBe(true);
+    expect(adapter.installUpdate).toHaveBeenCalledWith("0.2.0");
 
     updater.dispose();
     expect(unlisten).toHaveBeenCalledTimes(1);
@@ -109,13 +107,50 @@ describe("AppUpdater", () => {
     expect(updater.getState().error).toBe("Не удалось проверить наличие обновлений.");
 
     await updater.check();
-    expect(updater.getState().phase).toBe("available");
+    expect(updater.getState().phase).toBe("downloaded");
 
     await expect(updater.install()).resolves.toBe(false);
-    expect(updater.getState().phase).toBe("error");
+    expect(updater.getState().phase).toBe("downloaded");
     expect(updater.getState().error).toBe("Не удалось скачать или установить обновление.");
     expect(updater.getState().available?.version).toBe("0.2.0");
     updater.dispose();
+  });
+
+  it("polls every two minutes without overlapping silent requests or leaking timers", async () => {
+    vi.useFakeTimers();
+    const checkUpdate = vi.fn().mockReturnValueOnce(new Promise(() => {}));
+    const { adapter } = makeAdapter({ checkUpdate });
+    const updater = new AppUpdater("main", adapter);
+    try {
+      updater.start();
+      updater.start();
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(240000);
+      await updater.check();
+      expect(checkUpdate).toHaveBeenCalledTimes(1);
+      updater.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("retries a failed download at 120 seconds and reuses the native cache", async () => {
+    vi.useFakeTimers();
+    const result = { current_version: "1", available: { version: "2" }, downloaded: false };
+    const { adapter } = makeAdapter({
+      checkUpdate: vi.fn().mockResolvedValueOnce(result).mockResolvedValue({ ...result, downloaded: true }),
+      downloadUpdate: vi.fn().mockRejectedValue("offline"),
+    });
+    const updater = new AppUpdater("main", adapter);
+    try {
+      updater.start();
+      await vi.advanceTimersByTimeAsync(119999);
+      expect(updater.getState().phase).toBe("error");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(updater.getState().phase).toBe("downloaded");
+      expect(adapter.downloadUpdate).toHaveBeenCalledTimes(1);
+      updater.openMenu();
+      expect(updater.getState().menuOpen).toBe(true);
+    } finally { updater.dispose(); vi.useRealTimers(); }
   });
 
   it("formats byte sizes cleanly", () => {

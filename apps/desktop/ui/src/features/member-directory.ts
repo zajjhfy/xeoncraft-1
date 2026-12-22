@@ -60,6 +60,14 @@ export function useMemberDirectory(profile: ServerProfile, token: string, connec
     const unsubscribe = connection.subscribe((update) => {
       if (update.type === "member.updated") {
         upsertMember(update.member);
+      } else if (update.type === "member.deleted") {
+        setMembers((current) => {
+          if (!current) return current;
+          const next = new Map(current);
+          next.delete(update.user_id);
+          return next;
+        });
+        void refresh();
       } else if (update.type === "ready" || update.type === "wake") {
         void refresh();
       }

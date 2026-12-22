@@ -1,3 +1,4 @@
+pub mod admin;
 pub mod auth;
 pub mod channels;
 pub mod messages;
@@ -29,6 +30,9 @@ pub enum ErrorCode {
     AvatarNotFound,
     SessionInvalid,
     AdminRequired,
+    FounderRequired,
+    ProtectedAccount,
+    TokenNotFound,
     OriginForbidden,
     ChannelNotFound,
     ChannelNotText,

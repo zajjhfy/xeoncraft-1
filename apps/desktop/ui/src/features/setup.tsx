@@ -5,7 +5,7 @@ import serverMark from "../assets/xeoncraft-mark.svg?no-inline";
 import { Button } from "../components/ui/button";
 import type { ProbeResult, SetupInfo } from "../generated/protocol";
 import { activateServer, cancelSwitch, nativeMessage, probeServer, setupInfo } from "../native/desktop";
-import { AppUpdater } from "./app-updater";
+import type { AppUpdater } from "./app-updater";
 import { UpdateCompactBanner } from "./update-controls";
 
 type ServerChoice = "main" | "test" | "custom";
@@ -16,19 +16,14 @@ function initialChoice(info: SetupInfo): ServerChoice {
   return "custom";
 }
 
-export function Setup() {
+export function Setup({ updater }: { updater: AppUpdater }) {
   const [settings, setSettings] = useState<SetupInfo>();
   const [url, setUrl] = useState("");
   const [choice, setChoice] = useState<ServerChoice>("main");
   const [verified, setVerified] = useState<ProbeResult>();
   const [error, setError] = useState("");
   const [waiting, setWaiting] = useState(false);
-  const [updater] = useState(() => new AppUpdater("setup"));
 
-  useEffect(() => {
-    updater.start();
-    return () => updater.dispose();
-  }, [updater]);
 
   useEffect(() => {
     void setupInfo().then((info) => {

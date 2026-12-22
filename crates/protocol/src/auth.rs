@@ -59,13 +59,19 @@ pub struct MemberSummary {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
+    Founder,
     Admin,
     Member,
 }
 
 impl Role {
+    pub fn is_admin(self) -> bool {
+        matches!(self, Self::Founder | Self::Admin)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Founder => "founder",
             Self::Admin => "admin",
             Self::Member => "member",
         }
@@ -77,9 +83,10 @@ impl std::str::FromStr for Role {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
+            "founder" => Ok(Self::Founder),
             "admin" => Ok(Self::Admin),
             "member" => Ok(Self::Member),
-            _ => Err("expected admin or member"),
+            _ => Err("expected founder, admin or member"),
         }
     }
 }

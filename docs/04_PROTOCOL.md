@@ -38,6 +38,16 @@
 | `POST /api/v1/channels/{channel_id}/voice-token` | Сессия | `VoiceToken { token, expires_at }`. JWT LiveKit на 120 с (`sub` = session ID, `metadata` = user ID, гранты: `microphone`, `screen_share`, `screen_share_audio`). |
 | `POST /api/v1/channels/{channel_id}/voice-deafen` | Сессия | `VoiceDeafenRequest { deafened }` → `204` (`503 UNAVAILABLE` при сбое RoomService/участника). |
 
+### Управление сервером
+
+Основатель наследует все права `admin` на каналы и сообщения. [Контракты управления](../crates/protocol/src/admin.rs) доступны по bearer-сессии.
+
+- `GET /api/v1/admin` возвращает `AdminSnapshot` с профилями, UUID фактически подключённых через WS аккаунтов (включая невидимых) и метаданными кодов и сессий. Состояния токена — `active`, `used`, `expired`, `revoked`. Секреты и хеши в ответ не входят. Администратор не видит сессии основателя, коды на его имя и выданные им коды.
+- `POST /api/v1/admin` принимает `AdminAction` (до 16 КиБ) и возвращает `AdminResult { secret }`. Секрет возвращается только при создании кода, для прочих операций значение равно null. Клиент показывает его один раз.
+- Только основатель может выполнять `create_user` (ник, профиль и роль `member` или `admin`), `edit_user` (псевдоним, статус и описание), `set_role` (переключение между `member` и `admin`). Удаление (`delete_user`) и завершение всех сессий (`disconnect`) доступны для обычных участников, основателю также для администраторов. Назначение основателя доступно только через CLI.
+- Обе роли могут создавать `invite` (регистрация, 1–1000 использований) и `login_code` (одноразовый `device_login` для выбранного пользователя), срок 1–43200 минут. Действия `revoke_code` и `revoke_session` принимают UUID кода или сессии. Ограничения доступа к кодам и сессиям основателя действуют и при записи. После погашения кода завершают именно выданную сессию.
+- Ошибки включают `401 SESSION_INVALID`, `403 ADMIN_REQUIRED`, `403 FOUNDER_REQUIRED`, `403 PROTECTED_ACCOUNT`, `404 PROFILE_NOT_FOUND`, `404 TOKEN_NOT_FOUND` и `409 NICKNAME_TAKEN`.
+
 ### Ограничения и валидация
 
 - **Профиль:** `nickname` — 3–32 символа `[a-z0-9_]` (хранится lowercase, конфликт → `409 NICKNAME_TAKEN`, инвайт не тратится). После `trim`: `display_name` ≤ 32, `status` ≤ 80 (однострочный), `bio` ≤ 500 (LF допустим). Пустой `display_name` = `nickname`. Аватар: Base64, статичный PNG/JPEG/WebP, ≥ 128×128, ≤ 8192 px по стороне, ≤ 24×1024² px, ≤ 8 МиБ (декодированный буфер ≤ 128 МиБ), без анимаций → нормализуется в PNG 512×512 (`400 INVALID_AVATAR`).
@@ -67,7 +77,7 @@
 
 ## Прикладной WebSocket (`/api/v1/ws`)
 
-JSON с полем `type`. Без query-параметров. Лимиты сервера: до `256` аутентифицированных соединений, до `16` одновременных pre-auth рукопожатий (не более `4` на один проверенный IP), входящий кадр ≤ `1024` байт, `auth` в течение `5` с, heartbeat каждые `15` с, очередь подписчика `128` событий. Коды закрытия: `1001` — пропущен `pong`; `1002` — ошибка протокола или тайм-аут `auth`; `1011` — внутренняя ошибка БД при проверке сессии; `1013` — отставание подписчика, тайм-аут БД, ошибка БД presence или исчерпание лимита аутентифицированных соединений; `4401` — недействительная/отозванная/истёкшая сессия (проверяется при открытии и на каждом heartbeat).
+JSON с полем `type`. Без query-параметров. Лимиты сервера: до `256` аутентифицированных соединений, до `16` одновременных pre-auth рукопожатий (не более `4` на один проверенный IP), входящий кадр ≤ `1024` байт, `auth` в течение `5` с, heartbeat каждые `15` с, очередь подписчика `128` событий. Коды закрытия: `1001` — пропущен `pong`; `1002` — ошибка протокола или тайм-аут `auth`; `1011` — внутренняя ошибка БД при проверке сессии; `1013` — отставание подписчика, тайм-аут БД, ошибка БД presence или исчерпание лимита аутентифицированных соединений; `4401` — недействительная/отозванная/истёкшая сессия (проверяется при открытии и на каждом heartbeat, при отзыве через HTTP соединение закрывается сразу).
 
 | Направление | `type` | Поля и смысл |
 |---|---|---|
@@ -82,6 +92,7 @@ JSON с полем `type`. Без query-параметров. Лимиты се�
 | Сервер → клиент | `channel.created` / `channel.updated` | `{ channel }`. |
 | Сервер → клиент | `channel.deleted` | `{ channel_id }`. |
 | Сервер → клиент | `read_state.updated` | `{ read_state }` (только сессиям того же аккаунта). |
+| Сервер → клиент | `member.deleted` | `{ user_id }` — удалить из каталога. |
 | Сервер → клиент | `member.updated` | `{ member, profile? }`. |
 | Сервер → клиент | `voice.snapshot` | `{ snapshot: { rooms, observed_at, stale } }`; у участника: `microphone_muted`, `deafened`, `screen_sharing`. |
 | Сервер → клиент | `presence.snapshot` | `{ online_user_ids, activity?, own_mode? }` (`invisible` скрыт из публичных полей). |
@@ -91,9 +102,11 @@ JSON с полем `type`. Без query-параметров. Лимиты се�
 ## IPC Tauri
 
 Зарегистрированные команды ([build.rs](../apps/desktop/src-tauri/build.rs), типы в [native.rs](../crates/protocol/src/native.rs)):
-- WebView `setup`: `setup_info`, `probe_server`, `activate_server`, `cancel_switch`, `app_version`, `check_update`, `install_update`.
-- WebView `main`: `desktop_bootstrap`, `remember_session`, `forget_session`, `switch_server`, `background_info`, `set_voice_shortcuts`, `hide_to_tray`, `set_tray_microphone`, `notify_chat_message`, `system_idle`, `app_version`, `check_update`, `install_update`.
+- WebView `setup`: `setup_info`, `probe_server`, `activate_server`, `cancel_switch`, `app_version`, `check_update`, `download_update`, `install_update`.
+- WebView `main`: `desktop_bootstrap`, `remember_session`, `forget_session`, `switch_server`, `background_info`, `set_voice_shortcuts`, `hide_to_tray`, `set_tray_microphone`, `notify_chat_message`, `system_idle`, `app_version`, `check_update`, `download_update`, `install_update`.
 - События Tauri → WebView: `xeoncraft://toggle-microphone`, `xeoncraft://toggle-deafen`, `xeoncraft://update-progress`.
+
+Проверка `check_update` возвращает текущую версию, сведения о доступном обновлении и признак `downloaded`. Команды `download_update` и `install_update` принимают `{ version }`. Первая проверяет подпись при загрузке, вторая устанавливает только ранее загруженный пакет указанной версии и перезапускает приложение.
 
 ## Генерация TS-контрактов
 

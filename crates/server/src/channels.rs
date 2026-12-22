@@ -1,10 +1,7 @@
 use crate::{auth, message_images, now_ms};
 use anyhow::{Context, Result, ensure};
-use protocol::{
-    auth::Role,
-    channels::{
-        Channel, ChannelKind, CreateChannelRequest, MAX_CHANNEL_NAME_LENGTH, UpdateChannelRequest,
-    },
+use protocol::channels::{
+    Channel, ChannelKind, CreateChannelRequest, MAX_CHANNEL_NAME_LENGTH, UpdateChannelRequest,
 };
 use serde::Deserialize;
 use sqlx::{Executor, FromRow, Sqlite, SqlitePool};
@@ -56,7 +53,7 @@ async fn require_admin<'e>(
     let role = auth::session_role(executor, token)
         .await?
         .ok_or(ChannelError::InvalidSession)?;
-    if role != Role::Admin {
+    if !role.is_admin() {
         return Err(ChannelError::AdminRequired);
     }
     Ok(())

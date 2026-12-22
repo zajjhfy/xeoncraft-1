@@ -216,17 +216,21 @@ pub(crate) async fn get<'e>(
     executor: impl Executor<'e, Database = Sqlite>,
     id: Uuid,
 ) -> anyhow::Result<Option<AccountProfile>> {
-    sqlx::query_as::<_, ProfileRow>(&format!("SELECT {PROFILE_COLUMNS} FROM users WHERE id = ?"))
-        .bind(id.to_string())
-        .fetch_optional(executor)
-        .await?
-        .map(ProfileRow::into_profile)
-        .transpose()
+    sqlx::query_as::<_, ProfileRow>(&format!(
+        "SELECT {PROFILE_COLUMNS} FROM users WHERE id = ? AND deleted_at IS NULL"
+    ))
+    .bind(id.to_string())
+    .fetch_optional(executor)
+    .await?
+    .map(ProfileRow::into_profile)
+    .transpose()
 }
 
-pub(crate) async fn list(pool: &SqlitePool) -> anyhow::Result<Vec<AccountProfile>> {
+pub(crate) async fn list<'e>(
+    pool: impl Executor<'e, Database = Sqlite>,
+) -> anyhow::Result<Vec<AccountProfile>> {
     sqlx::query_as::<_, ProfileRow>(&format!(
-        "SELECT {PROFILE_COLUMNS} FROM users ORDER BY created_at, id"
+        "SELECT {PROFILE_COLUMNS} FROM users WHERE deleted_at IS NULL ORDER BY created_at, id"
     ))
     .fetch_all(pool)
     .await?
@@ -237,7 +241,7 @@ pub(crate) async fn list(pool: &SqlitePool) -> anyhow::Result<Vec<AccountProfile
 
 pub(crate) async fn members(pool: &SqlitePool) -> anyhow::Result<Vec<MemberSummary>> {
     sqlx::query_as::<_, (String, String, Option<String>, String, Option<String>)>(
-        "SELECT id, display_name, avatar_id, nickname, status FROM users ORDER BY created_at, id",
+        "SELECT id, display_name, avatar_id, nickname, status FROM users WHERE deleted_at IS NULL ORDER BY created_at, id",
     )
     .fetch_all(pool)
     .await?

@@ -60,6 +60,8 @@ pub enum ServerFrame {
     ChannelDeleted { channel_id: Uuid },
     #[serde(rename = "read_state.updated")]
     ReadStateUpdated { read_state: ChannelReadState },
+    #[serde(rename = "member.deleted")]
+    MemberDeleted { user_id: Uuid },
     #[serde(rename = "member.updated")]
     MemberUpdated {
         member: MemberSummary,

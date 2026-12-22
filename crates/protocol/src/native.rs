@@ -93,6 +93,7 @@ pub struct UpdateInfo {
 pub struct UpdateCheckResult {
     pub current_version: String,
     pub available: Option<UpdateInfo>,
+    pub downloaded: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

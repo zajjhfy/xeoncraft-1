@@ -1,9 +1,8 @@
-import { ArrowDownToLine, ArrowRight, ChevronDown, Hash, KeyRound, LogOut, Minimize2, Plus, Search, Server, Settings, Users } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, ChevronDown, Hash, KeyRound, LogOut, Minimize2, Plus, Search, Server, Settings, ShieldCheck, Users } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, FormEvent, KeyboardEvent, PointerEvent } from "react";
 import serverMark from "../assets/xeoncraft-mark.svg?no-inline";
 import { Button } from "../components/ui/button";
-import { ToastViewport } from "../components/ui/toast";
 import { HttpError, readProfile } from "../api/client";
 import { ChatConnection } from "../api/realtime";
 import type {
@@ -12,7 +11,8 @@ import type {
 } from "../generated/protocol";
 import { backgroundInfo, hideToTray, nativeMessage, setVoiceShortcuts, switchServer } from "../native/desktop";
 import { visibleSelfStatus } from "./activity-status";
-import { AppUpdater } from "./app-updater";
+import { AdminDialog } from "./admin-dialog";
+import type { AppUpdater } from "./app-updater";
 import { useChannelDirectory } from "./channel-directory";
 import { ChatNotifications } from "./chat-notifications";
 import { CreateChannelDialog } from "./create-channel-dialog";
@@ -146,7 +146,6 @@ function SignIn({ updater }: { updater: AppUpdater }) {
         </form>
         </div>
       </section>
-      <ToastViewport />
     </main>
   );
 }
@@ -289,7 +288,9 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   const effectiveOpenedIds = effectiveActiveId && !openedIds.includes(effectiveActiveId)
     ? [...openedIds, effectiveActiveId]
     : openedIds;
-  const isAdmin = data.user.role === "admin";
+  const [adminOpen, setAdminOpen] = useState(false);
+  const closeAdmin = useCallback(() => setAdminOpen(false), []);
+  const isAdmin = data.user.role === "founder" || data.user.role === "admin";
   const editingChannel = isAdmin ? channels.find((channel) => channel.id === editingChannelId) : undefined;
   const voice = useVoiceRooms(connection, profile, token, data.user.id, sounds);
   const activeVoiceChannel = voice.callView.phase !== "idle" && voice.callView.channelId
@@ -443,7 +444,6 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   const showMembersPanel = !viewingVoiceCall && membersOpen;
   const textToolbar = (
     <>
-      <UpdateToolbarButton updater={updater} disabled={disabled} />
       <Button
         ref={membersToggle} variant="ghost" className="server-icon" aria-label="Участники" title="Участники"
         aria-expanded={membersOpen} aria-controls={membersOpen ? "server-members" : undefined}
@@ -458,7 +458,6 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   );
   const voiceToolbar = (
     <>
-      <UpdateToolbarButton updater={updater} disabled={disabled} />
       <Button variant="ghost" className="server-search" aria-label="Поиск по серверу" title="Поиск по серверу" disabled>
         <Search size={16} aria-hidden="true" /><span>Поиск по серверу</span>
       </Button>
@@ -514,6 +513,13 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
               <ArrowDownToLine size={16} aria-hidden="true" />
               {updateState.available ? `Обновить до v${updateState.available.version}` : "Проверить обновления"}
             </Button>
+            {isAdmin && (
+              <Button variant="ghost" disabled={disabled} onClick={() => {
+                if (serverMenu.current) serverMenu.current.open = false;
+                closeProfile();
+                setAdminOpen(true);
+              }}><ShieldCheck size={16} aria-hidden="true" />Управление сервером</Button>
+            )}
             {trayAvailable && (
               <Button variant="ghost" onClick={hide}><Minimize2 size={16} aria-hidden="true" />Скрыть в трей</Button>
             )}
@@ -522,6 +528,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
             </Button>
           </div>
         </details>
+        <UpdateToolbarButton updater={updater} disabled={disabled} />
       </header>
       <aside className="channel-sidebar">
         <nav className="channel-navigation" aria-label="Каналы">
@@ -667,6 +674,10 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
           } : undefined}
         />
       )}
+      {adminOpen && isAdmin && (
+        <AdminDialog key={data.user.role} profile={profile} token={token} self={data.user}
+          close={closeAdmin} />
+      )}
       {settingsModal && (
         <SettingsDialog
           user={data.user} call={voice.call} view={voice.callView} sounds={sounds} updater={updater}
@@ -706,11 +717,10 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   );
 }
 
-export function ServerScreen() {
+export function ServerScreen({ updater }: { updater: AppUpdater }) {
   const { desktop, data, token, busy, error, notice, initialize, openServer, signOut } = useSession();
   const [background, setBackground] = useState<BackgroundInfo>();
   const [trayError, setTrayError] = useState("");
-  const [updater] = useState(() => new AppUpdater("main"));
   const [contrast, setContrast] = useState(() => {
     try { return localStorage.getItem(themeKey) === "contrast"; }
     catch { return false; }
@@ -724,10 +734,6 @@ export function ServerScreen() {
   useEffect(() => {
     void backgroundInfo().then(setBackground).catch(() => undefined);
   }, []);
-  useEffect(() => {
-    updater.start();
-    return () => updater.dispose();
-  }, [updater]);
 
   async function hide() {
     setTrayError("");
@@ -742,6 +748,7 @@ export function ServerScreen() {
     return (
       <main className="dialog-page">
         <section className="dialog-card" aria-labelledby="loading-title">
+          <UpdateCompactBanner updater={updater} />
           <div className="dialog-icon"><Server size={23} aria-hidden="true" /></div>
           <h1 id="loading-title">{busy ? "Открываем сервер…" : "Сервер недоступен"}</h1>
           {error && <p className="error mt-5" role="alert">{error}</p>}
@@ -766,7 +773,6 @@ export function ServerScreen() {
         trayAvailable={background?.tray_available} hide={hide} signOut={signOut}
         contrast={contrast} setContrast={chooseTheme} updater={updater}
       />
-      <ToastViewport />
     </main>
   );
 }

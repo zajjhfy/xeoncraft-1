@@ -9,6 +9,7 @@
     "allow-cancel-switch",
     "allow-app-version",
     "allow-check-update",
+    "allow-download-update",
     "allow-install-update",
     "core:event:allow-listen",
     "core:event:allow-unlisten"

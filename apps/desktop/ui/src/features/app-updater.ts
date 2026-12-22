@@ -1,6 +1,6 @@
 import type { UpdateCheckResult, UpdateInfo, UpdateProgress } from "../generated/protocol";
 import {
-  appVersion, checkUpdate, installUpdate, nativeMessage, onUpdateProgress,
+  appVersion, checkUpdate, downloadUpdate, installUpdate, nativeMessage, onUpdateProgress,
 } from "../native/desktop";
 
 export type AppUpdatePhase =
@@ -9,12 +9,14 @@ export type AppUpdatePhase =
   | "up-to-date"
   | "available"
   | "downloading"
+  | "downloaded"
   | "installing"
   | "error";
 
 export interface AppUpdateState {
   currentVersion: string | null;
   phase: AppUpdatePhase;
+  menuOpen: boolean;
   available: UpdateInfo | null;
   progress: UpdateProgress | null;
   error: string | null;
@@ -23,11 +25,12 @@ export interface AppUpdateState {
 export interface AppUpdaterAdapter {
   appVersion: () => Promise<string>;
   checkUpdate: () => Promise<UpdateCheckResult>;
-  installUpdate: () => Promise<void>;
+  downloadUpdate: (version: string) => Promise<void>;
+  installUpdate: (version: string) => Promise<void>;
   onUpdateProgress: (listener: (progress: UpdateProgress) => void) => Promise<() => void>;
 }
 
-const DEFAULT_POLL_INTERVAL_MS = 4 * 60 * 60 * 1000;
+const DEFAULT_POLL_INTERVAL_MS = 120_000;
 
 export function formatUpdateBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 Б";
@@ -45,6 +48,7 @@ export class AppUpdater {
   private state: AppUpdateState = {
     currentVersion: null,
     phase: "idle",
+    menuOpen: false,
     available: null,
     progress: null,
     error: null,
@@ -62,6 +66,7 @@ export class AppUpdater {
     this.adapter = adapter ?? {
       appVersion,
       checkUpdate,
+      downloadUpdate,
       installUpdate,
       onUpdateProgress: (listener) => onUpdateProgress(listener, webview),
     };
@@ -81,6 +86,9 @@ export class AppUpdater {
     for (const listener of this.listeners) listener();
   }
 
+  openMenu = () => this.update({ menuOpen: true });
+  closeMenu = () => this.update({ menuOpen: false });
+
   start() {
     if (this.started || this.disposed) return;
     this.started = true;
@@ -91,11 +99,7 @@ export class AppUpdater {
     );
 
     void this.adapter.onUpdateProgress((progress) => {
-      if (this.disposed) return;
-      this.update({
-        phase: progress.stage === "installing" ? "installing" : "downloading",
-        progress,
-      });
+      if (this.state.phase === "downloading" && progress.stage === "downloading") this.update({ progress });
     }).then(
       (unlisten) => {
         if (this.disposed) unlisten();
@@ -123,63 +127,47 @@ export class AppUpdater {
       return this.state.available;
     }
 
-    const previousAvailable = this.state.available;
-    if (!silent) {
-      this.update({ phase: "checking", error: null });
-    }
-
+    const previous = this.state;
+    this.update({ phase: "checking", error: null });
+    let result: UpdateCheckResult;
     try {
-      const result = await this.adapter.checkUpdate();
-      if (this.disposed) return null;
-      this.update({
-        currentVersion: result.current_version,
-        available: result.available,
-        phase: result.available ? "available" : "up-to-date",
-        progress: null,
-        error: null,
-      });
-      return result.available;
+      result = await this.adapter.checkUpdate();
     } catch (failure) {
-      if (this.disposed) return null;
-      if (silent) {
-        this.update({
-          phase: previousAvailable ? "available" : this.state.phase === "up-to-date" ? "up-to-date" : "idle",
-        });
-      } else {
-        this.update({
-          phase: "error",
-          error: nativeMessage(failure),
-        });
-      }
-      return previousAvailable;
+      this.update(silent ? { phase: previous.phase, error: previous.error } : {
+        phase: previous.phase === "downloaded" ? "downloaded" : "error",
+        error: nativeMessage(failure),
+      });
+      return previous.available;
     }
+    if (this.disposed) return null;
+    const available = result.available;
+    const cached = available && (result.downloaded ||
+      (previous.phase === "downloaded" && previous.available?.version === available.version));
+    this.update({
+      currentVersion: result.current_version, available, progress: null,
+      phase: !available ? "up-to-date" : cached ? "downloaded" : "available",
+    });
+    if (available && !cached) {
+      this.update({ phase: "downloading" });
+      try {
+        await this.adapter.downloadUpdate(available.version);
+        this.update({ phase: "downloaded", progress: null });
+      } catch {
+        this.update({ phase: "error", progress: null, error: "Не удалось загрузить обновление. Повторите попытку." });
+      }
+    }
+    return available;
   };
 
   install = async (): Promise<boolean> => {
-    if (this.disposed) return false;
-    if (this.state.phase === "downloading" || this.state.phase === "installing") {
-      return false;
-    }
-    this.update({
-      phase: "downloading",
-      progress: {
-        stage: "downloading",
-        downloaded_bytes: 0,
-        total_bytes: null,
-        percent: 0,
-      },
-      error: null,
-    });
+    const { available, phase } = this.state;
+    if (this.disposed || !available || phase !== "downloaded") return false;
+    this.update({ phase: "installing", error: null });
     try {
-      await this.adapter.installUpdate();
+      await this.adapter.installUpdate(available.version);
       return true;
     } catch (failure) {
-      if (this.disposed) return false;
-      this.update({
-        phase: "error",
-        progress: null,
-        error: nativeMessage(failure),
-      });
+      this.update({ phase: "downloaded", error: nativeMessage(failure) });
       return false;
     }
   };

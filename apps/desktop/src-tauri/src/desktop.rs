@@ -440,6 +440,7 @@ pub fn run() {
             crate::idle::system_idle,
             updater::app_version,
             updater::check_update,
+            updater::download_update,
             updater::install_update,
         ])
         .run(tauri::generate_context!())

@@ -9,11 +9,13 @@ export interface ToastItem {
   message: string;
   variant: ToastVariant;
   closing: boolean;
+  onClick?: () => void;
 }
 
 export interface ToastOptions {
   variant?: ToastVariant;
   durationMs?: number;
+  onClick?: () => void;
 }
 
 export const DEFAULT_TOAST_DURATION_MS = 3_000;
@@ -59,7 +61,7 @@ export function showToast(message: string, options: ToastOptions = {}): number {
   const durationMs = options.durationMs ?? DEFAULT_TOAST_DURATION_MS;
 
   useToastStore.setState((state) => {
-    const next = [...state.toasts, { id, message, variant, closing: false }];
+    const next = [...state.toasts, { id, message, variant, closing: false, onClick: options.onClick }];
     while (next.length > MAX_VISIBLE_TOASTS) {
       const removed = next.shift();
       if (removed) clearToastTimers(removed.id);
@@ -122,7 +124,12 @@ export function ToastViewport() {
           role={toast.variant === "error" ? "alert" : "status"}
         >
           <span className="toast-icon"><ToastIcon variant={toast.variant} /></span>
-          <span className="toast-message">{toast.message}</span>
+          {toast.onClick ? (
+            <button type="button" className="toast-message cursor-pointer underline" onClick={() => {
+              dismissToast(toast.id);
+              toast.onClick?.();
+            }}>{toast.message}</button>
+          ) : <span className="toast-message">{toast.message}</span>}
         </div>
       ))}
     </div>

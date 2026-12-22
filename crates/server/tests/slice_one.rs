@@ -569,6 +569,7 @@ async fn profile_migration_preserves_existing_ids_sessions_and_display_names() {
     let duplicate = Uuid::new_v4();
     for (id, name) in [
         (existing, "Zajjhfy"),
+        (Uuid::new_v4(), "mcDead"),
         (duplicate, "Lena"),
         (Uuid::new_v4(), "lena"),
         (Uuid::new_v4(), "Лена"),
@@ -603,7 +604,31 @@ async fn profile_migration_preserves_existing_ids_sessions_and_display_names() {
     );
     assert!(profiles.iter().any(|profile| profile.user.id == duplicate
         && profile.nickname == duplicate.simple().to_string()));
-    assert!(profiles.iter().all(|profile| profile.role == Role::Member));
+    for profile in profiles {
+        assert_eq!(
+            profile.role,
+            match profile.nickname.as_str() {
+                "zajjhfy" => Role::Founder,
+                "mcdead" => Role::Admin,
+                _ => Role::Member,
+            }
+        );
+    }
+    assert!(
+        auth::set_role(&upgraded.pool, existing, Role::Member)
+            .await
+            .is_err()
+    );
+    let reopened = Database::open(&config).await.unwrap();
+    assert_eq!(
+        auth::users(&reopened.pool)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|p| p.role == Role::Founder)
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

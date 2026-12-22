@@ -36,6 +36,7 @@ const PROFILE_RECONCILE: Duration = Duration::from_secs(1);
 #[derive(Clone)]
 enum RealtimeEvent {
     Broadcast(Utf8Bytes),
+    Revoked(Arc<[Uuid]>),
     User { user_id: Uuid, payload: Utf8Bytes },
 }
 
@@ -203,6 +204,11 @@ impl Realtime {
                     }
                 };
                 if events.receiver_count() > 0 {
+                    for id in previous.keys().filter(|id| !current.contains_key(id)) {
+                        let _ = events.send(RealtimeEvent::Broadcast(encode(
+                            &ServerFrame::MemberDeleted { user_id: *id },
+                        )));
+                    }
                     for (id, profile) in &current {
                         if previous.get(id) != Some(profile) {
                             let _ = events.send(RealtimeEvent::Broadcast(encode(
@@ -218,6 +224,16 @@ impl Realtime {
             }
         });
         Ok(())
+    }
+
+    pub(crate) fn connected(&self) -> Vec<Uuid> {
+        self.presence.connected()
+    }
+
+    pub(crate) fn revoked(&self, ids: Vec<Uuid>) {
+        if !ids.is_empty() {
+            let _ = self.events.send(RealtimeEvent::Revoked(ids.into()));
+        }
     }
 
     pub(crate) fn profiles_changed(&self) {
@@ -259,7 +275,9 @@ async fn serve(
         Ok(Some(Ok(Message::Close(_))) | None) => return,
         _ => return close(&mut socket, PROTOCOL_CLOSED).await,
     };
-    let user_id = match check_session(&read_pool, &token).await {
+    // Subscribe before checking the token so a racing revocation cannot be lost.
+    let mut subscription = events.subscribe();
+    let (session_id, user_id) = match check_session(&read_pool, &token).await {
         Ok(user_id) => user_id,
         Err(code) => return close(&mut socket, code).await,
     };
@@ -269,8 +287,6 @@ async fn serve(
     drop(pre_auth_permit);
     drop(ip_guard);
 
-    // Register the subscription before the client can start taking its REST snapshot.
-    let mut subscription = events.subscribe();
     let mut connection = match presence.connect(&read_pool, user_id).await {
         Ok(connection) => connection,
         Err(error) => {
@@ -340,6 +356,9 @@ async fn serve(
                 }
             }
             event = subscription.recv() => match event {
+                Ok(RealtimeEvent::Revoked(ids)) => {
+                    if ids.contains(&session_id) { break SESSION_CLOSED; }
+                }
                 Ok(RealtimeEvent::Broadcast(text)) => {
                     if !send(&mut socket, Message::Text(text)).await {
                         return;
@@ -386,9 +405,9 @@ async fn send_voice(socket: &mut WebSocket, snapshot: VoiceSnapshot) -> bool {
     .await
 }
 
-async fn check_session(pool: &SqlitePool, token: &str) -> Result<Uuid, u16> {
-    match timeout(IO_DEADLINE, auth::session_user(pool, token)).await {
-        Ok(Ok(Some(user))) => Ok(user.id),
+async fn check_session(pool: &SqlitePool, token: &str) -> Result<(Uuid, Uuid), u16> {
+    match timeout(IO_DEADLINE, auth::active_session(pool, token)).await {
+        Ok(Ok(Some((id, user)))) => Ok((id, user.id)),
         Ok(Ok(None)) => Err(SESSION_CLOSED),
         Ok(Err(error)) => {
             tracing::error!(%error, "websocket session check failed");

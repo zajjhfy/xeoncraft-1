@@ -19,6 +19,7 @@ fn main() {
             "system_idle",
             "app_version",
             "check_update",
+            "download_update",
             "install_update",
         ]),
     ))

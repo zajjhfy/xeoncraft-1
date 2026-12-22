@@ -7,7 +7,7 @@ type Status = "connecting" | "ready" | "reconnecting" | "protocol-error";
 type Update = Extract<ServerFrame, {
   type: "ready" | "message.created" | "message.updated" | "message.deleted"
     | "channel.created" | "channel.updated" | "channel.deleted"
-    | "read_state.updated" | "member.updated" | "voice.snapshot";
+    | "read_state.updated" | "member.updated" | "member.deleted" | "voice.snapshot";
 }> | { type: "wake" };
 const READY_TIMEOUT = 12_000;
 const HEARTBEAT_TIMEOUT = (HEARTBEAT_SECONDS * 2 + 5) * 1000;
@@ -70,6 +70,11 @@ export function parseServerFrame(data: unknown): ServerFrame | undefined {
     case "read_state.updated":
       if ("read_state" in frame && isChannelReadState(frame.read_state)) {
         return { type: frame.type, read_state: frame.read_state };
+      }
+      break;
+    case "member.deleted":
+      if ("user_id" in frame && typeof frame.user_id === "string" && frame.user_id) {
+        return { type: frame.type, user_id: frame.user_id };
       }
       break;
     case "member.updated":
