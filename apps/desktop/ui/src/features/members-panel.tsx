@@ -9,7 +9,7 @@ import { ServerAvatar } from "./server-avatar";
 
 const aliasOrder = new Intl.Collator("ru", { sensitivity: "accent" });
 
-export function MembersPanel({ self, roster, loadFailed, connection, snapshot, stale, close, openProfile, selectedId }: {
+export function MembersPanel({ self, roster, loadFailed, connection, snapshot, stale, close, openProfile, profileAnchor }: {
   self: MemberSummary;
   roster?: ReadonlyMap<string, MemberSummary>;
   loadFailed: boolean;
@@ -18,7 +18,7 @@ export function MembersPanel({ self, roster, loadFailed, connection, snapshot, s
   stale: boolean;
   close: () => void;
   openProfile: OpenProfile;
-  selectedId?: string;
+  profileAnchor?: HTMLButtonElement;
 }) {
   const presence = useSyncExternalStore(connection.subscribePresence, connection.getPresence);
 
@@ -61,10 +61,11 @@ export function MembersPanel({ self, roster, loadFailed, connection, snapshot, s
                 const customStatus = isOnline ? visibleSelfStatus(member.status, activity) : undefined;
                 const activityLabel = visibleMemberActivityLabel(activity, member.status);
                 const voiceLabel = stale ? "Был в голосовом канале" : "В голосовом канале";
+                const buttonId = `member-card-${member.id}`;
                 return (
                   <li key={member.id}>
-                    <button type="button" className="member-card" aria-haspopup="dialog"
-                      aria-expanded={selectedId === member.id}
+                    <button id={buttonId} type="button" className="member-card" aria-haspopup="dialog"
+                      aria-expanded={profileAnchor?.id === buttonId}
                       onClick={(event) => openProfile(member.id, event.currentTarget)}>
                       <ServerAvatar user={member} activity={activity} />
                       <span className="member-details">

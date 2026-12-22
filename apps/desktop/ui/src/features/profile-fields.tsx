@@ -1,4 +1,4 @@
-import { Paperclip } from "lucide-react";
+import { Paperclip, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
 import { showToast } from "../components/ui/toast";
@@ -29,6 +29,7 @@ function limitText(value: string, limit: number): string {
 
 export function ProfileFields({ disabled, value, onChange, onPending, nickname, user, textOnly }: Props) {
   const [cropSource, setCropSource] = useState<ValidatedAvatarSource | null>(null);
+  const [confirmRemoveAvatar, setConfirmRemoveAvatar] = useState(false);
   const cropSourceRef = useRef<ValidatedAvatarSource | null>(null);
   const preview = useRef<HTMLImageElement>(null);
   const png = value.avatar?.action === "replace" ? value.avatar.png : undefined;
@@ -108,20 +109,48 @@ export function ProfileFields({ disabled, value, onChange, onPending, nickname, 
           <p role="status">Изображение выбрано</p>
         </div>
       )}
-      {value.avatar?.action === "remove" && <p role="status">Аватар будет удалён</p>}
+      {value.avatar?.action === "remove" && <p role="status">Аватар удалён</p>}
       {(value.avatar || user?.avatar_id) && (
         <div className="avatar-actions">
           {value.avatar && (
             <Button
               variant="ghost" disabled={disabled}
-              onClick={() => onChange({ ...value, avatar: undefined })}
-            >Отменить изменение аватара</Button>
+              onClick={() => {
+                setConfirmRemoveAvatar(false);
+                onChange({ ...value, avatar: undefined });
+              }}
+            >
+              {value.avatar.action === "remove" ? (
+                <><RotateCcw size={14} aria-hidden="true" />Отменить удаление</>
+              ) : "Отменить изменение аватара"}
+            </Button>
           )}
-          {user?.avatar_id && value.avatar?.action !== "remove" && (
+          {user?.avatar_id && value.avatar?.action !== "remove" && !confirmRemoveAvatar && (
             <Button
-              variant="ghost" disabled={disabled}
-              onClick={() => onChange({ ...value, avatar: { action: "remove" } })}
-            >Удалить аватар</Button>
+              variant="ghost" className="channel-delete-trigger" disabled={disabled}
+              onClick={() => setConfirmRemoveAvatar(true)}
+            >
+              <Trash2 size={14} aria-hidden="true" />Удалить аватар
+            </Button>
+          )}
+          {user?.avatar_id && value.avatar?.action !== "remove" && confirmRemoveAvatar && (
+            <div className="channel-delete-confirm avatar-delete-confirm">
+              <p>Удалить текущий аватар? Изменение применится после сохранения профиля.</p>
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant="ghost" disabled={disabled} onClick={() => setConfirmRemoveAvatar(false)}>
+                  Отмена
+                </Button>
+                <Button
+                  variant="ghost" className="channel-delete-button" disabled={disabled}
+                  onClick={() => {
+                    setConfirmRemoveAvatar(false);
+                    onChange({ ...value, avatar: { action: "remove" } });
+                  }}
+                >
+                  <Trash2 size={14} aria-hidden="true" />Удалить
+                </Button>
+              </div>
+            </div>
           )}
         </div>
       )}
@@ -130,6 +159,7 @@ export function ProfileFields({ disabled, value, onChange, onPending, nickname, 
           source={cropSource}
           onCancel={closeCropper}
           onApply={(croppedPng) => {
+            setConfirmRemoveAvatar(false);
             onChange({ ...value, avatar: { action: "replace", png: croppedPng } });
             closeCropper();
           }}

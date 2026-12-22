@@ -238,17 +238,11 @@ function ScreenShareVideo({
 function StreamGridCard({
   stream,
   streamer,
-  disabled,
-  screenShareBusy,
   onFocus,
-  onStopLocal,
 }: {
   stream: ScreenShareStream;
   streamer: User;
-  disabled: boolean;
-  screenShareBusy: boolean;
   onFocus: () => void;
-  onStopLocal: () => void;
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [isCardFullscreen, setIsCardFullscreen] = useState(false);
@@ -310,17 +304,6 @@ function StreamGridCard({
           )}
         </div>
         <div className="voice-stage-actions">
-          {stream.isLocal && isCardFullscreen && (
-            <Button
-              variant="ghost"
-              className="voice-stage-stop"
-              disabled={disabled || screenShareBusy}
-              onClick={onStopLocal}
-            >
-              <ScreenShareOff size={14} aria-hidden="true" />
-              <span>Остановить</span>
-            </Button>
-          )}
           <button
             type="button"
             className="voice-stream-action"
@@ -612,17 +595,6 @@ export function VoiceCallScreen({
                     )}
                   </div>
                   <div className="voice-stage-actions">
-                    {focusedStream.isLocal && (
-                      <Button
-                        variant="ghost"
-                        className="voice-stage-stop"
-                        disabled={disabled || screenShareBusy}
-                        onClick={() => { void call.setScreenShareEnabled(false); }}
-                      >
-                        <ScreenShareOff size={14} aria-hidden="true" />
-                        <span>Остановить</span>
-                      </Button>
-                    )}
                     <button
                       type="button"
                       className="voice-stage-icon-btn"
@@ -687,10 +659,7 @@ export function VoiceCallScreen({
                       key={stream.id}
                       stream={stream}
                       streamer={resolveUser(stream.userId, stream.name)}
-                      disabled={disabled}
-                      screenShareBusy={screenShareBusy}
                       onFocus={() => setFocusedStreamId(stream.id)}
-                      onStopLocal={() => { void call.setScreenShareEnabled(false); }}
                     />
                   ))}
                 </div>
@@ -734,7 +703,7 @@ export function VoiceCallScreen({
             <button
               type="button"
               className="voice-dock-button"
-              data-accent={screenSharing ? "true" : undefined}
+              data-active={screenSharing ? "true" : undefined}
               aria-pressed={screenSharing}
               aria-label={screenSharing ? "Остановить демонстрацию экрана" : "Демонстрация экрана"}
               title={screenSharing ? "Остановить демонстрацию экрана" : "Демонстрация экрана"}

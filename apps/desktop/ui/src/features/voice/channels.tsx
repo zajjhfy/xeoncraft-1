@@ -1,6 +1,6 @@
 import {
   AudioLines, Check, ChevronDown, ChevronUp, Headphones, HeadphoneOff, Mic, MicOff,
-  Plus, ScreenShare, ScreenShareOff, Settings, Signal, Volume2,
+  PhoneOff, Plus, ScreenShare, ScreenShareOff, Settings, Signal, Volume2,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatConnection } from "../../api/realtime";
@@ -501,8 +501,11 @@ export function VoiceCallStatus({ voice, channels, disabled, viewingCall }: {
         <strong className="truncate" title={name}>{name}</strong>
         <Button
           variant="ghost" className="voice-leave" aria-label="Выйти из голосового"
+          title="Выйти из голосового"
           disabled={disabled || phase === "leaving"} onClick={call.leave}
-        >Выйти</Button>
+        >
+          <PhoneOff size={15} aria-hidden="true" />
+        </Button>
       </div>
       <div className="voice-call-controls">
         <span
@@ -721,6 +724,7 @@ export function VoiceQuickControls({ voice, disabled = false, onOpenSettings }: 
         ref={inputGroupRef}
         className="voice-split-control"
         data-active={muted || openMenu?.kind === "input" ? "true" : undefined}
+        data-muted={muted ? "true" : undefined}
       >
         <Button
           variant="ghost"
@@ -748,6 +752,7 @@ export function VoiceQuickControls({ voice, disabled = false, onOpenSettings }: 
         ref={outputGroupRef}
         className="voice-split-control"
         data-active={deafened || openMenu?.kind === "output" ? "true" : undefined}
+        data-muted={deafened ? "true" : undefined}
       >
         <Button
           variant="ghost"

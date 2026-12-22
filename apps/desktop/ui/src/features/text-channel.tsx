@@ -14,6 +14,8 @@ import { DeleteMessageDialog } from "./delete-message-dialog";
 import { EmojiButton } from "./emoji-button";
 import { MentionText } from "./mention-text";
 import { MentionTextarea } from "./mention-textarea";
+import { MessageContextMenu, shouldOpenMessageContextMenu } from "./message-context-menu";
+import type { MessageContextMenuState } from "./message-context-menu";
 import { draftBody, draftFromBody, mentionsUser, replaceDraft } from "./mentions";
 import type { MentionDraft } from "./mentions";
 import { ChatImage, checkImageFiles, DraftImagePreview, encodeImage, imageFileAccept } from "./message-images";
@@ -97,6 +99,8 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
   const [replyId, setReplyId] = useState<string | undefined>(() => drafts?.get(channel.id)?.replyId);
   const [editing, setEditing] = useState<{ id: string; body: MentionDraft }>();
   const [deleting, setDeleting] = useState<Message>();
+  const [contextMenu, setContextMenu] = useState<MessageContextMenuState>();
+  const closeContextMenu = useCallback(() => setContextMenu(undefined), []);
   const [deleteError, setDeleteError] = useTemporaryError();
   const [actionError, setActionError] = useTemporaryError();
   const [copied, setCopied] = useState(false);
@@ -620,15 +624,15 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
     if (!active || (unreadCount === 0 && visitAnchorSeq === null)) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-      if (pinsOpen || editing || deleting) return;
-      if (document.querySelector("dialog[open], .profile-popover, .emoji-popover, .mention-popup, .voice-quick-popover")) {
+      if (pinsOpen || editing || deleting || contextMenu) return;
+      if (document.querySelector("dialog[open], .profile-popover, .emoji-popover, .mention-popup, .voice-quick-popover, .message-context-menu")) {
         return;
       }
       markChannelReadNow();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, deleting, editing, markChannelReadNow, pinsOpen, unreadCount, visitAnchorSeq]);
+  }, [active, contextMenu, deleting, editing, markChannelReadNow, pinsOpen, unreadCount, visitAnchorSeq]);
 
   useLayoutEffect(() => {
     if (composerCursor.current !== null) {
@@ -914,7 +918,17 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                   <li key={message.id}>
                     {dateLabel}
                     {unreadDivider}
-                    <div id={`message-${message.id}`} className="chat-pin-notice" tabIndex={-1}>
+                    <div
+                      id={`message-${message.id}`}
+                      className="chat-pin-notice"
+                      tabIndex={-1}
+                      onContextMenu={(event) => {
+                        if (!canDeleteMessage(message, self?.id, self?.role) || disabled || busy) return;
+                        if (!shouldOpenMessageContextMenu(event)) return;
+                        event.preventDefault();
+                        setContextMenu({ messageId: message.id, x: event.clientX, y: event.clientY });
+                      }}
+                    >
                       <Pin size={15} aria-hidden="true" />
                       <p>
                         <button type="button" className="profile-name-button" aria-haspopup="dialog"
@@ -952,8 +966,16 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                 <li key={message.id}>
                   {dateLabel}
                   {unreadDivider}
-                  <article id={`message-${message.id}`}
-                    className={mentioned ? "chat-message chat-message-mentioned" : "chat-message"} tabIndex={-1}>
+                  <article
+                    id={`message-${message.id}`}
+                    className={mentioned ? "chat-message chat-message-mentioned" : "chat-message"}
+                    tabIndex={-1}
+                    onContextMenu={(event) => {
+                      if (!shouldOpenMessageContextMenu(event)) return;
+                      event.preventDefault();
+                      setContextMenu({ messageId: message.id, x: event.clientX, y: event.clientY });
+                    }}
+                  >
                     {reply?.status === "deleted" && (
                       <div className="chat-reply is-deleted">
                         <CornerDownRight size={13} aria-hidden="true" />Оригинальное сообщение удалено
@@ -1181,6 +1203,47 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
           onConfirm={() => removeMessage(deleting, setDeleteError)} close={() => setDeleting(undefined)}
         />
       )}
+      {active && contextMenu && (() => {
+        const target = history?.messages.find((message) => message.id === contextMenu.messageId);
+        if (!target) return null;
+        const busy = busyIds.has(target.id);
+        const pinned = Boolean(target.pinned_at);
+        const isNotice = target.kind === "pin_notice";
+        return (
+          <MessageContextMenu
+            message={target}
+            x={contextMenu.x}
+            y={contextMenu.y}
+            canReact={!isNotice && !disabled && !busy && (target.reactions?.length ?? 0) < MAX_MESSAGE_REACTIONS}
+            canReply={!isNotice && !disabled && !sending}
+            canCopy={!isNotice && Boolean(target.body.trim())}
+            canPin={!isNotice && !disabled && !busy && (!pinned || canUnpinMessage(target, self?.id, self?.role))}
+            canEdit={!isNotice && !disabled && !busy && editingId === undefined && canEditMessage(target, self?.id)}
+            canDelete={!disabled && !busy && canDeleteMessage(target, self?.id, self?.role)}
+            onReact={(emoji) => changeReaction(target, emoji, true)}
+            onReply={() => {
+              setReplyId(target.id);
+              setSendError("");
+              composer.current?.focus();
+            }}
+            onCopy={() => { void copyMessage(target); }}
+            onTogglePin={() => togglePin(target)}
+            onEdit={() => {
+              setActionError("");
+              setEditing({ id: target.id, body: draftFromBody(target.body, mentionsByNickname) });
+            }}
+            onDelete={(skipConfirm) => {
+              if (skipConfirm) {
+                void removeMessage(target);
+              } else {
+                setDeleteError("");
+                setDeleting(target);
+              }
+            }}
+            close={closeContextMenu}
+          />
+        );
+      })()}
     </section>
   );
 }

@@ -622,11 +622,12 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
           />
           <div className="server-profile">
             <button
+              id="self-profile-trigger"
               type="button"
               className="self-profile-card"
               aria-label="Открыть свой профиль"
               aria-haspopup="dialog"
-              aria-expanded={profileCard?.id === self.id}
+              aria-expanded={profileCard?.anchor.id === "self-profile-trigger"}
               disabled={disabled}
               onClick={(event) => openProfile(self.id, event.currentTarget)}
             >
@@ -730,7 +731,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
           />
           <MembersPanel
             self={self} roster={members} loadFailed={loadFailed} connection={connection} snapshot={voice.snapshot}
-            stale={voice.stale} close={closeMembers} openProfile={openProfile} selectedId={profileCard?.id}
+            stale={voice.stale} close={closeMembers} openProfile={openProfile} profileAnchor={profileCard?.anchor}
           />
         </>
       )}
