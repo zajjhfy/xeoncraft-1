@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { activityLabels, selectableActivityModes, visibleSelfStatus } from "./activity-status";
+import {
+  activityLabels, selectableActivityModes, visibleMemberActivityLabel, visibleSelfStatus,
+} from "./activity-status";
 
 describe("activity-status", () => {
   it("shows custom status for non-invisible modes when set", () => {
@@ -22,5 +24,17 @@ describe("activity-status", () => {
     for (const mode of selectableActivityModes) {
       expect(activityLabels[mode].length).toBeGreaterThan(0);
     }
+  });
+
+  it("formats member activity labels without showing do_not_disturb text", () => {
+    expect(visibleMemberActivityLabel("online", undefined)).toEqual({ text: activityLabels.online });
+    expect(visibleMemberActivityLabel("online", "   ")).toEqual({ text: activityLabels.online });
+    expect(visibleMemberActivityLabel("online", "В рейде")).toBeUndefined();
+    expect(visibleMemberActivityLabel("away", undefined)).toEqual({ activity: "away", text: activityLabels.away });
+    expect(visibleMemberActivityLabel("away", "В рейде")).toEqual({ activity: "away", text: activityLabels.away });
+    expect(visibleMemberActivityLabel("do_not_disturb", undefined)).toBeUndefined();
+    expect(visibleMemberActivityLabel("do_not_disturb", "В рейде")).toBeUndefined();
+    expect(visibleMemberActivityLabel("offline", undefined)).toBeUndefined();
+    expect(visibleMemberActivityLabel(undefined, "В рейде")).toBeUndefined();
   });
 });

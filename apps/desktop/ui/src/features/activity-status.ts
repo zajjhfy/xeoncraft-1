@@ -12,8 +12,24 @@ export const activityLabels: Record<ActivityStatus, string> = {
   do_not_disturb: "Не беспокоить",
 };
 
+export type MemberActivityLabel = {
+  text: string;
+  activity?: Extract<ActivityStatus, "away">;
+};
+
 export function visibleSelfStatus(status: string | null | undefined, activity: ActivityStatus): string | undefined {
   if (activity === "invisible") return undefined;
   if (!status || !status.trim()) return undefined;
   return status;
+}
+
+export function visibleMemberActivityLabel(
+  activity: ActivityStatus | undefined,
+  status: string | null | undefined,
+): MemberActivityLabel | undefined {
+  if (activity === "away") return { activity, text: activityLabels.away };
+  if (activity === "online" && !visibleSelfStatus(status, activity)) {
+    return { text: activityLabels.online };
+  }
+  return undefined;
 }

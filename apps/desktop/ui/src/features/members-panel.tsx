@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 import type { ChatConnection } from "../api/realtime";
 import { Button } from "../components/ui/button";
 import type { MemberSummary, VoiceSnapshot } from "../generated/protocol";
-import { activityLabels } from "./activity-status";
+import { visibleMemberActivityLabel, visibleSelfStatus } from "./activity-status";
 import type { OpenProfile } from "./profile-dialog";
 import { ServerAvatar } from "./server-avatar";
 
@@ -58,6 +58,8 @@ export function MembersPanel({ self, roster, loadFailed, connection, snapshot, s
               {entries.map((member) => {
                 const activity = presence && (presence.activity.get(member.id) ?? "offline");
                 const isOnline = activity !== undefined && activity !== "offline";
+                const customStatus = isOnline ? visibleSelfStatus(member.status, activity) : undefined;
+                const activityLabel = visibleMemberActivityLabel(activity, member.status);
                 const voiceLabel = stale ? "Был в голосовом канале" : "В голосовом канале";
                 return (
                   <li key={member.id}>
@@ -66,12 +68,15 @@ export function MembersPanel({ self, roster, loadFailed, connection, snapshot, s
                       onClick={(event) => openProfile(member.id, event.currentTarget)}>
                       <ServerAvatar user={member} activity={activity} />
                       <span className="member-details">
-                        <strong>{member.display_name}</strong>
-                        {isOnline && member.status && <span className="member-profile-status">{member.status}</span>}
-                        {isOnline && !member.status && activity === "online"
-                          && <span>{activityLabels.online}</span>}
-                        {(activity === "away" || activity === "do_not_disturb")
-                          && <span data-activity={activity}>{activityLabels[activity]}</span>}
+                        <strong title={member.display_name}>{member.display_name}</strong>
+                        {customStatus && (
+                          <span className="member-profile-status" title={customStatus}>{customStatus}</span>
+                        )}
+                        {activityLabel && (
+                          <span data-activity={activityLabel.activity} title={activityLabel.text}>
+                            {activityLabel.text}
+                          </span>
+                        )}
                       </span>
                       {inVoice.has(member.id) && (
                         <span className="member-voice-indicator" data-stale={stale ? "true" : undefined}
