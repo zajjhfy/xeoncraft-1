@@ -309,6 +309,25 @@ async fn switch_server(app: AppHandle, runtime: State<'_, Runtime>) -> Result<()
     Ok(())
 }
 
+fn chat_link_url(url: &str) -> Result<url::Url, NativeError> {
+    let url = url::Url::parse(url).map_err(|_| NativeError::InvalidUrl)?;
+    if matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+    {
+        Ok(url)
+    } else {
+        Err(NativeError::InvalidUrl)
+    }
+}
+
+#[tauri::command]
+async fn open_chat_link(url: String) -> Result<(), NativeError> {
+    let url = chat_link_url(&url)?;
+    tauri_plugin_opener::open_url(url.as_str(), None::<&str>).map_err(|_| NativeError::Window)
+}
+
 fn local_app_url(url: &url::Url) -> bool {
     matches!(
         (url.scheme(), url.host_str()),
@@ -514,6 +533,7 @@ pub fn run() {
             desktop_bootstrap,
             set_devtools,
             open_devtools,
+            open_chat_link,
             remember_session,
             forget_session,
             switch_server,
@@ -536,6 +556,20 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_links_allow_only_http_and_https_without_credentials() {
+        assert!(chat_link_url("https://example.org/page").is_ok());
+        assert!(chat_link_url("http://example.org/").is_ok());
+        for invalid in [
+            "file:///tmp/test",
+            "javascript:alert(1)",
+            "ftp://example.org",
+            "https://user:pass@example.org",
+        ] {
+            assert_eq!(chat_link_url(invalid), Err(NativeError::InvalidUrl));
+        }
+    }
 
     #[test]
     fn setup_cannot_capture_and_only_the_main_window_can_request_microphone_or_display() {

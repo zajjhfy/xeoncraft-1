@@ -6,6 +6,7 @@
     "allow-desktop-bootstrap",
     "allow-set-devtools",
     "allow-open-devtools",
+    "allow-open-chat-link",
     "allow-remember-session",
     "allow-forget-session",
     "allow-switch-server",

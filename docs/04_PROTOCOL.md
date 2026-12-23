@@ -103,8 +103,11 @@ JSON с полем `type`. Без query-параметров. Лимиты се�
 
 Зарегистрированные команды ([build.rs](../apps/desktop/src-tauri/build.rs), типы в [native.rs](../crates/protocol/src/native.rs)):
 - WebView `setup`: `setup_info`, `probe_server`, `activate_server`, `cancel_switch`, `app_version`, `check_update`, `download_update`, `install_update`.
-- WebView `main`: `desktop_bootstrap`, `set_devtools`, `open_devtools`, `remember_session`, `forget_session`, `switch_server`, `background_info`, `set_voice_shortcuts`, `set_close_to_tray`, `set_tray_voice`, `notify_chat_message`, `system_idle`, `save_chat_image`, `app_version`, `check_update`, `download_update`, `install_update`.
+- WebView `main`: `desktop_bootstrap`, `set_devtools`, `open_devtools`, `open_chat_link`, `remember_session`, `forget_session`, `switch_server`, `background_info`, `set_voice_shortcuts`, `set_close_to_tray`, `set_tray_voice`, `notify_chat_message`, `system_idle`, `save_chat_image`, `app_version`, `check_update`, `download_update`, `install_update`.
+
 - События Tauri → WebView: `xeoncraft://toggle-microphone`, `xeoncraft://toggle-deafen`, `xeoncraft://leave-voice`, `xeoncraft://check-updates`, `xeoncraft://update-progress`.
+
+Команда `open_chat_link({ url })` передаёт системному браузеру адрес HTTP(S) с хостом и без логина или пароля. Навигация WebView остаётся локальной.
 
 Команда `save_chat_image` доступна WebView `main`. Она принимает исходные байты изображения с заголовками `x-image-id` и `x-image-type` и каждый раз открывает системный диалог сохранения. Возвращает `true` после записи, `false` при отмене. Папка запоминается только после успешной записи.
 

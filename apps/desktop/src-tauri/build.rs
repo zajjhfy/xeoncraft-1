@@ -10,6 +10,7 @@ fn main() {
             "desktop_bootstrap",
             "set_devtools",
             "open_devtools",
+            "open_chat_link",
             "remember_session",
             "forget_session",
             "switch_server",

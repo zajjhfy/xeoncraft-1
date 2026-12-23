@@ -16,6 +16,7 @@ export const desktopBootstrap = () => invoke<DesktopBootstrap>("desktop_bootstra
 export const setDevtools = (enabled: boolean, token: string | null) =>
   invoke<void>("set_devtools", { enabled, token });
 export const openDevtools = () => invoke<void>("open_devtools");
+export const openChatLink = (url: string) => invoke<void>("open_chat_link", { url });
 export const saveChatImage = async (id: string, blob: Blob) =>
   invoke<boolean>("save_chat_image", await blob.arrayBuffer(), {
     headers: { "x-image-id": id, "x-image-type": blob.type },

@@ -1284,6 +1284,8 @@ button.server-choice:hover:not(:disabled), .server-choice[aria-pressed="true"] {
 .chat-message-meta time { color: var(--server-dim); font: 11px ui-monospace, monospace; }
 .chat-message-text { margin-top: 0; color: var(--server-body); font-size: 15px; line-height: 1.25; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-mention { display: inline; border-radius: 4px; background: var(--server-surface); color: var(--server-accent); text-align: inherit; }
+.chat-link { color: var(--server-accent); text-decoration: underline; text-underline-offset: .15em; overflow-wrap: anywhere; }
+.chat-link:hover { color: var(--server-text); }
 .chat-mention:hover { text-decoration: underline; }
 .chat-message-edited, .chat-pin-label { color: var(--server-dim); font-size: 11px; }
 .chat-pin-label { display: inline-flex; align-items: center; gap: 4px; color: var(--server-accent); }
