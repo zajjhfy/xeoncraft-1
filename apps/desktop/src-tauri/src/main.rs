@@ -3,6 +3,7 @@
 mod background;
 mod desktop;
 mod idle;
+mod image_download;
 mod probe;
 mod profile;
 mod updater;

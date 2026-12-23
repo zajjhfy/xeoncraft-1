@@ -1672,10 +1672,54 @@ button.chat-reply:hover { color: var(--server-text); }
 .chat-image[data-error="true"] { min-height: 72px; }
 .chat-image[data-loaded="true"] { border: 0; background: transparent; }
 .chat-image img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-.chat-image-dialog { max-width: 95vw; max-height: 95vh; margin: auto; padding: 0; background: #141916; }
-.chat-image-dialog::backdrop { background: #000c; }
-.chat-image-dialog img { max-width: 95vw; max-height: 95vh; object-fit: contain; }
-.chat-image-dialog button { position: absolute; top: 8px; right: 8px; min-height: 34px; padding: 0 7px; }
+.chat-image-dialog {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: clamp(12px, 2vw, 24px);
+  overflow: hidden;
+  background: transparent;
+  color: var(--server-text);
+}
+.chat-image-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 12px; }
+.chat-image-dialog::backdrop { background: color-mix(in srgb, var(--server-bg) 22%, #000 65%); }
+.chat-image-viewer-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.chat-image-sender {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px 12px 6px 6px;
+  border: 1px solid var(--server-border);
+  border-radius: var(--radius-panel);
+  background: var(--server-surface);
+}
+.chat-image-sender .server-avatar { --avatar-size: 32px; flex-shrink: 0; }
+.chat-image-sender strong, .chat-image-sender time { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-image-sender strong { font-size: 14px; }
+.chat-image-sender time { color: var(--server-muted); font-size: 11px; }
+.chat-image-viewer-actions { display: flex; flex-shrink: 0; gap: 6px; }
+.chat-image-viewer-actions button { min-width: 40px; padding-inline: 8px; }
+.chat-image-stage { display: flex; min-height: 0; align-items: center; justify-content: center; }
+.chat-image-stage img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: var(--radius-control); }
+.chat-image-viewer-status {
+  position: absolute;
+  inset: auto 16px 16px;
+  justify-self: center;
+  pointer-events: none;
+}
+.chat-image-viewer-status:not(:empty) {
+  padding: 7px 12px;
+  border: 1px solid var(--server-border);
+  border-radius: var(--radius-control);
+  background: var(--server-surface);
+  color: var(--server-text);
+  font-size: 13px;
+}
 .server-spinner { animation: server-spin .85s linear infinite; }
 @keyframes server-spin { to { transform: rotate(360deg); } }
 

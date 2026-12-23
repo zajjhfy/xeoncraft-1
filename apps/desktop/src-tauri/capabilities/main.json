@@ -15,6 +15,7 @@
     "allow-set-tray-voice",
     "allow-notify-chat-message",
     "allow-system-idle",
+    "allow-save-chat-image",
     "allow-app-version",
     "allow-check-update",
     "allow-download-update",

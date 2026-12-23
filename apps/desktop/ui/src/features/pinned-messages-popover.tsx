@@ -153,7 +153,8 @@ export function PinnedMessagesPopover({
                         <MentionText body={message.body} directory={mentionsByNickname} openProfile={openProfile} />
                       </p>
                     )}
-                    <ChatImages images={message.images} profile={profile} token={token} />
+                    <ChatImages images={message.images} profile={profile} token={token}
+                      author={author} createdAt={message.created_at} />
                     <footer className="pin-card-footer">
                       {pinnedBy && (
                         <span className="pin-card-by" title={pinnedBy.display_name}>

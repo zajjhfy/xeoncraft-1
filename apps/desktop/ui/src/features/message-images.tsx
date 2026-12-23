@@ -1,10 +1,14 @@
-import { ImageIcon, X } from "lucide-react";
+import { Copy, Download, ImageIcon, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { messageImageTypes } from "../api/client";
 import { Button } from "../components/ui/button";
 import { MAX_MESSAGE_IMAGE_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_IMAGES_BYTES } from "../generated/protocol";
-import type { MessageImage, ServerProfile } from "../generated/protocol";
+import type { MessageImage, ServerProfile, User } from "../generated/protocol";
+import { saveChatImage } from "../native/desktop";
 import { messageImageCache } from "./message-image-cache";
+import { ServerAvatar } from "./server-avatar";
+
+const imageDate = new Intl.DateTimeFormat("ru", { dateStyle: "short", timeStyle: "short" });
 
 export const imageFileAccept = [...messageImageTypes, ".png", ".jpeg", ".jpg", ".gif", ".webp"].join(",");
 
@@ -56,7 +60,9 @@ export function DraftImagePreview({ image, disabled, remove }: {
   );
 }
 
-export function ChatImages({ images, profile, token }: {
+type ImageSender = { author: User; createdAt: string };
+
+export function ChatImages({ images, profile, token, author, createdAt }: ImageSender & {
   images?: readonly MessageImage[];
   profile: ServerProfile;
   token: string;
@@ -67,13 +73,13 @@ export function ChatImages({ images, profile, token }: {
     <div className="chat-image-grid" data-single={single}>
       {images.map((image, index) => (
         <ChatImage key={image.id} image={image} index={index} profile={profile} token={token}
-          maxHeight={single ? 350 : 260} />
+          author={author} createdAt={createdAt} maxHeight={single ? 350 : 260} />
       ))}
     </div>
   );
 }
 
-function ChatImage({ image, index, profile, token, maxHeight }: {
+function ChatImage({ image, index, profile, token, maxHeight, author, createdAt }: ImageSender & {
   image: MessageImage;
   index: number;
   profile: ServerProfile;
@@ -81,7 +87,6 @@ function ChatImage({ image, index, profile, token, maxHeight }: {
   maxHeight: number;
 }) {
   const tile = useRef<HTMLButtonElement>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
   const [visible, setVisible] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -131,7 +136,6 @@ function ChatImage({ image, index, profile, token, maxHeight }: {
         onClick={() => {
           if (url) {
             setDialogOpen(true);
-            dialog.current?.showModal();
           } else if (failed) {
             setResult(undefined);
             setAttempt((value) => value + 1);
@@ -145,21 +149,115 @@ function ChatImage({ image, index, profile, token, maxHeight }: {
         }} />
           : <><ImageIcon size={20} aria-hidden="true" />{failed && <span>Повторить загрузку</span>}</>}
       </button>
-      {url && (
-        <dialog ref={dialog} className="chat-image-dialog" aria-label={label}
-          onClose={() => setDialogOpen(false)}
-          onContextMenu={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-          }}
-          onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
-          onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
-          <Button variant="ghost" aria-label="Закрыть изображение" onClick={() => dialog.current?.close()}>
-            <X size={20} aria-hidden="true" />
-          </Button>
-          <img src={url} alt={label} />
-        </dialog>
+      {url && dialogOpen && (
+        <ImageViewer label={label} url={url} imageId={image.id}
+          blob={messageImageCache.peekBlob(profile, token, image.id)}
+          author={author} createdAt={createdAt} onClose={() => setDialogOpen(false)} />
       )}
     </>
+  );
+}
+
+async function clipboardImage(blob: Blob, preview: HTMLImageElement): Promise<Blob> {
+  if (blob.type === "image/png") return blob;
+
+  await preview.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = preview.naturalWidth;
+  canvas.height = preview.naturalHeight;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Canvas unavailable");
+  context.drawImage(preview, 0, 0);
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((png) => {
+      if (png) resolve(png);
+      else reject(new Error("PNG encoding failed"));
+    }, "image/png");
+  });
+}
+
+function ImageViewer({ label, url, blob, imageId, author, createdAt, onClose }: ImageSender & {
+  label: string;
+  url: string;
+  blob?: Blob;
+  imageId: string;
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const preview = useRef<HTMLImageElement>(null);
+  const [copying, setCopying] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState("");
+
+  useEffect(() => {
+    if (dialog.current && !dialog.current.open) dialog.current.showModal();
+  }, []);
+
+  async function copy() {
+    if (!preview.current || !blob) return;
+    setCopying(true);
+    setFeedback("");
+    try {
+      // Start the clipboard write during the click, even when PNG encoding is asynchronous.
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": clipboardImage(blob, preview.current) })]);
+      setFeedback("Изображение скопировано");
+    } catch {
+      setFeedback("Не удалось скопировать изображение");
+    } finally {
+      setCopying(false);
+    }
+  }
+
+  async function download() {
+    if (!blob || saving) return;
+    setSaving(true);
+    setFeedback("");
+    try {
+      if (await saveChatImage(imageId, blob)) setFeedback("Изображение сохранено");
+    } catch {
+      setFeedback("Не удалось сохранить изображение");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <dialog ref={dialog} className="chat-image-dialog" aria-label={label}
+      onClose={onClose}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
+      onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
+      <header className="chat-image-viewer-header">
+        <div className="chat-image-sender">
+          <ServerAvatar user={author} />
+          <div className="min-w-0">
+            <strong title={author.display_name}>{author.display_name}</strong>
+            <time dateTime={createdAt}>{imageDate.format(new Date(createdAt))}</time>
+          </div>
+        </div>
+        <div className="chat-image-viewer-actions">
+          <Button variant="ghost" aria-label="Копировать изображение" title="Копировать изображение"
+            disabled={copying || !blob} onClick={() => void copy()}>
+            <Copy size={18} aria-hidden="true" />
+          </Button>
+          <Button variant="ghost" aria-label="Скачать изображение" title="Скачать изображение"
+            disabled={saving || !blob} onClick={() => void download()}>
+            <Download size={18} aria-hidden="true" />
+          </Button>
+          <Button variant="ghost" aria-label="Закрыть изображение" title="Закрыть изображение"
+            onClick={() => dialog.current?.close()}>
+            <X size={20} aria-hidden="true" />
+          </Button>
+        </div>
+      </header>
+      <div className="chat-image-stage"
+        onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
+        <img ref={preview} src={url} alt={label} />
+      </div>
+      <p className="chat-image-viewer-status" role="status">{feedback}</p>
+    </dialog>
   );
 }

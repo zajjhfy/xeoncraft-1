@@ -16,6 +16,10 @@ export const desktopBootstrap = () => invoke<DesktopBootstrap>("desktop_bootstra
 export const setDevtools = (enabled: boolean, token: string | null) =>
   invoke<void>("set_devtools", { enabled, token });
 export const openDevtools = () => invoke<void>("open_devtools");
+export const saveChatImage = async (id: string, blob: Blob) =>
+  invoke<boolean>("save_chat_image", await blob.arrayBuffer(), {
+    headers: { "x-image-id": id, "x-image-type": blob.type },
+  });
 export const rememberSession = (token: string) => invoke<void>("remember_session", { token });
 export const forgetSession = () => invoke<void>("forget_session");
 export const switchServer = () => invoke<void>("switch_server");

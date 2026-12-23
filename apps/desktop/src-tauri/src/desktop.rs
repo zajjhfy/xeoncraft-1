@@ -456,6 +456,7 @@ pub fn run() {
             background::show_window(app);
         }))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(background::window_event)
         .setup(|app| {
@@ -522,6 +523,7 @@ pub fn run() {
             background::set_tray_voice,
             background::notify_chat_message,
             crate::idle::system_idle,
+            crate::image_download::save_chat_image,
             updater::app_version,
             updater::check_update,
             updater::download_update,

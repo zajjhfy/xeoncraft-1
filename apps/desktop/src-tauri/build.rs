@@ -19,6 +19,7 @@ fn main() {
             "set_tray_voice",
             "notify_chat_message",
             "system_idle",
+            "save_chat_image",
             "app_version",
             "check_update",
             "download_update",

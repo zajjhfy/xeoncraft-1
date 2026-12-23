@@ -1047,7 +1047,8 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                           <MentionText body={message.body} directory={mentionsByNickname} openProfile={openProfile} />
                         </p>
                       )}
-                      <ChatImages images={message.images} profile={profile} token={token} />
+                      <ChatImages images={message.images} profile={profile} token={token}
+                        author={author} createdAt={message.created_at} />
                       {!!message.reactions?.length && (
                         <div className="chat-reactions" role="group" aria-label="Реакции">
                           {message.reactions.map(({ emoji, user_ids }) => {

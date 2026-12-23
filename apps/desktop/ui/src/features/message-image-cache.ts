@@ -8,6 +8,7 @@ type CachedEntry = {
   key: string;
   sessionKey: string;
   url: string;
+  blob: Blob;
   bytes: number;
   readers: number;
   retired: boolean;
@@ -57,10 +58,18 @@ export class MessageImageCache {
   }
 
   peek(profile: ServerProfile, token: string, id: string): string | undefined {
+    return this.findEntry(profile, token, id)?.url;
+  }
+
+  peekBlob(profile: ServerProfile, token: string, id: string): Blob | undefined {
+    return this.findEntry(profile, token, id)?.blob;
+  }
+
+  private findEntry(profile: ServerProfile, token: string, id: string): CachedEntry | undefined {
     const sessionKey = `${profile.origin}\0${token}`;
     if (this.activeSessionKey !== sessionKey) return undefined;
     const entry = this.entries.get(`${sessionKey}\0${id}`);
-    return entry && !entry.retired ? entry.url : undefined;
+    return entry && !entry.retired ? entry : undefined;
   }
 
   acquire(profile: ServerProfile, token: string, id: string): ImageHandle {
@@ -110,6 +119,7 @@ export class MessageImageCache {
             key,
             sessionKey,
             url,
+            blob,
             bytes: Math.max(0, blob.size),
             readers: created.readers,
             retired: false,
