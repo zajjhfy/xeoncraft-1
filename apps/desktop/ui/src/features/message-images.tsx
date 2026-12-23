@@ -62,20 +62,23 @@ export function ChatImages({ images, profile, token }: {
   token: string;
 }) {
   if (!images?.length) return null;
+  const single = images.length === 1;
   return (
-    <div className="chat-image-grid" data-single={images.length === 1}>
+    <div className="chat-image-grid" data-single={single}>
       {images.map((image, index) => (
-        <ChatImage key={image.id} image={image} index={index} profile={profile} token={token} />
+        <ChatImage key={image.id} image={image} index={index} profile={profile} token={token}
+          maxHeight={single ? 350 : 260} />
       ))}
     </div>
   );
 }
 
-function ChatImage({ image, index, profile, token }: {
+function ChatImage({ image, index, profile, token, maxHeight }: {
   image: MessageImage;
   index: number;
   profile: ServerProfile;
   token: string;
+  maxHeight: number;
 }) {
   const tile = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -85,11 +88,14 @@ function ChatImage({ image, index, profile, token }: {
   const active = visible || dialogOpen;
   const cacheKey = `${profile.origin}\0${token}\0${image.id}\0${attempt}`;
   const [result, setResult] = useState<{ key: string; url?: string }>();
+  const [decoded, setDecoded] = useState<{ key: string; width: number; height: number }>();
   const label = `Изображение ${index + 1}`;
   const current = active && result?.key === cacheKey ? result : undefined;
   const cachedUrl = active ? messageImageCache.peek(profile, token, image.id) : undefined;
   const url = current?.url ?? cachedUrl;
   const failed = current !== undefined && !url;
+  const size = decoded?.key === cacheKey ? decoded : image;
+  const ratio = size.width / size.height;
 
   useEffect(() => {
     if (!tile.current) return;
@@ -116,7 +122,9 @@ function ChatImage({ image, index, profile, token }: {
   return (
     <>
       <button type="button" className="chat-image" ref={tile}
-        style={{ aspectRatio: image.width / image.height }}
+        data-error={failed || undefined}
+        data-loaded={Boolean(url && decoded?.key === cacheKey) || undefined}
+        style={failed ? undefined : { aspectRatio: ratio, maxWidth: Math.min(size.width, maxHeight * ratio) }}
         aria-label={failed ? "Повторить загрузку изображения" : label}
         aria-haspopup={url ? "dialog" : undefined}
         aria-disabled={!url && !failed}
@@ -129,7 +137,12 @@ function ChatImage({ image, index, profile, token }: {
             setAttempt((value) => value + 1);
           }
         }}>
-        {url ? <img src={url} alt={label} decoding="async" />
+        {url ? <img src={url} alt={label} decoding="async" onLoad={(event) => {
+          const { naturalWidth, naturalHeight } = event.currentTarget;
+          if (naturalWidth && naturalHeight) {
+            setDecoded({ key: cacheKey, width: naturalWidth, height: naturalHeight });
+          }
+        }} />
           : <><ImageIcon size={20} aria-hidden="true" />{failed && <span>Повторить загрузку</span>}</>}
       </button>
       {url && (
