@@ -4,6 +4,7 @@ import type { FormEvent, ReactNode } from "react";
 import { deleteMessage, HttpError, listPins, pinMessage, readMessages, sendMessage, setMessageReaction, unpinMessage, updateMessage } from "../api/client";
 import type { ChatConnection } from "../api/realtime";
 import { Button } from "../components/ui/button";
+import { showToast } from "../components/ui/toast";
 import { MAX_CHANNEL_PINS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_REACTIONS } from "../generated/protocol";
 import type { Channel, MemberSummary, Message, MessagePage, SendMessageRequest, ServerProfile } from "../generated/protocol";
 import { ChannelTimeline } from "./channel-timeline";
@@ -18,7 +19,7 @@ import { MessageContextMenu, shouldOpenMessageContextMenu } from "./message-cont
 import type { MessageContextMenuState } from "./message-context-menu";
 import { draftBody, draftFromBody, mentionsUser, replaceDraft } from "./mentions";
 import type { MentionDraft } from "./mentions";
-import { ChatImages, checkImageFiles, DraftImagePreview, encodeImage, imageFileAccept } from "./message-images";
+import { ChatImages, checkImageFiles, copyChatImage, downloadChatImage, DraftImagePreview, encodeImage, imageFileAccept } from "./message-images";
 import type { DraftImage } from "./message-images";
 import { PinnedMessagesPopover } from "./pinned-messages-popover";
 import { formatUnreadCount } from "./read-states";
@@ -737,6 +738,20 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
     }
   }
 
+  async function runImageAction(imageId: string, action: "copy" | "download") {
+    setActionError("");
+    try {
+      if (action === "copy") {
+        await copyChatImage(profile, token, imageId);
+        showToast("Изображение скопировано");
+      } else if (await downloadChatImage(profile, token, imageId)) {
+        showToast("Изображение сохранено");
+      }
+    } catch {
+      setActionError(action === "copy" ? "Не удалось скопировать изображение." : "Не удалось сохранить изображение.");
+    }
+  }
+
   function addImages(files: FileList | readonly File[]) {
     if (disabled || sendInFlight.current || files.length === 0) return;
     const selected = Array.from(files);
@@ -972,9 +987,12 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                     className={mentioned ? "chat-message chat-message-mentioned" : "chat-message"}
                     tabIndex={-1}
                     onContextMenu={(event) => {
-                      if (!shouldOpenMessageContextMenu(event)) return;
+                      const imageId = event.target instanceof Element
+                        ? event.target.closest<HTMLElement>(".chat-image")?.dataset.imageId
+                        : undefined;
+                      if (!imageId && !shouldOpenMessageContextMenu(event)) return;
                       event.preventDefault();
-                      setContextMenu({ messageId: message.id, x: event.clientX, y: event.clientY });
+                      setContextMenu({ messageId: message.id, imageId, x: event.clientX, y: event.clientY });
                     }}
                   >
                     {reply?.status === "deleted" && (
@@ -1205,6 +1223,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
         const busy = busyIds.has(target.id);
         const pinned = Boolean(target.pinned_at);
         const isNotice = target.kind === "pin_notice";
+        const image = target.images?.find(({ id }) => id === contextMenu.imageId);
         return (
           <MessageContextMenu
             message={target}
@@ -1216,6 +1235,10 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
             canPin={!isNotice && !disabled && !busy && (!pinned || canUnpinMessage(target, self?.id, self?.role))}
             canEdit={!isNotice && !disabled && !busy && editingId === undefined && canEditMessage(target, self?.id)}
             canDelete={!disabled && !busy && canDeleteMessage(target, self?.id, self?.role)}
+            imageActions={image && {
+              copy: () => { void runImageAction(image.id, "copy"); },
+              download: () => { void runImageAction(image.id, "download"); },
+            }}
             onReact={(emoji) => changeReaction(target, emoji, true)}
             onReply={() => {
               setReplyId(target.id);

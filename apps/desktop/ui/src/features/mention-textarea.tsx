@@ -32,7 +32,11 @@ export function MentionTextarea({ value, members, onValueChange, inputRef, focus
   const activeId = options[current]?.id;
 
   useEffect(() => {
-    if (focusOnMount) input.current?.focus();
+    const textarea = input.current;
+    if (!focusOnMount || !textarea) return;
+    textarea.focus();
+    const end = textarea.value.length;
+    textarea.setSelectionRange(end, end);
   }, [focusOnMount, input]);
 
   useLayoutEffect(() => {

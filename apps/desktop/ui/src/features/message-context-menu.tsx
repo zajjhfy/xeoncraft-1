@@ -1,4 +1,4 @@
-import { Copy, Pencil, Pin, PinOff, Reply, Smile, Trash2 } from "lucide-react";
+import { Copy, Download, Pencil, Pin, PinOff, Reply, Smile, Trash2 } from "lucide-react";
 import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { createPortal } from "react-dom";
@@ -8,6 +8,7 @@ const EmojiPicker = lazy(() => import("./emoji-picker"));
 
 export type MessageContextMenuState = {
   messageId: string;
+  imageId?: string;
   x: number;
   y: number;
 };
@@ -33,6 +34,7 @@ export function MessageContextMenu({
   canPin,
   canEdit,
   canDelete,
+  imageActions,
   onReact,
   onReply,
   onCopy,
@@ -50,6 +52,7 @@ export function MessageContextMenu({
   canPin: boolean;
   canEdit: boolean;
   canDelete: boolean;
+  imageActions?: { copy: () => void; download: () => void };
   onReact: (emoji: string) => void;
   onReply: () => void;
   onCopy: () => void;
@@ -153,6 +156,7 @@ export function MessageContextMenu({
             <Smile size={15} aria-hidden="true" />
             <span>Добавить реакцию</span>
           </button>
+          <div className="message-context-divider" role="separator" />
           <button
             type="button"
             className="message-context-item"
@@ -206,6 +210,21 @@ export function MessageContextMenu({
               <Pencil size={15} aria-hidden="true" />
               <span>Редактировать сообщение</span>
             </button>
+          )}
+          {imageActions && (
+            <>
+              <div className="message-context-divider" role="separator" />
+              <button type="button" className="message-context-item" role="menuitem"
+                onClick={() => { close(); imageActions.copy(); }}>
+                <Copy size={15} aria-hidden="true" />
+                <span>Копировать изображение</span>
+              </button>
+              <button type="button" className="message-context-item" role="menuitem"
+                onClick={() => { close(); imageActions.download(); }}>
+                <Download size={15} aria-hidden="true" />
+                <span>Скачать изображение</span>
+              </button>
+            </>
           )}
           {canDelete && (
             <>

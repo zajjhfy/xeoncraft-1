@@ -127,6 +127,7 @@ function ChatImage({ image, index, profile, token, maxHeight, author, createdAt 
   return (
     <>
       <button type="button" className="chat-image" ref={tile}
+        data-image-id={image.id}
         data-error={failed || undefined}
         data-loaded={Boolean(url && decoded?.key === cacheKey) || undefined}
         style={failed ? undefined : { aspectRatio: ratio, maxWidth: Math.min(size.width, maxHeight * ratio) }}
@@ -151,16 +152,18 @@ function ChatImage({ image, index, profile, token, maxHeight, author, createdAt 
       </button>
       {url && dialogOpen && (
         <ImageViewer label={label} url={url} imageId={image.id}
-          blob={messageImageCache.peekBlob(profile, token, image.id)}
+          profile={profile} token={token}
           author={author} createdAt={createdAt} onClose={() => setDialogOpen(false)} />
       )}
     </>
   );
 }
 
-async function clipboardImage(blob: Blob, preview: HTMLImageElement): Promise<Blob> {
+async function clipboardImage(blob: Blob, url: string): Promise<Blob> {
   if (blob.type === "image/png") return blob;
 
+  const preview = new Image();
+  preview.src = url;
   await preview.decode();
   const canvas = document.createElement("canvas");
   canvas.width = preview.naturalWidth;
@@ -176,15 +179,40 @@ async function clipboardImage(blob: Blob, preview: HTMLImageElement): Promise<Bl
   });
 }
 
-function ImageViewer({ label, url, blob, imageId, author, createdAt, onClose }: ImageSender & {
+async function withChatImage<T>(
+  profile: ServerProfile, token: string, id: string, action: (blob: Blob, url: string) => Promise<T>,
+): Promise<T> {
+  const handle = messageImageCache.acquire(profile, token, id);
+  try {
+    const url = await handle.promise;
+    const blob = messageImageCache.peekBlob(profile, token, id);
+    if (!url || !blob) throw new Error("Image unavailable");
+    return await action(blob, url);
+  } finally {
+    handle.release();
+  }
+}
+
+export function copyChatImage(profile: ServerProfile, token: string, id: string) {
+  // Start the clipboard write during the click, even when loading or encoding is asynchronous.
+  return navigator.clipboard.write([new ClipboardItem({
+    "image/png": withChatImage(profile, token, id, clipboardImage),
+  })]);
+}
+
+export function downloadChatImage(profile: ServerProfile, token: string, id: string) {
+  return withChatImage(profile, token, id, (blob) => saveChatImage(id, blob));
+}
+
+function ImageViewer({ label, url, profile, token, imageId, author, createdAt, onClose }: ImageSender & {
   label: string;
   url: string;
-  blob?: Blob;
+  profile: ServerProfile;
+  token: string;
   imageId: string;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const preview = useRef<HTMLImageElement>(null);
   const [copying, setCopying] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -194,12 +222,10 @@ function ImageViewer({ label, url, blob, imageId, author, createdAt, onClose }: 
   }, []);
 
   async function copy() {
-    if (!preview.current || !blob) return;
     setCopying(true);
     setFeedback("");
     try {
-      // Start the clipboard write during the click, even when PNG encoding is asynchronous.
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": clipboardImage(blob, preview.current) })]);
+      await copyChatImage(profile, token, imageId);
       setFeedback("Изображение скопировано");
     } catch {
       setFeedback("Не удалось скопировать изображение");
@@ -209,11 +235,11 @@ function ImageViewer({ label, url, blob, imageId, author, createdAt, onClose }: 
   }
 
   async function download() {
-    if (!blob || saving) return;
+    if (saving) return;
     setSaving(true);
     setFeedback("");
     try {
-      if (await saveChatImage(imageId, blob)) setFeedback("Изображение сохранено");
+      if (await downloadChatImage(profile, token, imageId)) setFeedback("Изображение сохранено");
     } catch {
       setFeedback("Не удалось сохранить изображение");
     } finally {
@@ -240,11 +266,11 @@ function ImageViewer({ label, url, blob, imageId, author, createdAt, onClose }: 
         </div>
         <div className="chat-image-viewer-actions">
           <Button variant="ghost" aria-label="Копировать изображение" title="Копировать изображение"
-            disabled={copying || !blob} onClick={() => void copy()}>
+            disabled={copying} onClick={() => void copy()}>
             <Copy size={18} aria-hidden="true" />
           </Button>
           <Button variant="ghost" aria-label="Скачать изображение" title="Скачать изображение"
-            disabled={saving || !blob} onClick={() => void download()}>
+            disabled={saving} onClick={() => void download()}>
             <Download size={18} aria-hidden="true" />
           </Button>
           <Button variant="ghost" aria-label="Закрыть изображение" title="Закрыть изображение"
@@ -255,7 +281,7 @@ function ImageViewer({ label, url, blob, imageId, author, createdAt, onClose }: 
       </header>
       <div className="chat-image-stage"
         onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
-        <img ref={preview} src={url} alt={label} />
+        <img src={url} alt={label} />
       </div>
       <p className="chat-image-viewer-status" role="status">{feedback}</p>
     </dialog>
