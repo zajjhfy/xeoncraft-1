@@ -57,6 +57,7 @@ pub struct DesktopBootstrap {
     pub token: Option<String>,
     pub storage_unavailable: bool,
     pub can_change_server: bool,
+    pub devtools_enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

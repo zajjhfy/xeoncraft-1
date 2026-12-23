@@ -1,10 +1,11 @@
-import { ArrowDownToLine, Mic, Settings, Users, Volume2, X } from "lucide-react";
+import { ArrowDownToLine, CodeXml, Mic, Settings, Users, Volume2, X } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
 import { HttpError } from "../api/client";
 import { Button } from "../components/ui/button";
 import { showToast } from "../components/ui/toast";
 import type { AccountProfile, UpdateProfileRequest, VoiceShortcuts } from "../generated/protocol";
+import { openDevtools } from "../native/desktop";
 import type { AppUpdater } from "./app-updater";
 import { ProfileFields } from "./profile-fields";
 import { ServerAvatar } from "./server-avatar";
@@ -21,6 +22,7 @@ const sections = {
   sounds: { title: "Звуки", description: "Громкость звуковых эффектов интерфейса и уведомлений", Icon: Volume2 },
   appearance: { title: "Внешний вид", description: "Тема оформления", Icon: Settings },
   updates: { title: "Обновления", description: "Версия клиента и установка новых сборок", Icon: ArrowDownToLine },
+  developer: { title: "Разработчик", description: "Инспектор разметки интерфейса", Icon: CodeXml },
 };
 export type SettingsSection = keyof typeof sections;
 
@@ -45,7 +47,9 @@ export function SettingsDialog({
 }) {
   const panel = useRef<HTMLDialogElement>(null);
   const insidePress = useRef(false);
-  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [selectedSection, setSection] = useState<SettingsSection>(initialSection);
+  const isFounder = user.role === "founder";
+  const section = selectedSection === "developer" && !isFounder ? "profile" : selectedSection;
   const [busy, setBusy] = useState(false);
   const [recordingShortcut, setRecordingShortcut] = useState(false);
   const updateState = useSyncExternalStore(updater.subscribe, updater.getState);
@@ -84,6 +88,7 @@ export function SettingsDialog({
           <nav aria-label="Настройки">
             <p>Настройки</p>
             {(Object.keys(sections) as SettingsSection[]).map((id) => {
+              if (id === "developer" && !isFounder) return null;
               const { Icon, title } = sections[id];
               return (
                 <button key={id} type="button" aria-pressed={section === id} disabled={locked}
@@ -135,10 +140,54 @@ export function SettingsDialog({
               </fieldset>
             )}
             {section === "updates" && <UpdateControls updater={updater} />}
+            {section === "developer" && <DeveloperControls onBusy={setBusy} />}
           </div>
         </section>
       </div>
     </dialog>
+  );
+}
+
+function DeveloperControls({ onBusy }: { onBusy: (busy: boolean) => void }) {
+  const enabled = useSession((state) => Boolean(state.desktop?.devtools_enabled));
+  const toggleDevtools = useSession((state) => state.toggleDevtools);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+
+  async function toggle() {
+    setPending(true);
+    onBusy(true);
+    setError("");
+    try {
+      await toggleDevtools();
+    } catch {
+      setError("Не удалось изменить настройку инструментов разработчика.");
+    } finally {
+      setPending(false);
+      onBusy(false);
+    }
+  }
+
+  return (
+    <fieldset className="settings-options" disabled={pending}>
+      <legend>Инструменты разработчика</legend>
+      <p className="field-hint mb-2">
+        Изменение настройки перезагрузит интерфейс и завершит активный звонок.
+      </p>
+      <div className="settings-option-row">
+        <Button type="button" variant="ghost" role="switch" aria-checked={enabled}
+          aria-label="Инструменты разработчика" onClick={() => void toggle()}>
+          {enabled ? "Включены" : "Выключены"}
+        </Button>
+        {enabled && (
+          <Button type="button" variant="ghost" onClick={() => {
+            setError("");
+            void openDevtools().catch(() => setError("Не удалось открыть DevTools."));
+          }}>Открыть DevTools</Button>
+        )}
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+    </fieldset>
   );
 }
 

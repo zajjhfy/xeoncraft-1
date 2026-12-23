@@ -8,6 +8,8 @@ fn main() {
             "activate_server",
             "cancel_switch",
             "desktop_bootstrap",
+            "set_devtools",
+            "open_devtools",
             "remember_session",
             "forget_session",
             "switch_server",

@@ -13,6 +13,9 @@ export const probeServer = (url: string) => invoke<ProbeResult>("probe_server", 
 export const activateServer = (url: string) => invoke<void>("activate_server", { url });
 export const cancelSwitch = () => invoke<void>("cancel_switch");
 export const desktopBootstrap = () => invoke<DesktopBootstrap>("desktop_bootstrap");
+export const setDevtools = (enabled: boolean, token: string | null) =>
+  invoke<void>("set_devtools", { enabled, token });
+export const openDevtools = () => invoke<void>("open_devtools");
 export const rememberSession = (token: string) => invoke<void>("remember_session", { token });
 export const forgetSession = () => invoke<void>("forget_session");
 export const switchServer = () => invoke<void>("switch_server");

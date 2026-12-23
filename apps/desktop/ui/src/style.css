@@ -1937,7 +1937,8 @@ button.chat-reply:hover { color: var(--server-text); }
 }
 .settings-sidebar nav button svg { flex: none; }
 .settings-sidebar nav button:hover:not(:disabled) { background: var(--server-raised); }
-.settings-sidebar nav button[aria-pressed="true"], .settings-option-row button[aria-pressed="true"], .audio-test button {
+.settings-sidebar nav button[aria-pressed="true"], .settings-option-row button[aria-pressed="true"],
+.settings-option-row button[aria-checked="true"], .audio-test button {
   border-color: var(--server-selected-border);
   color: var(--server-accent);
   background: var(--server-selected);

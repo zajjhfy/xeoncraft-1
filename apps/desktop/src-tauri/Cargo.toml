@@ -13,7 +13,7 @@ protocol = { path = "../../../crates/protocol" }
 reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "2", features = ["tray-icon", "unstable"] }
+tauri = { version = "2", features = ["devtools", "tray-icon", "unstable"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"

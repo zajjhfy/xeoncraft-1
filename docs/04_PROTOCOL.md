@@ -103,10 +103,12 @@ JSON с полем `type`. Без query-параметров. Лимиты се�
 
 Зарегистрированные команды ([build.rs](../apps/desktop/src-tauri/build.rs), типы в [native.rs](../crates/protocol/src/native.rs)):
 - WebView `setup`: `setup_info`, `probe_server`, `activate_server`, `cancel_switch`, `app_version`, `check_update`, `download_update`, `install_update`.
-- WebView `main`: `desktop_bootstrap`, `remember_session`, `forget_session`, `switch_server`, `background_info`, `set_voice_shortcuts`, `hide_to_tray`, `set_tray_microphone`, `notify_chat_message`, `system_idle`, `app_version`, `check_update`, `download_update`, `install_update`.
+- WebView `main`: `desktop_bootstrap`, `set_devtools`, `open_devtools`, `remember_session`, `forget_session`, `switch_server`, `background_info`, `set_voice_shortcuts`, `hide_to_tray`, `set_tray_microphone`, `notify_chat_message`, `system_idle`, `app_version`, `check_update`, `download_update`, `install_update`.
 - События Tauri → WebView: `xeoncraft://toggle-microphone`, `xeoncraft://toggle-deafen`, `xeoncraft://update-progress`.
 
 Проверка `check_update` возвращает текущую версию, сведения о доступном обновлении и признак `downloaded`. Команды `download_update` и `install_update` принимают `{ version }`. Первая проверяет подпись при загрузке, вторая устанавливает только ранее загруженный пакет указанной версии и перезапускает приложение.
+
+Клиент показывает вкладку «Разработчик» и включает инспектор только для роли `founder` из профиля текущей сессии. `set_devtools({ enabled, token })` пересоздаёт `main`, чтобы закрыть ранее открытый инспектор. Токен передаётся новому WebView один раз в ответе `desktop_bootstrap`, который также возвращает `devtools_enabled`. `open_devtools` открывает инспектор только при включённой настройке. При завершении сессии инспектор сбрасывается, а новый WebView создаётся без токена.
 
 ## Генерация TS-контрактов
 

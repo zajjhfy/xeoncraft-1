@@ -126,7 +126,7 @@ export type NativeError = "invalid_url" | "unreachable" | "invalid_response" | "
 
 export type SetupInfo = { origin: string | null, main_origin: string, test_origin: string, locked: boolean, startup_error: NativeError | null, can_return: boolean, };
 
-export type DesktopBootstrap = { profile: ServerProfile, token: string | null, storage_unavailable: boolean, can_change_server: boolean, };
+export type DesktopBootstrap = { profile: ServerProfile, token: string | null, storage_unavailable: boolean, can_change_server: boolean, devtools_enabled: boolean, };
 
 export const TOGGLE_MICROPHONE_EVENT = "xeoncraft://toggle-microphone";
 

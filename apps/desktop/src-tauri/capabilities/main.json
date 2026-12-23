@@ -4,6 +4,8 @@
   "webviews": ["main"],
   "permissions": [
     "allow-desktop-bootstrap",
+    "allow-set-devtools",
+    "allow-open-devtools",
     "allow-remember-session",
     "allow-forget-session",
     "allow-switch-server",

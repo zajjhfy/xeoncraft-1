@@ -3,7 +3,7 @@ import { bootstrap, HttpError, logout, redeem, updateProfile } from "../api/clie
 import type {
   AccountProfile, Bootstrap, DesktopBootstrap, RedeemRequest, UpdateProfileRequest,
 } from "../generated/protocol";
-import { desktopBootstrap, forgetSession, nativeMessage, rememberSession } from "../native/desktop";
+import { desktopBootstrap, forgetSession, nativeMessage, rememberSession, setDevtools } from "../native/desktop";
 import type { AppUpdater } from "./app-updater";
 import { clearMessageImageCache } from "./message-image-cache";
 
@@ -20,6 +20,7 @@ type SessionState = {
   signIn: (request: RedeemRequest, updater: AppUpdater) => Promise<void>;
   saveProfile: (request: UpdateProfileRequest) => Promise<AccountProfile | undefined>;
   syncUser: (user: AccountProfile) => void;
+  toggleDevtools: () => Promise<void>;
   signOut: () => Promise<void>;
 };
 
@@ -66,7 +67,13 @@ export const useSession = create<SessionState>((set, get) => ({
     if (!desktop || !token) return;
     set({ busy: true, error: "" });
     try {
-      set({ data: await bootstrap(desktop.profile, token) });
+      const data = await bootstrap(desktop.profile, token);
+      if (get().token !== token) return;
+      if (desktop.devtools_enabled && data.user.role !== "founder") {
+        await setDevtools(false, token);
+        return;
+      }
+      set({ data });
     } catch (failure) {
       if (failure instanceof HttpError && failure.status === 401) {
         await get().expireSession(token);
@@ -82,9 +89,14 @@ export const useSession = create<SessionState>((set, get) => ({
   },
   expireSession: async (token) => {
     if (get().token !== token) return;
+    const resetDevtools = get().desktop?.devtools_enabled;
     clearMessageImageCache();
     set({ token: null, data: null, busy: true, error: "" });
     const forgotten = await forgetSession().then(() => true, () => false);
+    if (resetDevtools) {
+      await setDevtools(false, null);
+      return;
+    }
     set({
       busy: false,
       notice: forgotten
@@ -133,7 +145,19 @@ export const useSession = create<SessionState>((set, get) => ({
     }
   },
   syncUser: (user) => {
-    set((state) => (state.data && state.data.user.id === user.id ? { data: { ...state.data, user } } : {}));
+    const { data, desktop, token } = get();
+    if (!data || data.user.id !== user.id) return;
+    set({ data: { ...data, user } });
+    if (desktop?.devtools_enabled && user.role !== "founder") {
+      void setDevtools(false, token).catch(() => {
+        if (token) void get().expireSession(token);
+      });
+    }
+  },
+  toggleDevtools: async () => {
+    const { data, desktop, token } = get();
+    if (!desktop || !token || data?.user.role !== "founder") return;
+    await setDevtools(!desktop.devtools_enabled, token);
   },
   signOut: async () => {
     const { desktop, token } = get();
@@ -145,6 +169,10 @@ export const useSession = create<SessionState>((set, get) => ({
       (error: unknown) => error instanceof HttpError && error.status === 401,
     );
     const forgotten = await forgetSession().then(() => true, () => false);
+    if (desktop.devtools_enabled) {
+      await setDevtools(false, null);
+      return;
+    }
     set({
       busy: false,
       notice: [

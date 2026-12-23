@@ -33,6 +33,12 @@ struct ProfileState {
     pending: Option<ServerProfile>,
     startup_error: Option<NativeError>,
     returning: bool,
+    devtools_enabled: bool,
+    resumed_session: Option<ResumedSession>,
+}
+
+struct ResumedSession {
+    token: Option<String>,
 }
 
 impl Runtime {
@@ -151,7 +157,10 @@ async fn desktop_bootstrap(runtime: State<'_, Runtime>) -> Result<DesktopBootstr
         .saved
         .clone()
         .ok_or(NativeError::ConfirmationRequired)?;
-    let (token, storage_unavailable) = if saved.restore_session {
+    let restored_view = state.resumed_session.is_some();
+    let (token, storage_unavailable) = if let Some(session) = state.resumed_session.take() {
+        (session.token, false)
+    } else if saved.restore_session {
         match profile::session(&saved.server) {
             Ok(token) => (token, false),
             Err(_) => (None, true),
@@ -159,7 +168,7 @@ async fn desktop_bootstrap(runtime: State<'_, Runtime>) -> Result<DesktopBootstr
     } else {
         (None, false)
     };
-    if saved.restore_session && token.is_none() {
+    if !restored_view && saved.restore_session && token.is_none() {
         let cleared = SavedProfile {
             server: saved.server.clone(),
             restore_session: false,
@@ -172,7 +181,71 @@ async fn desktop_bootstrap(runtime: State<'_, Runtime>) -> Result<DesktopBootstr
         token,
         storage_unavailable,
         can_change_server: !runtime.locked,
+        devtools_enabled: state.devtools_enabled,
     })
+}
+
+// WebView2 has no API to close an open inspector. Replace its inspected target
+// so disabling DevTools also detaches any inspector that is already open.
+#[tauri::command]
+async fn set_devtools(
+    enabled: bool,
+    token: Option<String>,
+    webview: tauri::Webview,
+) -> Result<(), NativeError> {
+    if webview.label() != MAIN {
+        return Err(NativeError::Window);
+    }
+    let app = webview.app_handle().clone();
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let result = replace_inspected_view(&handle, &webview, enabled, token);
+        let _ = send.send(result);
+    })
+    .map_err(|_| NativeError::Window)?;
+    receive.await.map_err(|_| NativeError::Window)?
+}
+
+fn replace_inspected_view(
+    app: &AppHandle,
+    webview: &tauri::Webview,
+    enabled: bool,
+    token: Option<String>,
+) -> Result<(), NativeError> {
+    let runtime = app.state::<Runtime>();
+    let mut state = runtime.state()?;
+    if state.devtools_enabled == enabled {
+        return Ok(());
+    }
+    let origin = state
+        .saved
+        .as_ref()
+        .ok_or(NativeError::ConfirmationRequired)?
+        .server
+        .origin
+        .clone();
+    webview.close().map_err(|_| NativeError::Window)?;
+    state.devtools_enabled = enabled;
+    state.resumed_session = Some(ResumedSession { token });
+    drop(state);
+
+    if let Err(error) = transition(app, MAIN, Some(&origin), None) {
+        // A failed native replacement may leave no client UI to report the error.
+        // Restart with the saved profile and DevTools disabled.
+        eprintln!("Failed to replace the inspected webview: {error:?}");
+        app.request_restart();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_devtools(webview: tauri::Webview, runtime: State<'_, Runtime>) -> Result<(), NativeError> {
+    if webview.label() != MAIN || !runtime.state()?.devtools_enabled {
+        return Err(NativeError::Window);
+    }
+    webview.open_devtools();
+    Ok(())
 }
 
 #[tauri::command]
@@ -286,9 +359,11 @@ fn transition(
 ) -> Result<(), NativeError> {
     let window = app.get_window(SHELL).ok_or(NativeError::Window)?;
     let main = label == MAIN && origin.is_some();
+    let devtools = main && app.state::<Runtime>().state()?.devtools_enabled;
     let origin = origin.map(str::to_owned);
     let view = WebviewBuilder::new(label, WebviewUrl::App("index.html".into()))
         .auto_resize()
+        .devtools(devtools)
         .use_https_scheme(true)
         .on_navigation(local_app_url)
         .on_new_window(|_, _| NewWindowResponse::Deny)
@@ -405,6 +480,8 @@ pub fn run() {
                     pending: None,
                     startup_error,
                     returning: false,
+                    devtools_enabled: false,
+                    resumed_session: None,
                 }),
             });
             WindowBuilder::new(app, SHELL)
@@ -429,6 +506,8 @@ pub fn run() {
             activate_server,
             cancel_switch,
             desktop_bootstrap,
+            set_devtools,
+            open_devtools,
             remember_session,
             forget_session,
             switch_server,
