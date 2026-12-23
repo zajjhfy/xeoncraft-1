@@ -1,7 +1,7 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef, KeyboardEvent, RefObject } from "react";
 import type { MemberSummary } from "../generated/protocol";
-import { activeMention, insertMention, mentionCandidates, updateDraft } from "./mentions";
+import { activeMention, draftMentionRanges, insertMention, mentionCandidates, updateDraft } from "./mentions";
 import type { MentionDraft } from "./mentions";
 import { ServerAvatar } from "./server-avatar";
 
@@ -13,15 +13,40 @@ type Props = Omit<ComponentPropsWithoutRef<"textarea">, "value" | "onChange" | "
   focusOnMount?: boolean;
 };
 
-export function MentionTextarea({ value, members, onValueChange, inputRef, focusOnMount, onKeyDown, ...props }: Props) {
+function syncHighlightLayer(textarea: HTMLTextAreaElement | null, layer: HTMLDivElement | null) {
+  if (!textarea || !layer) return;
+  layer.style.width = `${textarea.clientWidth + textarea.clientLeft * 2}px`;
+  layer.style.height = `${textarea.clientHeight + textarea.clientTop * 2}px`;
+  layer.scrollTop = textarea.scrollTop;
+  layer.scrollLeft = textarea.scrollLeft;
+}
+
+export function MentionTextarea({ value, members, onValueChange, inputRef, focusOnMount, onKeyDown, onScroll, ...props }: Props) {
   const ownInput = useRef<HTMLTextAreaElement>(null);
   const input = inputRef ?? ownInput;
+  const highlightLayer = useRef<HTMLDivElement>(null);
   const listId = useId();
   const selectedNode = useRef<HTMLLIElement>(null);
   const nextCursor = useRef<number | null>(null);
   const [cursor, setCursor] = useState<number>();
   const [selected, setSelected] = useState(0);
   const [dismissed, setDismissed] = useState(false);
+  const directory = useMemo(() => new Map(members.flatMap((member) =>
+    member.nickname ? [[member.nickname.toLowerCase(), member] as const] : [],
+  )), [members]);
+  const highlights = useMemo(() => draftMentionRanges(value, directory), [value, directory]);
+
+  useLayoutEffect(() => {
+    syncHighlightLayer(input.current, highlightLayer.current);
+  }, [input, value]);
+
+  useEffect(() => {
+    const textarea = input.current;
+    if (!textarea) return;
+    const observer = new ResizeObserver(() => syncHighlightLayer(textarea, highlightLayer.current));
+    observer.observe(textarea);
+    return () => observer.disconnect();
+  }, [input]);
 
   const query = props.disabled || props.readOnly || dismissed || cursor === undefined
     ? undefined : activeMention(value.text, cursor);
@@ -111,30 +136,46 @@ export function MentionTextarea({ value, members, onValueChange, inputRef, focus
           </ul>
         </div>
       )}
-      <textarea
-        {...props}
-        ref={input}
-        value={value.text}
-        aria-autocomplete="list"
-        aria-controls={options.length > 0 ? listId : undefined}
-        aria-activedescendant={options.length > 0 ? `${listId}-${current}` : undefined}
-        onChange={(event) => {
-          setSelected(0);
-          setDismissed(false);
-          setCursor(event.currentTarget.selectionStart);
-          onValueChange(updateDraft(value, event.currentTarget.value, event.currentTarget.selectionStart));
-        }}
-        onSelect={(event) => {
-          const { selectionStart, selectionEnd } = event.currentTarget;
-          const next = selectionStart === selectionEnd ? selectionStart : undefined;
-          if (next === cursor) return;
-          setCursor(next);
-          setSelected(0);
-          setDismissed(false);
-        }}
-        onBlur={() => setCursor(undefined)}
-        onKeyDown={handleKey}
-      />
+      <div className="mention-input">
+        <div className="mention-highlight-layer" ref={highlightLayer} aria-hidden="true">
+          {highlights.map(({ start, end }, index) => (
+            <Fragment key={start}>
+              {value.text.slice(highlights[index - 1]?.end ?? 0, start)}
+              <mark>{value.text.slice(start, end)}</mark>
+            </Fragment>
+          ))}
+          {value.text.slice(highlights.at(-1)?.end ?? 0)}
+          {value.text.endsWith("\n") && "\u200b"}
+        </div>
+        <textarea
+          {...props}
+          ref={input}
+          value={value.text}
+          aria-autocomplete="list"
+          aria-controls={options.length > 0 ? listId : undefined}
+          aria-activedescendant={options.length > 0 ? `${listId}-${current}` : undefined}
+          onChange={(event) => {
+            setSelected(0);
+            setDismissed(false);
+            setCursor(event.currentTarget.selectionStart);
+            onValueChange(updateDraft(value, event.currentTarget.value, event.currentTarget.selectionStart));
+          }}
+          onSelect={(event) => {
+            const { selectionStart, selectionEnd } = event.currentTarget;
+            const next = selectionStart === selectionEnd ? selectionStart : undefined;
+            if (next === cursor) return;
+            setCursor(next);
+            setSelected(0);
+            setDismissed(false);
+          }}
+          onBlur={() => setCursor(undefined)}
+          onKeyDown={handleKey}
+          onScroll={(event) => {
+            syncHighlightLayer(event.currentTarget, highlightLayer.current);
+            onScroll?.(event);
+          }}
+        />
+      </div>
     </div>
   );
 }

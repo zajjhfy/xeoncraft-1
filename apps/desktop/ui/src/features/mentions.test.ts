@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeMention, draftBody, draftFromBody, insertMention, mentionCandidates, messageParts, updateDraft } from "./mentions";
+import { activeMention, draftBody, draftFromBody, draftMentionRanges, insertMention, mentionCandidates, messageParts, updateDraft } from "./mentions";
 
 const lena = { id: "1", nickname: "lena_01", display_name: "Лена Смирнова" };
 const misha = { id: "2", nickname: "mihail", display_name: "Миша" };
@@ -38,6 +38,18 @@ describe("mentions", () => {
     expect(draftBody(updateDraft(draft, "@Лена Смирнова", "@Лена Смирнова".length))).toBe("@lena_01");
     expect(draftBody(updateDraft(draft, "Да, " + draft.text, 4))).toBe("Да, @lena_01 @mihail");
     expect(draftBody(updateDraft(draft, "@Лена @Лена Смирнова", 5))).toBe("@Лена @mihail");
+  });
+
+  it("finds selected and typed draft mentions without highlighting nicknames in URLs", () => {
+    const directory = new Map(members.map((member) => [member.nickname, member]));
+    const text = "@Лена, @MIHAIL https://example.test/@mihail @unknown";
+    const { draft } = insertMention({ text, mentions: [] }, { start: 0, end: 5 }, lena);
+    const highlighted = draftMentionRanges(draft, directory)
+      .map(({ start, end }) => draft.text.slice(start, end));
+    expect(highlighted).toEqual(["@Лена Смирнова", "@MIHAIL"]);
+    const prefix = "Привет! ";
+    const shifted = updateDraft(draft, prefix + draft.text, prefix.length);
+    expect(draftMentionRanges(shifted, directory)[0].start).toBe(prefix.length);
   });
 
   it("renders a saved mention with the current pseudonym and leaves unknown nicks and email intact", () => {

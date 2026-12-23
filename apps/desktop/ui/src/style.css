@@ -1371,14 +1371,19 @@ button.chat-reply:hover { color: var(--server-text); }
 }
 .chat-composer-reply span { flex: 1; }
 .chat-edit { display: grid; gap: 6px; margin-top: 5px; }
+.chat-edit .mention-input {
+  border-radius: 8px;
+  background: var(--server-surface);
+}
+.chat-edit :is(textarea, .mention-highlight-layer) {
+  padding: 8px;
+  border: 1px solid var(--server-border);
+  border-radius: 8px;
+}
 .chat-edit textarea {
   min-width: 0;
   max-height: 25vh;
   resize: vertical;
-  padding: 8px;
-  border: 1px solid var(--server-border);
-  border-radius: 8px;
-  background: var(--server-surface);
   color: var(--server-text);
 }
 .chat-edit-actions { display: flex; justify-content: flex-end; gap: 6px; }
@@ -1502,7 +1507,33 @@ button.chat-reply:hover { color: var(--server-text); }
 }
 .chat-composer-field:focus-within { border-color: #546849; }
 .mention-field { position: relative; flex: 1; min-width: 0; }
-.mention-field > textarea { display: block; width: 100%; }
+.mention-input { position: relative; }
+.mention-input > textarea {
+  position: relative;
+  display: block;
+  width: 100%;
+  background: transparent;
+}
+.mention-highlight-layer {
+  position: absolute;
+  inset: 0 auto auto 0;
+  overflow: hidden;
+  color: transparent;
+  pointer-events: none;
+}
+.mention-input :is(textarea, .mention-highlight-layer) {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.mention-highlight-layer mark {
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--server-accent) 24%, transparent);
+  color: inherit;
+}
+.chat-edit .mention-highlight-layer { border-color: transparent; }
+@media (forced-colors: active) {
+  .mention-highlight-layer { display: none; }
+}
 .mention-popup {
   position: absolute;
   z-index: 4;
@@ -1521,6 +1552,10 @@ button.chat-reply:hover { color: var(--server-text); }
 .mention-popup li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; }
 .mention-popup .server-avatar { --avatar-size: 24px; flex: none; font-size: 12px; }
 .mention-popup li[aria-selected="true"], .mention-popup li:hover { background: var(--server-selected); }
+.chat-composer :is(textarea, .mention-highlight-layer) {
+  padding: 7px 1px;
+  font-size: 14px;
+}
 .chat-composer textarea {
   flex: 1;
   width: 100%;
@@ -1529,9 +1564,7 @@ button.chat-reply:hover { color: var(--server-text); }
   max-height: 25vh;
   field-sizing: content;
   resize: none;
-  padding: 7px 1px;
   color: var(--server-text);
-  font-size: 14px;
   outline: none;
 }
 .chat-composer textarea::placeholder { color: var(--server-muted); }

@@ -1,4 +1,5 @@
 import type { AccountProfile, MemberSummary, Message } from "../generated/protocol";
+import { splitMessageLinks } from "./message-links";
 
 const mentionQuery = /(?<![\p{L}\p{M}\p{N}_@])@([^@\r\n]*)$/u;
 const mentionToken = /(?<![\p{L}\p{M}\p{N}_@])@([a-z0-9_]{3,32})(?![\p{L}\p{M}\p{N}_])/giu;
@@ -74,6 +75,27 @@ export function draftBody(draft: MentionDraft): string {
     end = mention.end;
   }
   return body + draft.text.slice(end);
+}
+
+export function draftMentionRanges(draft: MentionDraft, directory: ReadonlyMap<string, MemberSummary>) {
+  const ranges = draft.mentions.map(({ start, end }) => ({ start, end }));
+  let offset = 0;
+  for (const part of splitMessageLinks(draft.text)) {
+    if (typeof part === "string") {
+      for (const match of part.matchAll(mentionToken)) {
+        const start = offset + match.index;
+        const end = start + match[0].length;
+        if (directory.has(match[1].toLowerCase())
+          && !draft.mentions.some((mention) => start < mention.end && mention.start < end)) {
+          ranges.push({ start, end });
+        }
+      }
+      offset += part.length;
+    } else {
+      offset += part.text.length;
+    }
+  }
+  return ranges.sort((a, b) => a.start - b.start);
 }
 
 export function draftFromBody(body: string, directory: ReadonlyMap<string, MemberSummary>): MentionDraft {
