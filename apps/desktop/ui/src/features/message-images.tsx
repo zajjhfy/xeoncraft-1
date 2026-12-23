@@ -1,5 +1,6 @@
 import { Copy, Download, ImageIcon, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { messageImageTypes } from "../api/client";
 import { Button } from "../components/ui/button";
 import { MAX_MESSAGE_IMAGE_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_IMAGES_BYTES } from "../generated/protocol";
@@ -51,6 +52,8 @@ export function DraftImagePreview({ image, disabled, remove }: {
   remove: () => void;
 }) {
   const preview = useRef<HTMLImageElement>(null);
+  const [viewerUrl, setViewerUrl] = useState<string>();
+  const size = formatDraftImageSize(image.file.size);
   useEffect(() => {
     const url = URL.createObjectURL(image.file);
     if (preview.current) preview.current.src = url;
@@ -58,16 +61,31 @@ export function DraftImagePreview({ image, disabled, remove }: {
   }, [image.file]);
   return (
     <li className="draft-image">
-      <img ref={preview} alt="" />
+      <button type="button" className="draft-image-open" aria-haspopup="dialog"
+        aria-label={`Открыть изображение ${image.file.name}`}
+        onClick={() => { if (preview.current?.src) setViewerUrl(preview.current.src); }}>
+        <img ref={preview} alt="" />
+      </button>
       <div className="draft-image-footer">
         <div className="draft-image-details">
           <strong className="truncate" title={image.file.name}>{image.file.name}</strong>
-          <small title={`${image.file.size} байт`}>{formatDraftImageSize(image.file.size)}</small>
+          <small title={`${image.file.size} байт`}>{size}</small>
         </div>
         <Button variant="ghost" aria-label={`Убрать ${image.file.name}`} title="Убрать изображение" disabled={disabled} onClick={remove}>
           <Trash2 size={15} aria-hidden="true" />
         </Button>
       </div>
+      {viewerUrl && (
+        <ImageViewer label={image.file.name} url={viewerUrl} onClose={() => setViewerUrl(undefined)}
+          header={(
+            <div className="chat-image-sender draft-image-viewer-details">
+              <div className="min-w-0">
+                <strong title={image.file.name}>{image.file.name}</strong>
+                <small>{size}</small>
+              </div>
+            </div>
+          )} />
+      )}
     </li>
   );
 }
@@ -163,7 +181,7 @@ function ChatImage({ image, index, profile, token, maxHeight, author, createdAt 
           : <><ImageIcon size={20} aria-hidden="true" />{failed && <span>Повторить загрузку</span>}</>}
       </button>
       {url && dialogOpen && (
-        <ImageViewer label={label} url={url} imageId={image.id}
+        <ChatImageViewer label={label} url={url} imageId={image.id}
           profile={profile} token={token}
           author={author} createdAt={createdAt} onClose={() => setDialogOpen(false)} />
       )}
@@ -216,7 +234,7 @@ export function downloadChatImage(profile: ServerProfile, token: string, id: str
   return withChatImage(profile, token, id, (blob) => saveChatImage(id, blob));
 }
 
-function ImageViewer({ label, url, profile, token, imageId, author, createdAt, onClose }: ImageSender & {
+function ChatImageViewer({ label, url, profile, token, imageId, author, createdAt, onClose }: ImageSender & {
   label: string;
   url: string;
   profile: ServerProfile;
@@ -224,14 +242,9 @@ function ImageViewer({ label, url, profile, token, imageId, author, createdAt, o
   imageId: string;
   onClose: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [copying, setCopying] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState("");
-
-  useEffect(() => {
-    if (dialog.current && !dialog.current.open) dialog.current.showModal();
-  }, []);
 
   async function copy() {
     setCopying(true);
@@ -260,6 +273,45 @@ function ImageViewer({ label, url, profile, token, imageId, author, createdAt, o
   }
 
   return (
+    <ImageViewer label={label} url={url} onClose={onClose} feedback={feedback}
+      header={(
+        <div className="chat-image-sender">
+          <ServerAvatar user={author} />
+          <div className="min-w-0">
+            <strong title={author.display_name}>{author.display_name}</strong>
+            <time dateTime={createdAt}>{imageDate.format(new Date(createdAt))}</time>
+          </div>
+        </div>
+      )}
+      actions={(
+        <>
+          <Button variant="ghost" aria-label="Копировать изображение" title="Копировать изображение"
+            disabled={copying} onClick={() => void copy()}>
+            <Copy size={18} aria-hidden="true" />
+          </Button>
+          <Button variant="ghost" aria-label="Скачать изображение" title="Скачать изображение"
+            disabled={saving} onClick={() => void download()}>
+            <Download size={18} aria-hidden="true" />
+          </Button>
+        </>
+      )} />
+  );
+}
+
+function ImageViewer({ label, url, header, actions, feedback, onClose }: {
+  label: string;
+  url: string;
+  header: ReactNode;
+  actions?: ReactNode;
+  feedback?: string;
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (dialog.current && !dialog.current.open) dialog.current.showModal();
+  }, []);
+
+  return (
     <dialog ref={dialog} className="chat-image-dialog" aria-label={label}
       onClose={onClose}
       onContextMenu={(event) => {
@@ -269,22 +321,9 @@ function ImageViewer({ label, url, profile, token, imageId, author, createdAt, o
       onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
       onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
       <header className="chat-image-viewer-header">
-        <div className="chat-image-sender">
-          <ServerAvatar user={author} />
-          <div className="min-w-0">
-            <strong title={author.display_name}>{author.display_name}</strong>
-            <time dateTime={createdAt}>{imageDate.format(new Date(createdAt))}</time>
-          </div>
-        </div>
+        {header}
         <div className="chat-image-viewer-actions">
-          <Button variant="ghost" aria-label="Копировать изображение" title="Копировать изображение"
-            disabled={copying} onClick={() => void copy()}>
-            <Copy size={18} aria-hidden="true" />
-          </Button>
-          <Button variant="ghost" aria-label="Скачать изображение" title="Скачать изображение"
-            disabled={saving} onClick={() => void download()}>
-            <Download size={18} aria-hidden="true" />
-          </Button>
+          {actions}
           <Button variant="ghost" aria-label="Закрыть изображение" title="Закрыть изображение"
             onClick={() => dialog.current?.close()}>
             <X size={20} aria-hidden="true" />
@@ -295,7 +334,7 @@ function ImageViewer({ label, url, profile, token, imageId, author, createdAt, o
         onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
         <img src={url} alt={label} />
       </div>
-      <p className="chat-image-viewer-status" role="status">{feedback}</p>
+      {actions && <p className="chat-image-viewer-status" role="status">{feedback}</p>}
     </dialog>
   );
 }
