@@ -15,6 +15,13 @@ export function canEditMessage(message: Message, selfId?: string): boolean {
   return selfId !== undefined && message.author.id === selfId;
 }
 
+export function continuesMessageGroup(message: Message, previous: Message | undefined): boolean {
+  if (!previous || message.kind === "pin_notice" || previous.kind === "pin_notice"
+    || message.reply_to || previous.author.id !== message.author.id) return false;
+  const gap = Date.parse(message.created_at) - Date.parse(previous.created_at);
+  return gap >= 0 && gap < 10 * 60 * 1000;
+}
+
 export function canDeleteMessage(message: Message, selfId?: string, selfRole?: Role): boolean {
   return selfId !== undefined && (message.author.id === selfId || selfRole === "admin" || selfRole === "founder");
 }

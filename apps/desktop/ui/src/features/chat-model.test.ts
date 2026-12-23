@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MAX_MESSAGE_BODY_BYTES } from "../generated/protocol";
 import type { Message } from "../generated/protocol";
-import { applyMessageChange, canSendMessage, mergeMessages, messageAttempt, messageBytes } from "./chat-model";
+import { applyMessageChange, canSendMessage, continuesMessageGroup, mergeMessages, messageAttempt, messageBytes } from "./chat-model";
 
 function message(seq: string, body = seq): Message {
   return {
@@ -11,6 +11,17 @@ function message(seq: string, body = seq): Message {
 }
 
 describe("text channels", () => {
+  it("groups only consecutive messages by the same author less than ten minutes apart", () => {
+    const previous = message("1");
+    const next = { ...message("2"), created_at: "2026-12-13T10:09:59.999Z" };
+    expect(continuesMessageGroup(next, previous)).toBe(true);
+    expect(continuesMessageGroup(next, undefined)).toBe(false);
+    expect(continuesMessageGroup(next, { ...previous, author: { ...previous.author, id: "another" } })).toBe(false);
+    expect(continuesMessageGroup(next, { ...previous, kind: "pin_notice" })).toBe(false);
+    expect(continuesMessageGroup({ ...next, created_at: "2026-12-13T10:10:00Z" }, previous)).toBe(false);
+    expect(continuesMessageGroup({ ...next, reply_to: { id: "1", status: "deleted" } }, previous)).toBe(false);
+  });
+
   it("counts UTF-8 bytes and rejects Unicode whitespace-only bodies", () => {
     const body = "🦀".repeat(MAX_MESSAGE_BODY_BYTES / 4);
     expect(messageBytes(body)).toBe(MAX_MESSAGE_BODY_BYTES);

@@ -8,7 +8,7 @@ import { showToast } from "../components/ui/toast";
 import { MAX_CHANNEL_PINS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_REACTIONS } from "../generated/protocol";
 import type { Channel, MemberSummary, Message, MessagePage, SendMessageRequest, ServerProfile } from "../generated/protocol";
 import { ChannelTimeline } from "./channel-timeline";
-import { applyMessageChange, applyPinChange, canDeleteMessage, canEditMessage, canSendMessage, canUnpinMessage, mergeMessages, messageAttempt, messageBytes } from "./chat-model";
+import { applyMessageChange, applyPinChange, canDeleteMessage, canEditMessage, canSendMessage, canUnpinMessage, continuesMessageGroup, mergeMessages, messageAttempt, messageBytes } from "./chat-model";
 import type { MessageChange } from "./chat-model";
 import type { ChatNotifications } from "./chat-notifications";
 import { DeleteMessageDialog } from "./delete-message-dialog";
@@ -916,7 +916,9 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
               const pinLabel = pinned ? "Открепить" : "Закрепить";
               const created = new Date(message.created_at);
               const day = date.format(created);
-              const sameDay = index > 0 && date.format(new Date(messages[index - 1].created_at)) === day;
+              const previous = messages[index - 1];
+              const sameDay = previous && date.format(new Date(previous.created_at)) === day;
+              const compact = sameDay && continuesMessageGroup(message, previous);
               const dateLabel = !sameDay && <p className="chat-day">{day === today ? `Сегодня, ${dayAndMonth.format(created)}` : day}</p>;
               const unreadDivider = message.id === unreadAnchor.messageId && (
                 <div
@@ -984,7 +986,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                   {unreadDivider}
                   <article
                     id={`message-${message.id}`}
-                    className={mentioned ? "chat-message chat-message-mentioned" : "chat-message"}
+                    className={`chat-message${compact ? " chat-message-compact" : ""}${mentioned ? " chat-message-mentioned" : ""}`}
                     tabIndex={-1}
                     onContextMenu={(event) => {
                       const imageId = event.target instanceof Element
@@ -1006,24 +1008,37 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                         <span><strong>{resolveAuthor(reply.author).display_name}</strong> {reply.body.trim() || "Изображение"}</span>
                       </button>
                     )}
-                    <button type="button" className="profile-avatar-button" aria-haspopup="dialog"
-                      aria-label={`Открыть профиль ${author.display_name}`}
-                      onClick={(event) => openProfile(author.id, event.currentTarget)}>
-                      <ServerAvatar user={author} />
-                    </button>
-                    <div>
-                      <div className="chat-message-meta">
-                        {mentioned && <span className="sr-only">Вас упомянули</span>}
-                        <strong>
-                          <button type="button" className="profile-name-button" aria-haspopup="dialog"
-                            onClick={(event) => openProfile(author.id, event.currentTarget)}>
-                            {author.display_name}
-                          </button>
-                        </strong>
-                        <time dateTime={message.created_at} title={day}>{time.format(created)}</time>
-                        {message.edited_at && <span className="chat-message-edited">(изменено)</span>}
-                        {pinned && <span className="chat-pin-label"><Pin size={12} aria-hidden="true" />Закреплено</span>}
-                      </div>
+                    {compact ? (
+                      <time className="chat-message-hover-time" dateTime={message.created_at} title={day}>
+                        {time.format(created)}
+                      </time>
+                    ) : (
+                      <button type="button" className="profile-avatar-button" aria-haspopup="dialog"
+                        aria-label={`Открыть профиль ${author.display_name}`}
+                        onClick={(event) => openProfile(author.id, event.currentTarget)}>
+                        <ServerAvatar user={author} />
+                      </button>
+                    )}
+                    <div className="chat-message-body">
+                      {mentioned && <span className="sr-only">Вас упомянули</span>}
+                      {compact && <span className="sr-only">{author.display_name}</span>}
+                      {(!compact || message.edited_at || pinned) && (
+                        <div className="chat-message-meta">
+                          {!compact && (
+                            <>
+                              <strong>
+                                <button type="button" className="profile-name-button" aria-haspopup="dialog"
+                                  onClick={(event) => openProfile(author.id, event.currentTarget)}>
+                                  {author.display_name}
+                                </button>
+                              </strong>
+                              <time dateTime={message.created_at} title={day}>{time.format(created)}</time>
+                            </>
+                          )}
+                          {message.edited_at && <span className="chat-message-edited">(изменено)</span>}
+                          {pinned && <span className="chat-pin-label"><Pin size={12} aria-hidden="true" />Закреплено</span>}
+                        </div>
+                      )}
                       {edit ? (
                         <form className="chat-edit" onSubmit={(event) => {
                           event.preventDefault();
