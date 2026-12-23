@@ -1,9 +1,10 @@
 import { ArrowUpRight, CornerDownRight, Pin, PinOff, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Button } from "../components/ui/button";
-import type { AccountProfile, MemberSummary, Message } from "../generated/protocol";
+import type { AccountProfile, MemberSummary, Message, ServerProfile } from "../generated/protocol";
 import { canUnpinMessage } from "./chat-model";
 import { MentionText } from "./mention-text";
+import { ChatImages } from "./message-images";
 import { ServerAvatar } from "./server-avatar";
 import type { OpenProfile } from "./profile-dialog";
 
@@ -21,6 +22,8 @@ function resolveUser(
 export function PinnedMessagesPopover({
   id,
   pins,
+  profile,
+  token,
   loading,
   error,
   disabled,
@@ -36,6 +39,8 @@ export function PinnedMessagesPopover({
 }: {
   id: string;
   pins: readonly Message[];
+  profile: ServerProfile;
+  token: string;
   loading: boolean;
   error: string;
   disabled: boolean;
@@ -143,11 +148,12 @@ export function PinnedMessagesPopover({
                         {message.edited_at && <span className="chat-message-edited">(изменено)</span>}
                       </div>
                     </div>
-                    <p className="pin-card-text">
-                      {message.body.trim()
-                        ? <MentionText body={message.body} directory={mentionsByNickname} openProfile={openProfile} />
-                        : "Изображение"}
-                    </p>
+                    {message.body.trim() && (
+                      <p className="pin-card-text">
+                        <MentionText body={message.body} directory={mentionsByNickname} openProfile={openProfile} />
+                      </p>
+                    )}
+                    <ChatImages images={message.images} profile={profile} token={token} />
                     <footer className="pin-card-footer">
                       {pinnedBy && (
                         <span className="pin-card-by" title={pinnedBy.display_name}>

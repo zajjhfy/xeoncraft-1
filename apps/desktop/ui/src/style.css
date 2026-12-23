@@ -1654,6 +1654,7 @@ button.chat-reply:hover { color: var(--server-text); }
   margin-top: 6px;
 }
 .chat-image-grid[data-single="true"] { max-width: 380px; }
+.pin-card .chat-image-grid { margin-bottom: 6px; }
 .chat-image {
   display: grid;
   place-content: center;
@@ -2142,7 +2143,6 @@ button.chat-reply:hover { color: var(--server-text); }
 }
 .settings-profile-form footer button { font-family: "Golos Text", system-ui, sans-serif; }
 .settings-option-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
-.settings-options legend { margin-bottom: 8px; color: var(--server-body); font-size: 13px; font-weight: 550; }
 .theme-options button { min-height: 50px; justify-content: flex-start; }
 .theme-options button span { width: 24px; height: 24px; flex: none; border: 1px solid var(--server-border); border-radius: 8px; background: var(--server-raised); }
 .theme-options button[aria-pressed="true"] span { border-color: var(--server-accent); }

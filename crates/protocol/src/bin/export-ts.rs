@@ -17,9 +17,10 @@ use protocol::messages::{
     SetMessageReactionRequest, UpdateMessageRequest,
 };
 use protocol::native::{
-    BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, ServerProfile, SetupInfo,
-    TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT, TrayMicrophone, UPDATE_PROGRESS_EVENT,
-    UpdateCheckResult, UpdateInfo, UpdateProgress, UpdateStage, VoiceShortcuts,
+    BackgroundInfo, CHECK_UPDATES_EVENT, DesktopBootstrap, LEAVE_VOICE_EVENT, NativeError,
+    ProbeResult, ServerProfile, SetupInfo, TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT, TrayVoice,
+    UPDATE_PROGRESS_EVENT, UpdateCheckResult, UpdateInfo, UpdateProgress, UpdateStage,
+    VoiceShortcuts,
 };
 use protocol::realtime::{
     ActivityMode, ClientFrame, HEARTBEAT_SECONDS, PROTOCOL_CLOSED, PublicActivity, SESSION_CLOSED,
@@ -111,10 +112,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         declaration::<DesktopBootstrap>(),
         format!("export const TOGGLE_MICROPHONE_EVENT = {TOGGLE_MICROPHONE_EVENT:?};"),
         format!("export const TOGGLE_DEAFEN_EVENT = {TOGGLE_DEAFEN_EVENT:?};"),
+        format!("export const LEAVE_VOICE_EVENT = {LEAVE_VOICE_EVENT:?};"),
+        format!("export const CHECK_UPDATES_EVENT = {CHECK_UPDATES_EVENT:?};"),
         format!("export const UPDATE_PROGRESS_EVENT = {UPDATE_PROGRESS_EVENT:?};"),
         declaration::<VoiceShortcuts>(),
         declaration::<BackgroundInfo>(),
-        declaration::<TrayMicrophone>(),
+        declaration::<TrayVoice>(),
         declaration::<UpdateInfo>(),
         declaration::<UpdateCheckResult>(),
         declaration::<UpdateStage>(),

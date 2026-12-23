@@ -2,6 +2,7 @@ import { ArrowDownToLine, CheckCircle2, Loader2, RefreshCw, X } from "lucide-rea
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Button } from "../components/ui/button";
 import { showToast } from "../components/ui/toast";
+import { onCheckUpdates } from "../native/desktop";
 import { formatUpdateBytes } from "./app-updater";
 import type { AppUpdater } from "./app-updater";
 
@@ -15,6 +16,26 @@ function status(updater: AppUpdater) {
     case "checking": return "Проверка…";
     default: return "Доступно обновление";
   }
+}
+
+export function useTrayUpdateCheck(updater: AppUpdater, webview: "main" | "setup", openSettings: () => void) {
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void onCheckUpdates(() => {
+      if (!active) return;
+      updater.closeMenu();
+      openSettings();
+      void updater.check();
+    }, webview).then((remove) => {
+      if (active) unlisten = remove;
+      else remove();
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [updater, webview, openSettings]);
 }
 
 export function UpdateCenter({ updater }: { updater: AppUpdater }) {

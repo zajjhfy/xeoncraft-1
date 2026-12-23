@@ -18,7 +18,7 @@ import { MessageContextMenu, shouldOpenMessageContextMenu } from "./message-cont
 import type { MessageContextMenuState } from "./message-context-menu";
 import { draftBody, draftFromBody, mentionsUser, replaceDraft } from "./mentions";
 import type { MentionDraft } from "./mentions";
-import { ChatImage, checkImageFiles, DraftImagePreview, encodeImage, imageFileAccept } from "./message-images";
+import { ChatImages, checkImageFiles, DraftImagePreview, encodeImage, imageFileAccept } from "./message-images";
 import type { DraftImage } from "./message-images";
 import { PinnedMessagesPopover } from "./pinned-messages-popover";
 import { formatUnreadCount } from "./read-states";
@@ -835,6 +835,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
             {active && pinsOpen && (
               <PinnedMessagesPopover
                 id={`channel-pins-${channel.id}`} pins={pins} loading={pinsLoading} error={pinActionError || pinsError}
+                profile={profile} token={token}
                 disabled={disabled} unpinningIds={busyIds} canJump={!!history && !loadingEarlier}
                 members={members} mentionsByNickname={mentionsByNickname} self={self}
                 onJump={(id) => jumpToMessage(id, true)} onUnpin={(message) => togglePin(message, setPinActionError)}
@@ -1046,13 +1047,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                           <MentionText body={message.body} directory={mentionsByNickname} openProfile={openProfile} />
                         </p>
                       )}
-                      {!!message.images?.length && (
-                        <div className="chat-image-grid" data-single={message.images.length === 1}>
-                          {message.images.map((image, index) => (
-                            <ChatImage key={image.id} image={image} index={index} profile={profile} token={token} />
-                          ))}
-                        </div>
-                      )}
+                      <ChatImages images={message.images} profile={profile} token={token} />
                       {!!message.reactions?.length && (
                         <div className="chat-reactions" role="group" aria-label="Реакции">
                           {message.reactions.map(({ emoji, user_ids }) => {

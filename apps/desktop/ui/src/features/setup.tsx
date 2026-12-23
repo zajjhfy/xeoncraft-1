@@ -1,12 +1,13 @@
 import { ArrowRight, Hash, Settings, ShieldCheck, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import serverMark from "../assets/xeoncraft-mark.svg?no-inline";
 import { Button } from "../components/ui/button";
 import type { ProbeResult, SetupInfo } from "../generated/protocol";
 import { activateServer, cancelSwitch, nativeMessage, probeServer, setupInfo } from "../native/desktop";
 import type { AppUpdater } from "./app-updater";
-import { UpdateCompactBanner } from "./update-controls";
+import { SettingsDialog } from "./settings-dialog";
+import { UpdateCompactBanner, useTrayUpdateCheck } from "./update-controls";
 
 type ServerChoice = "main" | "test" | "custom";
 
@@ -30,7 +31,9 @@ export function Setup({ updater }: { updater: AppUpdater }) {
   const [verified, setVerified] = useState<ProbeResult>();
   const [error, setError] = useState("");
   const [waiting, setWaiting] = useState(true);
-
+  const [updatesOpen, setUpdatesOpen] = useState(false);
+  const openUpdateSettings = useCallback(() => setUpdatesOpen(true), []);
+  useTrayUpdateCheck(updater, "setup", openUpdateSettings);
 
   useEffect(() => {
     void setupInfo().then(async (info) => {
@@ -150,6 +153,7 @@ export function Setup({ updater }: { updater: AppUpdater }) {
           </Button>
         </form>
       </section>
+      {updatesOpen && <SettingsDialog updater={updater} close={() => setUpdatesOpen(false)} />}
     </main>
   );
 }

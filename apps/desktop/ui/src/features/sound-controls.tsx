@@ -22,8 +22,7 @@ export function SoundControls({ sounds }: { sounds: SoundEffects }) {
           onChange={(event) => sounds.setMasterVolume(event.currentTarget.valueAsNumber)}
         />
       </label>
-      <fieldset className="settings-options">
-        <legend>Громкость по событиям</legend>
+      <fieldset className="settings-options" aria-label="Громкость по событиям">
         <div className="sound-list">
           {SOUND_EFFECT_ITEMS.map(({ effect, label }) => {
             const level = volumes.effects[effect];

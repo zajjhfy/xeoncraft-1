@@ -1,10 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT, UPDATE_PROGRESS_EVENT,
+  CHECK_UPDATES_EVENT, LEAVE_VOICE_EVENT, TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT, UPDATE_PROGRESS_EVENT,
 } from "../generated/protocol";
 import type {
-  BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, SetupInfo, TrayMicrophone,
+  BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, SetupInfo, TrayVoice,
   UpdateCheckResult, UpdateProgress, VoiceShortcuts,
 } from "../generated/protocol";
 
@@ -23,8 +23,8 @@ export const backgroundInfo = () => invoke<BackgroundInfo>("background_info");
 export const setVoiceShortcuts = (shortcuts: VoiceShortcuts) =>
   invoke<VoiceShortcuts>("set_voice_shortcuts", { shortcuts });
 export const systemIdle = () => invoke<boolean | null>("system_idle");
-export const hideToTray = () => invoke<void>("hide_to_tray");
-export const setTrayMicrophone = (state: TrayMicrophone) => invoke<void>("set_tray_microphone", { state });
+export const setCloseToTray = (enabled: boolean) => invoke<void>("set_close_to_tray", { enabled });
+export const setTrayVoice = (state: TrayVoice | null) => invoke<void>("set_tray_voice", { state });
 export const notifyChatMessage = (channel: string, mention: boolean) => invoke<void>("notify_chat_message", { channel, mention });
 export const appVersion = () => invoke<string>("app_version");
 export const checkUpdate = () => invoke<UpdateCheckResult>("check_update");
@@ -34,6 +34,10 @@ export const onToggleMicrophone = (toggle: () => void) =>
   listen<null>(TOGGLE_MICROPHONE_EVENT, toggle, { target: { kind: "Webview", label: "main" } });
 export const onToggleDeafen = (toggle: () => void) =>
   listen<null>(TOGGLE_DEAFEN_EVENT, toggle, { target: { kind: "Webview", label: "main" } });
+export const onLeaveVoice = (leave: () => void) =>
+  listen<null>(LEAVE_VOICE_EVENT, leave, { target: { kind: "Webview", label: "main" } });
+export const onCheckUpdates = (check: () => void, label: "main" | "setup") =>
+  listen<null>(CHECK_UPDATES_EVENT, check, { target: { kind: "Webview", label } });
 export const onUpdateProgress = (
   listener: (progress: UpdateProgress) => void,
   label: "main" | "setup" = "main",

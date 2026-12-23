@@ -56,7 +56,22 @@ export function DraftImagePreview({ image, disabled, remove }: {
   );
 }
 
-export function ChatImage({ image, index, profile, token }: {
+export function ChatImages({ images, profile, token }: {
+  images?: readonly MessageImage[];
+  profile: ServerProfile;
+  token: string;
+}) {
+  if (!images?.length) return null;
+  return (
+    <div className="chat-image-grid" data-single={images.length === 1}>
+      {images.map((image, index) => (
+        <ChatImage key={image.id} image={image} index={index} profile={profile} token={token} />
+      ))}
+    </div>
+  );
+}
+
+function ChatImage({ image, index, profile, token }: {
   image: MessageImage;
   index: number;
   profile: ServerProfile;
@@ -80,7 +95,7 @@ export function ChatImage({ image, index, profile, token }: {
     if (!tile.current) return;
     const observer = new IntersectionObserver(([entry]) => {
       setVisible(entry.isIntersecting);
-    }, { root: tile.current.closest(".chat-history"), rootMargin: "200px 0px" });
+    }, { root: tile.current.closest(".chat-history, .pins-popover-body"), rootMargin: "200px 0px" });
     observer.observe(tile.current);
     return () => observer.disconnect();
   }, []);
@@ -120,6 +135,10 @@ export function ChatImage({ image, index, profile, token }: {
       {url && (
         <dialog ref={dialog} className="chat-image-dialog" aria-label={label}
           onClose={() => setDialogOpen(false)}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
           onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
           onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
           <Button variant="ghost" aria-label="Закрыть изображение" onClick={() => dialog.current?.close()}>

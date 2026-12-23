@@ -132,13 +132,17 @@ export const TOGGLE_MICROPHONE_EVENT = "xeoncraft://toggle-microphone";
 
 export const TOGGLE_DEAFEN_EVENT = "xeoncraft://toggle-deafen";
 
+export const LEAVE_VOICE_EVENT = "xeoncraft://leave-voice";
+
+export const CHECK_UPDATES_EVENT = "xeoncraft://check-updates";
+
 export const UPDATE_PROGRESS_EVENT = "xeoncraft://update-progress";
 
 export type VoiceShortcuts = { mute: string | null, deafen: string | null, };
 
-export type BackgroundInfo = { tray_available: boolean, global_shortcuts_available: boolean, mute_shortcut: string | null, deafen_shortcut: string | null, };
+export type BackgroundInfo = { tray_available: boolean, close_to_tray: boolean, global_shortcuts_available: boolean, mute_shortcut: string | null, deafen_shortcut: string | null, };
 
-export type TrayMicrophone = { available: boolean, muted: boolean, };
+export type TrayVoice = { muted: boolean, deafened: boolean, };
 
 export type UpdateInfo = { current_version: string, version: string, notes: string | null, published_at: string | null, };
 

@@ -32,13 +32,17 @@ pub fn load(path: &Path) -> Result<Option<SavedProfile>, NativeError> {
 }
 
 pub fn save(path: &Path, profile: &SavedProfile) -> Result<(), NativeError> {
+    save_json(path, profile)
+}
+
+pub(crate) fn save_json(path: &Path, value: &impl Serialize) -> Result<(), NativeError> {
     let write = || -> io::Result<()> {
         let parent = path
             .parent()
             .ok_or_else(|| io::Error::other("missing settings directory"))?;
         fs::create_dir_all(parent)?;
         let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(temporary.as_file_mut(), profile)?;
+        serde_json::to_writer(temporary.as_file_mut(), value)?;
         temporary.write_all(b"\n")?;
         temporary.as_file().sync_all()?;
         temporary.persist(path).map_err(|error| error.error)?;

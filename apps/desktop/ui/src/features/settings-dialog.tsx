@@ -1,11 +1,11 @@
-import { ArrowDownToLine, CodeXml, Mic, Settings, Users, Volume2, X } from "lucide-react";
+import { ArrowDownToLine, CodeXml, Ellipsis, Mic, Settings, Users, Volume2, X } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
 import { HttpError } from "../api/client";
 import { Button } from "../components/ui/button";
 import { showToast } from "../components/ui/toast";
-import type { AccountProfile, UpdateProfileRequest, VoiceShortcuts } from "../generated/protocol";
-import { openDevtools } from "../native/desktop";
+import type { AccountProfile, BackgroundInfo, UpdateProfileRequest, VoiceShortcuts } from "../generated/protocol";
+import { backgroundInfo, openDevtools, setCloseToTray } from "../native/desktop";
 import type { AppUpdater } from "./app-updater";
 import { ProfileFields } from "./profile-fields";
 import { ServerAvatar } from "./server-avatar";
@@ -20,36 +20,38 @@ const sections = {
   profile: { title: "Профиль", description: "Аватар, имя, статус и описание для участников сервера", Icon: Users },
   voice: { title: "Голос", description: "Устройства ввода и вывода, громкость и шумоподавление", Icon: Mic },
   sounds: { title: "Звуки", description: "Громкость звуковых эффектов интерфейса и уведомлений", Icon: Volume2 },
-  appearance: { title: "Внешний вид", description: "Тема оформления", Icon: Settings },
+  appearance: { title: "Внешний вид", description: "Темы оформления и палитры цветов", Icon: Settings },
+  other: { title: "Прочее", description: "Прочие настройки приложения", Icon: Ellipsis },
   updates: { title: "Обновления", description: "Версия клиента и установка новых сборок", Icon: ArrowDownToLine },
-  developer: { title: "Разработчик", description: "Инспектор разметки интерфейса", Icon: CodeXml },
+  developer: { title: "Разработчик", description: "Инструменты для разработки приложения", Icon: CodeXml },
 };
 export type SettingsSection = keyof typeof sections;
 
-export function SettingsDialog({
-  user, call, view, sounds, updater, shortcuts, setShortcuts, shortcutStorageError, onShortcutRecordingChange, contrast, setContrast,
-  initialSection = "profile", onProfileSaved, close,
-}: {
+type AccountSettings = {
   user: AccountProfile;
   call: VoiceCall;
   view: ReturnType<VoiceCall["getView"]>;
   sounds: SoundEffects;
-  updater: AppUpdater;
   shortcuts: VoiceShortcuts;
   setShortcuts: (next: VoiceShortcuts) => void;
   shortcutStorageError: boolean;
   onShortcutRecordingChange: (recording: boolean) => void;
   contrast: boolean;
   setContrast: (contrast: boolean) => void;
-  initialSection?: SettingsSection;
   onProfileSaved?: (profile: AccountProfile) => void;
+};
+
+export function SettingsDialog({ account, updater, selectedSection = "updates", selectSection, close }: {
+  account?: AccountSettings;
+  updater: AppUpdater;
+  selectedSection?: SettingsSection;
+  selectSection?: (section: SettingsSection) => void;
   close: () => void;
 }) {
   const panel = useRef<HTMLDialogElement>(null);
   const insidePress = useRef(false);
-  const [selectedSection, setSection] = useState<SettingsSection>(initialSection);
-  const isFounder = user.role === "founder";
-  const section = selectedSection === "developer" && !isFounder ? "profile" : selectedSection;
+  const isFounder = account?.user.role === "founder";
+  const section = !account ? "updates" : selectedSection === "developer" && !isFounder ? "profile" : selectedSection;
   const [busy, setBusy] = useState(false);
   const [recordingShortcut, setRecordingShortcut] = useState(false);
   const updateState = useSyncExternalStore(updater.subscribe, updater.getState);
@@ -60,7 +62,7 @@ export function SettingsDialog({
 
   const handleShortcutRecording = (recording: boolean) => {
     setRecordingShortcut(recording);
-    onShortcutRecordingChange(recording);
+    account?.onShortcutRecordingChange(recording);
   };
 
   useEffect(() => {
@@ -88,11 +90,12 @@ export function SettingsDialog({
           <nav aria-label="Настройки">
             <p>Настройки</p>
             {(Object.keys(sections) as SettingsSection[]).map((id) => {
+              if (!account && id !== "updates") return null;
               if (id === "developer" && !isFounder) return null;
               const { Icon, title } = sections[id];
               return (
                 <button key={id} type="button" aria-pressed={section === id} disabled={locked}
-                  onClick={() => setSection(id)}>
+                  onClick={() => selectSection?.(id)}>
                   <Icon size={17} aria-hidden="true" />
                   <span>{title}</span>
                   {id === "updates" && hasUpdate && (
@@ -102,10 +105,12 @@ export function SettingsDialog({
               );
             })}
           </nav>
-          <div className="settings-identity">
-            <ServerAvatar user={user} />
-            <div><strong>{user.display_name}</strong><small>@{user.nickname}</small></div>
-          </div>
+          {account && (
+            <div className="settings-identity">
+              <ServerAvatar user={account.user} />
+              <div><strong>{account.user.display_name}</strong><small>@{account.user.nickname}</small></div>
+            </div>
+          )}
         </aside>
         <section className="settings-panel">
           <header className="settings-header">
@@ -114,37 +119,82 @@ export function SettingsDialog({
               onClick={() => panel.current?.close()}><X size={18} aria-hidden="true" /></Button>
           </header>
           <div className="settings-body">
-            <div className="settings-profile-tab" hidden={section !== "profile"}>
-              <EditProfile user={user} onBusy={setBusy} onProfileSaved={onProfileSaved} />
-            </div>
-            {section === "voice" && (
+            {account && (
+              <div className="settings-profile-tab" hidden={section !== "profile"}>
+                <EditProfile user={account.user} onBusy={setBusy} onProfileSaved={account.onProfileSaved} />
+              </div>
+            )}
+            {account && section === "voice" && (
               <AudioControls
-                view={view} call={call} shortcuts={shortcuts} setShortcuts={setShortcuts}
-                shortcutStorageError={shortcutStorageError}
+                view={account.view} call={account.call} shortcuts={account.shortcuts} setShortcuts={account.setShortcuts}
+                shortcutStorageError={account.shortcutStorageError}
                 onShortcutRecordingChange={handleShortcutRecording}
-                disabled={view.phase !== "idle" && view.phase !== "connected"}
+                disabled={account.view.phase !== "idle" && account.view.phase !== "connected"}
               />
             )}
-            {section === "sounds" && <SoundControls sounds={sounds} />}
-            {section === "appearance" && (
-              <fieldset className="settings-options theme-options">
-                <legend>Тема оформления</legend>
+            {account && section === "sounds" && <SoundControls sounds={account.sounds} />}
+            {account && section === "appearance" && (
+              <fieldset className="settings-options theme-options" aria-label="Тема оформления">
                 <div className="settings-option-row">
-                  <Button variant="ghost" aria-pressed={!contrast} onClick={() => setContrast(false)}>
+                  <Button variant="ghost" aria-pressed={!account.contrast} onClick={() => account.setContrast(false)}>
                     <span aria-hidden="true" />Тёмная · Лес
                   </Button>
-                  <Button variant="ghost" aria-pressed={contrast} onClick={() => setContrast(true)}>
+                  <Button variant="ghost" aria-pressed={account.contrast} onClick={() => account.setContrast(true)}>
                     <span aria-hidden="true" />Контрастная
                   </Button>
                 </div>
               </fieldset>
             )}
+            {section === "other" && <OtherControls onBusy={setBusy} />}
             {section === "updates" && <UpdateControls updater={updater} />}
             {section === "developer" && <DeveloperControls onBusy={setBusy} />}
           </div>
         </section>
       </div>
     </dialog>
+  );
+}
+
+function OtherControls({ onBusy }: { onBusy: (busy: boolean) => void }) {
+  const [background, setBackground] = useState<BackgroundInfo>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    void backgroundInfo().then(
+      (info) => { if (active) setBackground(info); },
+      () => { if (active) setError("Не удалось загрузить настройку трея."); },
+    );
+    return () => { active = false; };
+  }, []);
+
+  async function change(enabled: boolean) {
+    if (!background?.tray_available || saving) return;
+    setSaving(true);
+    onBusy(true);
+    setError("");
+    try {
+      await setCloseToTray(enabled);
+      setBackground({ ...background, close_to_tray: enabled });
+    } catch {
+      setError("Не удалось сохранить настройку трея.");
+    } finally {
+      setSaving(false);
+      onBusy(false);
+    }
+  }
+
+  return (
+    <fieldset className="settings-options" aria-label="Закрытие окна" disabled={saving || !background?.tray_available}>
+      <label className="flex items-center justify-between gap-3 text-[13px]">
+        <span>Сворачивать xeoncraft в трей при закрытии</span>
+        <input className="shrink-0 accent-[var(--server-accent)]" type="checkbox" role="switch" checked={Boolean(background?.close_to_tray)}
+          onChange={(event) => void change(event.currentTarget.checked)} />
+      </label>
+      {background && !background.tray_available && <p className="field-hint">Системный трей недоступен.</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+    </fieldset>
   );
 }
 
@@ -169,8 +219,7 @@ function DeveloperControls({ onBusy }: { onBusy: (busy: boolean) => void }) {
   }
 
   return (
-    <fieldset className="settings-options" disabled={pending}>
-      <legend>Инструменты разработчика</legend>
+    <fieldset className="settings-options" aria-label="Инструменты разработчика" disabled={pending}>
       <p className="field-hint mb-2">
         Изменение настройки перезагрузит интерфейс и завершит активный звонок.
       </p>

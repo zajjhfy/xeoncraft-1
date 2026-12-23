@@ -226,6 +226,7 @@ fn replace_inspected_view(
         .origin
         .clone();
     webview.close().map_err(|_| NativeError::Window)?;
+    background::clear_tray_voice(app);
     state.devtools_enabled = enabled;
     state.resumed_session = Some(ResumedSession { token });
     drop(state);
@@ -426,6 +427,9 @@ fn transition(
         let _ = view.close();
         return Err(NativeError::Window);
     }
+    if previous == Some(MAIN) {
+        background::clear_tray_voice(app);
+    }
     window.show().map_err(|_| NativeError::Window)?;
     let _ = view.set_focus();
     Ok(())
@@ -465,7 +469,8 @@ pub fn run() {
                     std::io::Error::other("XEON_LOCK_SERVER requires XEON_PREFILL_SERVER").into(),
                 );
             }
-            let path = app.path().app_config_dir()?.join("server-profile.json");
+            let config_dir = app.path().app_config_dir()?;
+            let path = config_dir.join("server-profile.json");
             let (saved, startup_error) = match profile::load(&path) {
                 Ok(saved) => (saved, None),
                 Err(error) => (None, Some(error)),
@@ -490,7 +495,7 @@ pub fn run() {
                 .min_inner_size(570.0, 490.0)
                 .visible(false)
                 .build()?;
-            background::setup(app);
+            background::setup(app, config_dir.join("close-to-tray.json"));
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = start(handle.clone(), saved).await {
@@ -513,8 +518,8 @@ pub fn run() {
             switch_server,
             background::background_info,
             background::set_voice_shortcuts,
-            background::hide_to_tray,
-            background::set_tray_microphone,
+            background::set_close_to_tray,
+            background::set_tray_voice,
             background::notify_chat_message,
             crate::idle::system_idle,
             updater::app_version,

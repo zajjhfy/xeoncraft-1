@@ -1,4 +1,4 @@
-import { ArrowDownToLine, ArrowRight, ChevronDown, Hash, KeyRound, LogOut, Minimize2, Plus, Search, Server, Settings, ShieldCheck, Users } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, ChevronDown, Hash, KeyRound, LogOut, Plus, Search, Server, Settings, ShieldCheck, Users } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, FormEvent, KeyboardEvent, PointerEvent } from "react";
 import serverMark from "../assets/xeoncraft-mark.svg?no-inline";
@@ -6,10 +6,10 @@ import { Button } from "../components/ui/button";
 import { HttpError, readProfile } from "../api/client";
 import { ChatConnection } from "../api/realtime";
 import type {
-  BackgroundInfo, Bootstrap, Channel, ChannelKind, RedeemRequest, ServerProfile, UpdateProfileRequest,
+  Bootstrap, Channel, ChannelKind, RedeemRequest, ServerProfile, UpdateProfileRequest,
   VoiceShortcuts,
 } from "../generated/protocol";
-import { backgroundInfo, hideToTray, nativeMessage, setVoiceShortcuts, switchServer } from "../native/desktop";
+import { nativeMessage, setVoiceShortcuts, switchServer } from "../native/desktop";
 import { visibleSelfStatus } from "./activity-status";
 import { AdminDialog } from "./admin-dialog";
 import type { AppUpdater } from "./app-updater";
@@ -35,7 +35,7 @@ import {
 import { SoundEffects } from "./sound-effects";
 import { TextChannel } from "./text-channel";
 import type { TextChannelDraft } from "./text-channel";
-import { UpdateCompactBanner, UpdateToolbarButton } from "./update-controls";
+import { UpdateCompactBanner, UpdateToolbarButton, useTrayUpdateCheck } from "./update-controls";
 import { VoiceCallScreen } from "./voice/call-screen";
 import { useVoiceRooms, VoiceCallStatus, VoiceChannels, VoiceQuickControls } from "./voice/channels";
 import { matchesShortcut, readVoiceShortcuts, saveVoiceShortcuts } from "./voice/shortcuts";
@@ -217,17 +217,21 @@ function TextChannels({ title, channels, activeId, readStates, select, disabled,
   );
 }
 
-function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide, signOut, contrast, setContrast, updater }: {
+type SettingsModal = { section: SettingsSection; anchor?: HTMLElement };
+
+function ChannelWorkspace({
+  data, profile, token, disabled, signOut, contrast, setContrast, updater, settingsModal, setSettingsModal,
+}: {
   data: Bootstrap;
   profile: ServerProfile;
   token: string;
   disabled: boolean;
-  trayAvailable?: boolean;
-  hide: () => void;
   signOut: () => void;
   contrast: boolean;
   setContrast: (contrast: boolean) => void;
   updater: AppUpdater;
+  settingsModal?: SettingsModal;
+  setSettingsModal: (next: SettingsModal | undefined) => void;
 }) {
   const expireSession = useSession((state) => state.expireSession);
   const syncUser = useSession((state) => state.syncUser);
@@ -266,7 +270,6 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
   });
   const [membersOpen, setMembersOpen] = useState(() => window.matchMedia("(min-width: 1150px)").matches);
   const [profileCard, setProfileCard] = useState<{ id: string; anchor: HTMLButtonElement }>();
-  const [settingsModal, setSettingsModal] = useState<{ anchor: HTMLButtonElement; initialSection: SettingsSection }>();
   const closeProfile = useCallback(() => setProfileCard(undefined), []);
   const openProfile: OpenProfile = (id, anchor) => {
     setProfileCard((previous) => previous?.anchor === anchor ? undefined : { id, anchor });
@@ -560,7 +563,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
               onClick={(event) => {
                 if (serverMenu.current) serverMenu.current.open = false;
                 closeProfile();
-                setSettingsModal({ anchor: event.currentTarget, initialSection: "updates" });
+                setSettingsModal({ anchor: event.currentTarget, section: "updates" });
                 if (!updateState.available) void updater.check();
               }}
             >
@@ -573,9 +576,6 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
                 closeProfile();
                 setAdminOpen(true);
               }}><ShieldCheck size={16} aria-hidden="true" />Управление сервером</Button>
-            )}
-            {trayAvailable && (
-              <Button variant="ghost" onClick={hide}><Minimize2 size={16} aria-hidden="true" />Скрыть в трей</Button>
             )}
             <Button variant="ghost" disabled={disabled} onClick={signOut}>
               <LogOut size={16} aria-hidden="true" />Выйти
@@ -643,7 +643,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
                 disabled={disabled}
                 onOpenSettings={(anchor) => {
                   closeProfile();
-                  setSettingsModal({ anchor, initialSection: "voice" });
+                  setSettingsModal({ anchor, section: "voice" });
                 }}
               />
             </div>
@@ -745,7 +745,7 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
             : undefined}
           profile={profile} token={token} connection={connection} close={closeProfile}
           settings={profileCard.id === self.id && !disabled ? () => {
-            setSettingsModal({ anchor: profileCard.anchor, initialSection: "profile" });
+            setSettingsModal({ anchor: profileCard.anchor, section: "profile" });
             closeProfile();
           } : undefined}
         />
@@ -756,23 +756,24 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
       )}
       {settingsModal && (
         <SettingsDialog
-          user={data.user} call={voice.call} view={voice.callView} sounds={sounds} updater={updater}
-          shortcuts={voiceShortcuts} setShortcuts={updateVoiceShortcuts}
-          shortcutStorageError={shortcutStorageError}
-          onShortcutRecordingChange={setRecordingShortcut}
-          contrast={contrast} setContrast={setContrast}
-          initialSection={settingsModal.initialSection}
-          onProfileSaved={(updated) => upsertMember({
-            id: updated.id,
-            display_name: updated.display_name,
-            nickname: updated.nickname,
-            avatar_id: updated.avatar_id,
-            status: updated.status ?? undefined,
-          })}
+          updater={updater} selectedSection={settingsModal.section}
+          selectSection={(section) => setSettingsModal({ ...settingsModal, section })}
+          account={{
+            user: data.user, call: voice.call, view: voice.callView, sounds,
+            shortcuts: voiceShortcuts, setShortcuts: updateVoiceShortcuts, shortcutStorageError,
+            onShortcutRecordingChange: setRecordingShortcut, contrast, setContrast,
+            onProfileSaved: (updated) => upsertMember({
+              id: updated.id,
+              display_name: updated.display_name,
+              nickname: updated.nickname,
+              avatar_id: updated.avatar_id,
+              status: updated.status ?? undefined,
+            }),
+          }}
           close={() => {
             const { anchor } = settingsModal;
             setSettingsModal(undefined);
-            anchor.focus();
+            anchor?.focus();
           }}
         />
       )}
@@ -795,8 +796,15 @@ function ChannelWorkspace({ data, profile, token, disabled, trayAvailable, hide,
 
 export function ServerScreen({ updater }: { updater: AppUpdater }) {
   const { desktop, data, token, busy, error, notice, initialize, openServer, signOut } = useSession();
-  const [background, setBackground] = useState<BackgroundInfo>();
-  const [trayError, setTrayError] = useState("");
+  const [settingsModal, setSettingsModal] = useState<SettingsModal>();
+  const openUpdateSettings = useCallback(() => {
+    const focused = document.activeElement;
+    setSettingsModal((previous) => ({
+      section: "updates",
+      anchor: previous ? previous.anchor : focused instanceof HTMLElement ? focused : undefined,
+    }));
+  }, []);
+  useTrayUpdateCheck(updater, "main", openUpdateSettings);
   const [contrast, setContrast] = useState(() => {
     try { return localStorage.getItem(themeKey) === "contrast"; }
     catch { return false; }
@@ -807,18 +815,12 @@ export function ServerScreen({ updater }: { updater: AppUpdater }) {
     catch { /* The theme is still applied for this session. */ }
   }
   useEffect(() => { void initialize(updater); }, [initialize, updater]);
-  useEffect(() => {
-    void backgroundInfo().then(setBackground).catch(() => undefined);
-  }, []);
-
-  async function hide() {
-    setTrayError("");
-    try {
-      await hideToTray();
-    } catch {
-      setTrayError("Не удалось скрыть окно в системный трей.");
-    }
-  }
+  const updateSettings = settingsModal?.section === "updates" && (
+    <SettingsDialog updater={updater} close={() => {
+      setSettingsModal(undefined);
+      settingsModal.anchor?.focus();
+    }} />
+  );
 
   if (!desktop || (token && !data)) {
     return (
@@ -835,19 +837,20 @@ export function ServerScreen({ updater }: { updater: AppUpdater }) {
             </div>
           )}
         </section>
+        {updateSettings}
       </main>
     );
   }
-  if (!data || !token) return <SignIn updater={updater} />;
+  if (!data || !token) return <><SignIn updater={updater} />{updateSettings}</>;
 
   return (
     <main className="server-page" data-theme={contrast ? "contrast" : undefined}>
       {notice && <p className="notice server-notice" role="status">{notice}</p>}
-      {trayError && <p className="error server-notice" role="alert">{trayError}</p>}
       <ChannelWorkspace
         data={data} profile={desktop.profile} token={token} disabled={busy}
-        trayAvailable={background?.tray_available} hide={hide} signOut={signOut}
+        signOut={signOut}
         contrast={contrast} setContrast={chooseTheme} updater={updater}
+        settingsModal={settingsModal} setSettingsModal={setSettingsModal}
       />
     </main>
   );

@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import type { ChatConnection } from "../../api/realtime";
 import { Button } from "../../components/ui/button";
 import type { Channel, MemberSummary, ServerProfile, VoiceSnapshot } from "../../generated/protocol";
-import { onToggleDeafen, onToggleMicrophone, setTrayMicrophone } from "../../native/desktop";
+import { onLeaveVoice, onToggleDeafen, onToggleMicrophone, setTrayVoice } from "../../native/desktop";
 import type { OpenProfile } from "../profile-dialog";
 import { ServerAvatar } from "../server-avatar";
 import { useSession } from "../session";
@@ -34,32 +34,37 @@ export function useVoiceRooms(
   }), [connection]);
   useEffect(() => {
     let active = true;
-    let unlistenMute: (() => void) | undefined;
-    let unlistenDeafen: (() => void) | undefined;
-    void onToggleMicrophone(() => { if (active) void call.toggleMute(); }).then((remove) => {
-      if (active) unlistenMute = remove;
-      else remove();
-    }).catch(() => undefined);
-    void onToggleDeafen(() => { if (active) void call.toggleDeafen(); }).then((remove) => {
-      if (active) unlistenDeafen = remove;
-      else remove();
-    }).catch(() => undefined);
+    const listeners = [
+      onToggleMicrophone(() => { if (active) void call.toggleMute(); }),
+      onToggleDeafen(() => { if (active) void call.toggleDeafen(); }),
+      onLeaveVoice(() => {
+        const { phase } = call.getView();
+        if (active && (phase === "connected" || phase === "reconnecting")) void call.leave();
+      }),
+    ];
+    const unlisten: Array<() => void> = [];
+    for (const listener of listeners) {
+      void listener.then((remove) => {
+        if (active) unlisten.push(remove);
+        else remove();
+      }).catch(() => undefined);
+    }
     const onDevicesChanged = () => { if (active) void call.refreshDevices(); };
     navigator.mediaDevices?.addEventListener?.("devicechange", onDevicesChanged);
     void call.refreshDevices();
     return () => {
       active = false;
-      unlistenMute?.();
-      unlistenDeafen?.();
+      for (const remove of unlisten) remove();
       navigator.mediaDevices?.removeEventListener?.("devicechange", onDevicesChanged);
-      void setTrayMicrophone({ available: false, muted: false }).catch(() => undefined);
+      void setTrayVoice(null).catch(() => undefined);
       void call.dispose();
     };
   }, [call]);
-  const muted = callView.muted;
+  const { phase, muted, deafened } = callView;
+  const inVoice = phase === "connected" || phase === "reconnecting";
   useEffect(() => {
-    void setTrayMicrophone({ available: true, muted }).catch(() => undefined);
-  }, [muted]);
+    void setTrayVoice(inVoice ? { muted, deafened } : null).catch(() => undefined);
+  }, [inVoice, muted, deafened]);
 
   return { call, callView, snapshot, stale: !snapshot || snapshot.stale || network !== "ready" };
 }

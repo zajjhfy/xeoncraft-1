@@ -1,9 +1,12 @@
-use crate::desktop::{MAIN, SHELL};
-use protocol::native::{
-    BackgroundInfo, NativeError, TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT, TrayMicrophone,
-    VoiceShortcuts,
+use crate::{
+    desktop::{MAIN, SETUP, SHELL},
+    profile,
 };
-use std::sync::Mutex;
+use protocol::native::{
+    BackgroundInfo, CHECK_UPDATES_EVENT, LEAVE_VOICE_EVENT, NativeError, TOGGLE_DEAFEN_EVENT,
+    TOGGLE_MICROPHONE_EVENT, TrayVoice, VoiceShortcuts,
+};
+use std::{fs, path::PathBuf, sync::Mutex};
 use tauri::{
     App, AppHandle, Emitter, EventTarget, Manager, State, Window, WindowEvent, Wry,
     menu::{Menu, MenuItem},
@@ -15,6 +18,9 @@ use tauri_plugin_notification::NotificationExt;
 const TRAY: &str = "xeoncraft";
 const SHOW: &str = "show";
 const MUTE: &str = "mute";
+const DEAFEN: &str = "deafen";
+const LEAVE_VOICE: &str = "leave-voice";
+const CHECK_UPDATES: &str = "check-updates";
 const QUIT: &str = "quit";
 
 #[derive(Default)]
@@ -24,17 +30,59 @@ struct RegisteredShortcuts {
 }
 
 pub(crate) struct Background {
-    microphone: Option<MenuItem<Wry>>,
+    tray: Option<TrayMenu>,
+    close_to_tray_path: PathBuf,
+    close_to_tray: Mutex<bool>,
     global_shortcuts_available: bool,
     shortcuts: Mutex<RegisteredShortcuts>,
 }
 
-pub(crate) fn setup(app: &App) {
-    let microphone = install_tray(app)
+struct TrayMenu {
+    menu: Menu<Wry>,
+    microphone: MenuItem<Wry>,
+    sound: MenuItem<Wry>,
+    leave: MenuItem<Wry>,
+}
+
+impl TrayMenu {
+    fn set_voice(&self, voice: Option<TrayVoice>) -> tauri::Result<()> {
+        if let Some(voice) = &voice {
+            self.microphone.set_text(if voice.muted {
+                "Включить микрофон"
+            } else {
+                "Выключить микрофон"
+            })?;
+            self.sound.set_text(if voice.deafened {
+                "Включить звук"
+            } else {
+                "Выключить звук"
+            })?;
+        }
+        for (index, item) in [&self.microphone, &self.sound, &self.leave]
+            .into_iter()
+            .enumerate()
+        {
+            let present = self.menu.get(item.id()).is_some();
+            if voice.is_some() && !present {
+                self.menu.insert(item, index + 1)?;
+            } else if voice.is_none() && present {
+                self.menu.remove(item)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn setup(app: &App, close_to_tray_path: PathBuf) {
+    let tray = install_tray(app)
         .map_err(|error| {
             eprintln!("Не удалось создать системный трей: {error}");
         })
         .ok();
+    let close_to_tray = fs::read(&close_to_tray_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok())
+        .unwrap_or_default();
     let global_shortcuts_available = install_shortcut_plugin(app.handle());
     let mut registered = RegisteredShortcuts::default();
     if global_shortcuts_available {
@@ -52,17 +100,34 @@ pub(crate) fn setup(app: &App) {
         registered.deafen = register_one(app.handle(), default_deafen);
     }
     app.manage(Background {
-        microphone,
+        tray,
+        close_to_tray_path,
+        close_to_tray: Mutex::new(close_to_tray),
         global_shortcuts_available,
         shortcuts: Mutex::new(registered),
     });
 }
 
-fn install_tray(app: &App) -> tauri::Result<MenuItem<Wry>> {
+fn install_tray(app: &App) -> tauri::Result<TrayMenu> {
     let open = MenuItem::with_id(app, SHOW, "Открыть xeoncraft", true, None::<&str>)?;
-    let microphone = MenuItem::with_id(app, MUTE, "Выключить микрофон", false, None::<&str>)?;
+    let microphone = MenuItem::with_id(app, MUTE, "Выключить микрофон", true, None::<&str>)?;
+    let sound = MenuItem::with_id(app, DEAFEN, "Выключить звук", true, None::<&str>)?;
+    let leave = MenuItem::with_id(
+        app,
+        LEAVE_VOICE,
+        "Выйти из голосового канала",
+        true,
+        None::<&str>,
+    )?;
+    let updates = MenuItem::with_id(
+        app,
+        CHECK_UPDATES,
+        "Проверить обновления",
+        true,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, QUIT, "Завершить работу", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &microphone, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &updates, &quit])?;
     let tray = TrayIconBuilder::with_id(TRAY)
         .menu(&menu)
         .tooltip("xeoncraft")
@@ -70,6 +135,17 @@ fn install_tray(app: &App) -> tauri::Result<MenuItem<Wry>> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             SHOW => show_window(app),
             MUTE => emit_voice_action(app, TOGGLE_MICROPHONE_EVENT),
+            DEAFEN => emit_voice_action(app, TOGGLE_DEAFEN_EVENT),
+            LEAVE_VOICE => emit_voice_action(app, LEAVE_VOICE_EVENT),
+            CHECK_UPDATES => {
+                show_window(app);
+                let target = if app.get_webview(MAIN).is_some() {
+                    MAIN
+                } else {
+                    SETUP
+                };
+                let _ = app.emit_to(EventTarget::webview(target), CHECK_UPDATES_EVENT, ());
+            }
             QUIT => app.exit(0),
             _ => {}
         })
@@ -90,7 +166,12 @@ fn install_tray(app: &App) -> tauri::Result<MenuItem<Wry>> {
         None => tray,
     };
     tray.build(app)?;
-    Ok(microphone)
+    Ok(TrayMenu {
+        menu,
+        microphone,
+        sound,
+        leave,
+    })
 }
 
 pub(crate) fn show_window(app: &AppHandle) {
@@ -294,11 +375,16 @@ fn emit_voice_action(app: &AppHandle, event: &str) {
 
 pub(crate) fn window_event(window: &Window, event: &WindowEvent) {
     if window.label() == SHELL
-        && matches!(event, WindowEvent::Destroyed)
+        && let WindowEvent::CloseRequested { api, .. } = event
         && let Some(background) = window.try_state::<Background>()
-        && let Some(microphone) = &background.microphone
+        && background.tray.is_some()
+        && background
+            .close_to_tray
+            .lock()
+            .is_ok_and(|enabled| *enabled)
+        && window.hide().is_ok()
     {
-        let _ = microphone.set_enabled(false);
+        api.prevent_close();
     }
 }
 
@@ -315,7 +401,11 @@ pub(crate) fn background_info(background: State<'_, Background>) -> BackgroundIn
         })
         .unwrap_or((None, None));
     BackgroundInfo {
-        tray_available: background.microphone.is_some(),
+        tray_available: background.tray.is_some(),
+        close_to_tray: background
+            .close_to_tray
+            .lock()
+            .is_ok_and(|enabled| *enabled),
         global_shortcuts_available: background.global_shortcuts_available,
         mute_shortcut,
         deafen_shortcut,
@@ -360,32 +450,34 @@ pub(crate) fn set_voice_shortcuts(
 }
 
 #[tauri::command]
-pub(crate) fn hide_to_tray(window: Window) -> Result<(), NativeError> {
-    if window.app_handle().tray_by_id(TRAY).is_none() {
-        return Err(NativeError::Window);
-    }
-    window.hide().map_err(|_| NativeError::Window)
+pub(crate) fn set_close_to_tray(
+    enabled: bool,
+    background: State<'_, Background>,
+) -> Result<(), NativeError> {
+    let mut current = background
+        .close_to_tray
+        .lock()
+        .map_err(|_| NativeError::LocalSettings)?;
+    profile::save_json(&background.close_to_tray_path, &enabled)?;
+    *current = enabled;
+    Ok(())
 }
 
 #[tauri::command]
-pub(crate) fn set_tray_microphone(
-    state: TrayMicrophone,
+pub(crate) fn set_tray_voice(
+    state: Option<TrayVoice>,
     background: State<'_, Background>,
 ) -> Result<(), NativeError> {
-    if let Some(microphone) = &background.microphone {
-        let label = if state.muted {
-            "Включить микрофон"
-        } else {
-            "Выключить микрофон"
-        };
-        microphone
-            .set_text(label)
-            .map_err(|_| NativeError::Window)?;
-        microphone
-            .set_enabled(state.available)
-            .map_err(|_| NativeError::Window)?;
+    if let Some(tray) = &background.tray {
+        tray.set_voice(state).map_err(|_| NativeError::Window)?;
     }
     Ok(())
+}
+
+pub(crate) fn clear_tray_voice(app: &AppHandle) {
+    if let Some(background) = app.try_state::<Background>() {
+        let _ = set_tray_voice(None, background);
+    }
 }
 
 #[tauri::command]

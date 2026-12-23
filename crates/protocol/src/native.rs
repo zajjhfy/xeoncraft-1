@@ -5,6 +5,8 @@ use uuid::Uuid;
 
 pub const TOGGLE_MICROPHONE_EVENT: &str = "xeoncraft://toggle-microphone";
 pub const TOGGLE_DEAFEN_EVENT: &str = "xeoncraft://toggle-deafen";
+pub const LEAVE_VOICE_EVENT: &str = "xeoncraft://leave-voice";
+pub const CHECK_UPDATES_EVENT: &str = "xeoncraft://check-updates";
 pub const UPDATE_PROGRESS_EVENT: &str = "xeoncraft://update-progress";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -70,6 +72,7 @@ pub struct VoiceShortcuts {
 #[derive(Debug, Serialize, Deserialize, TS)]
 pub struct BackgroundInfo {
     pub tray_available: bool,
+    pub close_to_tray: bool,
     pub global_shortcuts_available: bool,
     pub mute_shortcut: Option<String>,
     pub deafen_shortcut: Option<String>,
@@ -77,9 +80,9 @@ pub struct BackgroundInfo {
 
 #[derive(Debug, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-pub struct TrayMicrophone {
-    pub available: bool,
+pub struct TrayVoice {
     pub muted: bool,
+    pub deafened: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

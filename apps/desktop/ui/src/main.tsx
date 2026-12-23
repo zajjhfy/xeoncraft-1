@@ -34,10 +34,10 @@ window.addEventListener("contextmenu", (event) => {
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing UI root");
-const setup = getCurrentWebview().label === "setup";
-const updater = new AppUpdater(setup ? "setup" : "main");
+const webview = getCurrentWebview().label === "setup" ? "setup" : "main";
+const updater = new AppUpdater(webview);
 createRoot(root).render(<>
-  {setup ? <Setup updater={updater} /> : <ServerScreen updater={updater} />}
+  {webview === "setup" ? <Setup updater={updater} /> : <ServerScreen updater={updater} />}
   <UpdateCenter updater={updater} />
   <ToastViewport />
 </>);
