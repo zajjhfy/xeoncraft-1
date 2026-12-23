@@ -1,4 +1,4 @@
-import { Copy, Download, ImageIcon, X } from "lucide-react";
+import { Copy, Download, ImageIcon, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { messageImageTypes } from "../api/client";
 import { Button } from "../components/ui/button";
@@ -9,6 +9,7 @@ import { messageImageCache } from "./message-image-cache";
 import { ServerAvatar } from "./server-avatar";
 
 const imageDate = new Intl.DateTimeFormat("ru", { dateStyle: "short", timeStyle: "short" });
+const fileSize = new Intl.NumberFormat("ru", { maximumFractionDigits: 1 });
 
 export const imageFileAccept = [...messageImageTypes, ".png", ".jpeg", ".jpg", ".gif", ".webp"].join(",");
 
@@ -38,6 +39,12 @@ export function encodeImage(file: File): Promise<string> {
 
 export type DraftImage = { id: string; file: File };
 
+function formatDraftImageSize(bytes: number) {
+  if (bytes >= 1024 ** 2) return `${fileSize.format(bytes / 1024 ** 2)} МиБ`;
+  if (bytes >= 1024) return `${fileSize.format(bytes / 1024)} КиБ`;
+  return `${fileSize.format(bytes)} Б`;
+}
+
 export function DraftImagePreview({ image, disabled, remove }: {
   image: DraftImage;
   disabled: boolean;
@@ -51,11 +58,16 @@ export function DraftImagePreview({ image, disabled, remove }: {
   }, [image.file]);
   return (
     <li className="draft-image">
-      <img ref={preview} alt="" title={image.file.name} />
-      <Button variant="ghost" aria-label={`Убрать ${image.file.name}`} title="Убрать изображение" disabled={disabled} onClick={remove}>
-        <X size={14} aria-hidden="true" />
-      </Button>
-      <span className="truncate">{image.file.name}</span>
+      <img ref={preview} alt="" />
+      <div className="draft-image-footer">
+        <div className="draft-image-details">
+          <strong className="truncate" title={image.file.name}>{image.file.name}</strong>
+          <small title={`${image.file.size} байт`}>{formatDraftImageSize(image.file.size)}</small>
+        </div>
+        <Button variant="ghost" aria-label={`Убрать ${image.file.name}`} title="Убрать изображение" disabled={disabled} onClick={remove}>
+          <Trash2 size={15} aria-hidden="true" />
+        </Button>
+      </div>
     </li>
   );
 }
