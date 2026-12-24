@@ -6,6 +6,8 @@ mod idle;
 mod image_download;
 mod probe;
 mod profile;
+#[cfg(windows)]
+mod screen_share;
 mod updater;
 
 fn main() {

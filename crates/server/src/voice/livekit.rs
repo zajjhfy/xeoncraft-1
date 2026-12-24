@@ -11,6 +11,10 @@ use sha2::Sha256;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use uuid::Uuid;
 
+pub(super) fn screen_identity(session: Uuid) -> String {
+    format!("screen:{session}")
+}
+
 #[derive(Clone)]
 pub(super) struct LiveKit {
     endpoint: Url,
@@ -56,6 +60,7 @@ struct PublishedTrack {
 
 pub(super) struct VoiceSession {
     pub id: Uuid,
+    pub screen_only: bool,
     pub microphone_muted: bool,
     pub deafened: bool,
     pub screen_sharing: bool,
@@ -109,6 +114,42 @@ impl LiveKit {
         }))
     }
 
+    pub(super) fn join_screen(
+        &self,
+        channel: Uuid,
+        session: Uuid,
+        user: Uuid,
+        name: String,
+        now: i64,
+        ttl: i64,
+    ) -> String {
+        self.sign(json!({
+            "iss": &*self.key, "sub": screen_identity(session), "name": name,
+            "nbf": now, "exp": now + ttl, "metadata": user.to_string(),
+            "video": {
+                "room": channel, "roomJoin": true, "canSubscribe": false, "canPublish": true,
+                "canPublishSources": ["screen_share", "screen_share_audio"],
+                "canPublishData": false, "canUpdateOwnMetadata": false
+            }
+        }))
+    }
+
+    pub(super) async fn has_voice_participant(&self, channel: Uuid, session: Uuid) -> Result<bool> {
+        let participants = self.participants(channel).await?;
+        Ok(participants.participants.iter().any(|participant| {
+            participant.identity == session.to_string() && participant.state == "ACTIVE"
+        }))
+    }
+
+    async fn participants(&self, channel: Uuid) -> Result<Participants> {
+        self.call(
+            "ListParticipants",
+            &json!({ "room": channel }),
+            json!({ "room": channel, "roomAdmin": true }),
+        )
+        .await
+    }
+
     pub(super) async fn connected_sessions(
         &self,
         channels: &[Uuid],
@@ -132,19 +173,15 @@ impl LiveKit {
                     (id.to_string() == room.name && channels.contains(&id)).then_some(id)
                 })
                 .map(|channel| async move {
-                    let result: Participants = self
-                        .call(
-                            "ListParticipants",
-                            &json!({ "room": channel }),
-                            json!({ "room": channel, "roomAdmin": true }),
-                        )
-                        .await?;
+                    let result = self.participants(channel).await?;
                     let sessions = result
                         .participants
                         .into_iter()
                         .filter(|participant| participant.state == "ACTIVE")
                         .filter_map(|participant| {
-                            let id = Uuid::parse_str(&participant.identity).ok()?;
+                            let screen = participant.identity.strip_prefix("screen:");
+                            let id =
+                                Uuid::parse_str(screen.unwrap_or(&participant.identity)).ok()?;
                             let mut microphones = participant
                                 .tracks
                                 .iter()
@@ -156,6 +193,7 @@ impl LiveKit {
                                 .any(|track| track.source == "SCREEN_SHARE" && !track.muted);
                             Some(VoiceSession {
                                 id,
+                                screen_only: screen.is_some(),
                                 microphone_muted: microphones.peek().is_some()
                                     && microphones.all(|track| track.muted),
                                 deafened: participant
@@ -208,7 +246,7 @@ impl LiveKit {
                 json!({ "roomList": true }),
             )
             .await?;
-        let target = session.to_string();
+        let targets = [session.to_string(), screen_identity(session)];
         let streams = stream::iter(
             rooms
                 .rooms
@@ -218,19 +256,13 @@ impl LiveKit {
                     (id.to_string() == room.name && channels.contains(&id)).then_some(id)
                 })
                 .map(|channel| {
-                    let target = target.clone();
+                    let targets = &targets;
                     async move {
-                        let result: Participants = self
-                            .call(
-                                "ListParticipants",
-                                &json!({ "room": channel }),
-                                json!({ "room": channel, "roomAdmin": true }),
-                            )
-                            .await?;
+                        let result = self.participants(channel).await?;
                         let present = result
                             .participants
                             .into_iter()
-                            .any(|participant| participant.identity == target);
+                            .any(|participant| targets.contains(&participant.identity));
                         Ok::<_, anyhow::Error>(present.then_some(channel))
                     }
                 }),
@@ -239,13 +271,13 @@ impl LiveKit {
         Ok(found.into_iter().flatten().collect())
     }
 
-    pub(super) async fn remove_participant(&self, channel: Uuid, session: Uuid) -> Result<()> {
+    pub(super) async fn remove_participant(&self, channel: Uuid, identity: &str) -> Result<()> {
         let _: Value = self
             .call(
                 "RemoveParticipant",
                 &json!({
                     "room": channel,
-                    "identity": session,
+                    "identity": identity,
                 }),
                 json!({ "room": channel, "roomAdmin": true }),
             )

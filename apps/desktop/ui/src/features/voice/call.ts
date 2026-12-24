@@ -5,8 +5,9 @@ import type {
   LocalAudioTrack, LocalVideoTrack, Participant, RemoteVideoTrack,
   ScreenShareCaptureOptions, TrackPublication, TrackPublishOptions,
 } from "livekit-client";
-import { HttpError, publishVoiceDeafened, voiceToken } from "../../api/client";
+import { HttpError, publishVoiceDeafened, screenShareToken, voiceToken } from "../../api/client";
 import type { ServerProfile } from "../../generated/protocol";
+import { pickScreenShare, startScreenShare, stopScreenShare, supportsNativeScreenShare } from "../../native/desktop";
 import type { SoundPlayer } from "../sound-effects";
 import {
   audioDeviceChoices, canMixRemoteAudio, canSelectAudioOutput, DEFAULT_AUDIO_DEVICE, defaultVolumes,
@@ -79,6 +80,7 @@ type Call = {
   disconnectedIdentities: Set<string>;
   screenShareBusy: boolean;
   screenShareError?: string;
+  nativeScreenShare?: { id: string; publishing: boolean };
 };
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
@@ -86,6 +88,15 @@ const EMPTY_PARTICIPANTS: readonly RoomParticipantState[] = [];
 const EMPTY_STREAMS: readonly ScreenShareStream[] = [];
 const LOCAL_SPEAKER_KEY = "__local__";
 const DEAFENED_ATTRIBUTE = "xeoncraft.deafened";
+const SCREEN_PARTICIPANT_PREFIX = "screen:";
+
+function isScreenParticipant(participant: Participant): boolean {
+  return Boolean(participant.identity?.startsWith(SCREEN_PARTICIPANT_PREFIX));
+}
+
+function isOwnScreenParticipant(room: Room, participant: Participant): boolean {
+  return participant.identity === `${SCREEN_PARTICIPANT_PREFIX}${room.localParticipant.identity}`;
+}
 const SCREEN_SHARE_RESOLUTION = { width: 1920, height: 1080, frameRate: 30 } as const;
 const SCREEN_SHARE_CAPTURE_AUDIO: ScreenShareCaptureOptions = {
   audio: true,
@@ -459,7 +470,9 @@ export class VoiceCall {
     };
     room
       .on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
-        if (isAudioTrack(track)) audio.attach(track, participant.metadata);
+        if (isAudioTrack(track) && !isOwnScreenParticipant(room, participant)) {
+          audio.attach(track, participant.metadata);
+        }
         if (isVideoTrack(track)) {
           call.stoppedScreenTracks.delete(track);
           if (track.mediaStreamTrack) call.stoppedScreenTracks.delete(track.mediaStreamTrack);
@@ -549,7 +562,7 @@ export class VoiceCall {
         if (participant.identity) call.disconnectedIdentities.delete(participant.identity);
         this.attachParticipantListeners(call, participant, false);
         this.syncRoomState(call);
-        if (this.view.phase !== "connected") return;
+        if (this.view.phase !== "connected" || isScreenParticipant(participant)) return;
         if (this.selfId && participant.metadata === this.selfId) return;
         if (participant.identity) {
           if (call.knownParticipants.has(participant.identity)) return;
@@ -575,7 +588,7 @@ export class VoiceCall {
           }
         }
         this.syncRoomState(call, true);
-        if (this.view.phase !== "connected") return;
+        if (this.view.phase !== "connected" || isScreenParticipant(participant)) return;
         if (this.selfId && participant.metadata === this.selfId) return;
         if (participant.identity && !call.knownParticipants.delete(participant.identity)) return;
         if (!this.deafened) void this.sounds?.play("user_leave");
@@ -704,6 +717,14 @@ export class VoiceCall {
     if (enabled && this.view.phase !== "connected") return;
     if (!enabled && !call.connected) return;
     if (call.screenShareBusy && enabled) return;
+    if (supportsNativeScreenShare()) {
+      if (enabled) {
+        await this.startNativeScreenShare(call);
+      } else if (call.nativeScreenShare) {
+        await stopScreenShare(call.nativeScreenShare.id).catch(() => undefined);
+      }
+      return;
+    }
     call.screenShareBusy = true;
     call.screenShareError = undefined;
     this.update({ ...this.view, screenShareBusy: true, screenShareError: undefined });
@@ -742,6 +763,36 @@ export class VoiceCall {
       }
     }
   };
+
+  private async startNativeScreenShare(call: Call) {
+    if (call.nativeScreenShare) return;
+    const share = { id: crypto.randomUUID(), publishing: false };
+    call.nativeScreenShare = share;
+    call.screenShareBusy = true;
+    call.screenShareError = undefined;
+    this.syncRoomState(call);
+    try {
+      if (!await pickScreenShare(share.id)) return;
+      const { signal } = call.scope;
+      signal.throwIfAborted();
+      const grant = await screenShareToken(this.profile, this.token, call.channelId, signal);
+      signal.throwIfAborted();
+      share.publishing = true;
+      call.screenShareBusy = false;
+      this.syncRoomState(call);
+      await startScreenShare(share.id, grant.token);
+    } catch (error) {
+      if (!call.scope.signal.aborted) {
+        if (error instanceof HttpError && error.status === 401) void this.expire(this.token);
+        call.screenShareError = typeof error === "string" ? error : screenShareErrorMessage(error);
+      }
+    } finally {
+      await stopScreenShare(share.id).catch(() => undefined);
+      call.nativeScreenShare = undefined;
+      call.screenShareBusy = false;
+      if (!call.scope.signal.aborted) this.syncRoomState(call);
+    }
+  }
 
   toggleMute = () => {
     const call = this.current;
@@ -1111,7 +1162,7 @@ export class VoiceCall {
     const seenVideoTracks = new Set<object>();
     const screenSharingUserIds = new Set<string>();
     const activeWatchedTracks = new Set<object>();
-    let localScreenSharing = false;
+    let localScreenSharing = Boolean(call.nativeScreenShare?.publishing);
 
     const isLiveScreenPub = (pub: TrackPublication) =>
       pub.source === Track.Source.ScreenShare
@@ -1178,6 +1229,9 @@ export class VoiceCall {
           continue;
         }
         const userId = this.participantUserId(participant, false);
+        const screenOnly = isScreenParticipant(participant);
+        const ownScreen = screenOnly && isOwnScreenParticipant(room, participant);
+        if (ownScreen && !call.nativeScreenShare?.publishing) continue;
         const pubs = participantPublications(participant);
         const micPubs = pubs.filter((pub) => pub.source === Track.Source.Microphone);
         const microphoneMuted = micPubs.length > 0 && micPubs.every((pub) => pub.isMuted);
@@ -1210,13 +1264,13 @@ export class VoiceCall {
               participantIdentity: participant.identity,
               userId: userId ?? participant.identity,
               name: participant.name,
-              isLocal: false,
+              isLocal: ownScreen,
               track: remoteTrack,
               hasAudio: Boolean(audioPub),
             });
           }
         }
-        if (userId) {
+        if (userId && !screenOnly) {
           const existing = byUser.get(userId);
           if (existing) {
             existing.microphoneMuted = existing.microphoneMuted && microphoneMuted;
@@ -1245,7 +1299,10 @@ export class VoiceCall {
       }
     }
 
-    const roomParticipants = Array.from(byUser.values());
+    const roomParticipants = Array.from(byUser.values(), (participant) =>
+      screenSharingUserIds.has(participant.userId) && !participant.screenSharing
+        ? { ...participant, screenSharing: true }
+        : participant);
     const speakingUserIds = new Set<string>();
     for (const participant of roomParticipants) {
       if (participant.speaking) speakingUserIds.add(participant.userId);
@@ -1283,6 +1340,9 @@ export class VoiceCall {
     const run = (async () => {
       const wasConnected = call.connected;
       call.scope.abort();
+      const stopNative = call.nativeScreenShare
+        ? stopScreenShare(call.nativeScreenShare.id).catch(() => undefined)
+        : undefined;
       clearInterval(call.stats);
       call.speakingMonitor?.stop();
       call.speakingMonitor = undefined;
@@ -1298,6 +1358,7 @@ export class VoiceCall {
         void this.sounds?.play("voice_disconnect");
       }
       await call.room.disconnect().catch(() => undefined);
+      await stopNative;
       if (this.current === call) this.current = undefined;
       this.update(error ? { ...IDLE, phase: "idle", channelId: call.channelId, error } : IDLE);
     })();

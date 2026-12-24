@@ -4,13 +4,17 @@ mod tests;
 
 use crate::{auth, channels, now_ms, utc_iso};
 use anyhow::{Context, Result, ensure};
-use livekit::LiveKit;
+use livekit::{LiveKit, screen_identity};
 use protocol::{
     channels::ChannelKind,
     voice::{VoiceParticipant, VoiceRoom, VoiceSnapshot, VoiceToken},
 };
 use sqlx::SqlitePool;
-use std::{collections::BTreeMap, env, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    env,
+    time::Duration,
+};
 use tokio::{
     sync::watch,
     time::{MissedTickBehavior, interval, timeout},
@@ -85,6 +89,25 @@ impl Voice {
         });
     }
 
+    pub(crate) async fn issue_screen_share(
+        &self,
+        channel: Uuid,
+        session: Uuid,
+        user: Uuid,
+        name: String,
+    ) -> Result<Option<VoiceToken>> {
+        if !self.livekit.has_voice_participant(channel, session).await? {
+            return Ok(None);
+        }
+        let now = now_ms() / 1000;
+        Ok(Some(VoiceToken {
+            token: self
+                .livekit
+                .join_screen(channel, session, user, name, now, TOKEN_TTL),
+            expires_at: utc_iso((now + TOKEN_TTL) * 1000)?,
+        }))
+    }
+
     pub(crate) fn evict_session(&self, pool: SqlitePool, session: Uuid) {
         let livekit = self.livekit.clone();
         tokio::spawn(async move {
@@ -107,18 +130,20 @@ impl Voice {
                 }
             };
             for channel in rooms {
-                if let Err(error) = livekit.remove_participant(channel, session).await {
-                    tracing::debug!(%channel, %session, %error, "could not remove logged-out participant from LiveKit room");
+                for identity in [screen_identity(session), session.to_string()] {
+                    if let Err(error) = livekit.remove_participant(channel, &identity).await {
+                        tracing::debug!(%channel, %session, %error, "could not remove logged-out participant from LiveKit room");
+                    }
                 }
             }
         });
     }
 
-    fn evict_participant(&self, channel: Uuid, session: Uuid) {
+    fn evict_participant(&self, channel: Uuid, identity: String) {
         let livekit = self.livekit.clone();
         tokio::spawn(async move {
-            if let Err(error) = livekit.remove_participant(channel, session).await {
-                tracing::debug!(%channel, %session, %error, "could not remove inactive session from LiveKit room");
+            if let Err(error) = livekit.remove_participant(channel, &identity).await {
+                tracing::debug!(%channel, %identity, %error, "could not remove inactive session from LiveKit room");
             }
         });
     }
@@ -185,23 +210,44 @@ impl Voice {
             .into_iter()
             .map(|channel_id| {
                 let mut participants = BTreeMap::<_, VoiceParticipant>::new();
-                for session in connected.get(&channel_id).into_iter().flatten() {
+                let sessions = connected
+                    .get(&channel_id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let voice_sessions: HashSet<_> = sessions
+                    .iter()
+                    .filter(|session| !session.screen_only)
+                    .map(|session| session.id)
+                    .collect();
+                let mut sharing_sessions = HashSet::new();
+                for screen in sessions.iter().filter(|session| session.screen_only) {
+                    if voice_sessions.contains(&screen.id) && users.contains_key(&screen.id) {
+                        if screen.screen_sharing {
+                            sharing_sessions.insert(screen.id);
+                        }
+                    } else {
+                        evictions.push((channel_id, screen_identity(screen.id)));
+                    }
+                }
+                for session in sessions.iter().filter(|session| !session.screen_only) {
                     if let Some(user) = users.get(&session.id) {
+                        let screen_sharing =
+                            session.screen_sharing || sharing_sessions.contains(&session.id);
                         participants
                             .entry(user.id)
                             .and_modify(|participant| {
                                 participant.microphone_muted &= session.microphone_muted;
                                 participant.deafened &= session.deafened;
-                                participant.screen_sharing |= session.screen_sharing;
+                                participant.screen_sharing |= screen_sharing;
                             })
                             .or_insert_with(|| VoiceParticipant {
                                 user: user.clone(),
                                 microphone_muted: session.microphone_muted,
                                 deafened: session.deafened,
-                                screen_sharing: session.screen_sharing,
+                                screen_sharing,
                             });
                     } else {
-                        evictions.push((channel_id, session.id));
+                        evictions.push((channel_id, session.id.to_string()));
                     }
                 }
                 VoiceRoom {

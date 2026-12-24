@@ -136,6 +136,10 @@ async fn build_router(
             post(voice_token),
         )
         .route(
+            "/api/v1/channels/{channel_id}/screen-share-token",
+            post(screen_share_token),
+        )
+        .route(
             "/api/v1/channels/{channel_id}/voice-deafen",
             post(set_voice_deafened).layer(DefaultBodyLimit::max(256)),
         )
@@ -531,6 +535,21 @@ async fn set_voice_deafened(
         .await
         .map_err(|_| ApiFailure::unavailable())?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn screen_share_token(
+    State(state): State<AppState>,
+    path: Result<Path<Uuid>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<Json<VoiceToken>, ApiFailure> {
+    let (channel_id, session, user) = require_voice_channel(&state, path, &headers).await?;
+    let voice = state.voice.as_ref().ok_or_else(ApiFailure::unavailable)?;
+    let token = voice
+        .issue_screen_share(channel_id, session, user.id, user.display_name)
+        .await
+        .map_err(|_| ApiFailure::unavailable())?
+        .ok_or_else(|| ApiFailure::new(StatusCode::CONFLICT, ErrorCode::InvalidRequest))?;
+    Ok(Json(token))
 }
 
 async fn require_voice_channel(

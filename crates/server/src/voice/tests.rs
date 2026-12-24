@@ -245,7 +245,7 @@ struct FakeRoomService {
     sessions: [Uuid; 2],
     scenario: AtomicU8,
     deafened: AtomicBool,
-    removed: Mutex<Vec<(Uuid, Uuid)>>,
+    removed: Mutex<Vec<(Uuid, String)>>,
 }
 
 async fn room_service(
@@ -295,6 +295,21 @@ async fn room_service(
                     {"source": "SCREEN_SHARE", "muted": true}
                 ])
             };
+            if matches!(scenario, 4 | 5) {
+                let mut participants = vec![json!({
+                    "identity": screen_identity(service.sessions[0]), "state": "ACTIVE",
+                    "tracks": [{"source": "SCREEN_SHARE", "muted": false}]
+                })];
+                if scenario == 4 {
+                    // Send the screen first to exercise order-independent grouping.
+                    participants.push(json!({
+                        "identity": service.sessions[0], "state": "ACTIVE",
+                        "tracks": [{"source": "MICROPHONE", "muted": true}],
+                        "attributes": {"xeoncraft.deafened": "true"}
+                    }));
+                }
+                return Json(json!({"participants": participants})).into_response();
+            }
             Json(json!({"participants": [
                 {"identity": service.sessions[0], "state": "ACTIVE",
                     "tracks": first_tracks,
@@ -325,7 +340,7 @@ async fn room_service(
                 json!({"room": service.channel, "roomAdmin": true})
             );
             let room: Uuid = serde_json::from_value(body["room"].clone()).unwrap();
-            let identity: Uuid = serde_json::from_value(body["identity"].clone()).unwrap();
+            let identity = body["identity"].as_str().unwrap().to_owned();
             service.removed.lock().unwrap().push((room, identity));
             Json(json!({})).into_response()
         }
@@ -535,7 +550,7 @@ async fn revoked_expired_and_logged_out_sessions_are_omitted_and_removed_from_li
                 .removed
                 .lock()
                 .unwrap()
-                .contains(&(channel, second_session))
+                .contains(&(channel, second_session.to_string()))
             {
                 break;
             }
@@ -560,7 +575,7 @@ async fn revoked_expired_and_logged_out_sessions_are_omitted_and_removed_from_li
                 .removed
                 .lock()
                 .unwrap()
-                .contains(&(channel, first_session))
+                .contains(&(channel, first_session.to_string()))
             {
                 break;
             }
@@ -594,12 +609,12 @@ async fn revoked_expired_and_logged_out_sessions_are_omitted_and_removed_from_li
     assert_eq!(logout_response.status(), StatusCode::NO_CONTENT);
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if service
-                .removed
-                .lock()
-                .unwrap()
-                .contains(&(channel, first_session))
-            {
+            let both_removed = {
+                let removed = service.removed.lock().unwrap();
+                removed.contains(&(channel, first_session.to_string()))
+                    && removed.contains(&(channel, screen_identity(first_session)))
+            };
+            if both_removed {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -608,5 +623,98 @@ async fn revoked_expired_and_logged_out_sessions_are_omitted_and_removed_from_li
     .await
     .expect("logout should trigger immediate RemoveParticipant");
 
+    listener.abort();
+}
+
+#[tokio::test]
+async fn native_screen_share_requires_voice_and_keeps_one_muted_participant() {
+    let directory = TempDir::new().unwrap();
+    let (config, database) = database(&directory).await;
+    let (token, session, user) = user(&database.pool).await;
+    let channel = channels::list(&database.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.kind == ChannelKind::Voice)
+        .unwrap()
+        .id;
+    let service = Arc::new(FakeRoomService {
+        channel,
+        sessions: [session, Uuid::nil()],
+        scenario: AtomicU8::new(4),
+        deafened: AtomicBool::new(true),
+        removed: Mutex::default(),
+    });
+    let fake = Router::new()
+        .route("/twirp/livekit.RoomService/{method}", post(room_service))
+        .with_state(service.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let listener = tokio::spawn(async { axum::serve(listener, fake).await.unwrap() });
+    let voice = Voice::new(&url, KEY.into(), SECRET.into()).unwrap();
+    let pool = database.read_pool.clone();
+    let app = http::router_with_voice(database, &config, voice.clone())
+        .await
+        .unwrap();
+    let request = || {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/channels/{channel}/screen-share-token"))
+                .header("origin", "https://tauri.localhost")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+
+    let response = request().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let grant: VoiceToken =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    let claims = verified(&grant.token);
+    assert_eq!(claims["sub"], screen_identity(session));
+    assert_eq!(claims["metadata"], user.id.to_string());
+    assert_eq!(
+        claims["video"],
+        json!({
+            "room": channel, "roomJoin": true, "canSubscribe": false, "canPublish": true,
+            "canPublishSources": ["screen_share", "screen_share_audio"],
+            "canPublishData": false, "canUpdateOwnMetadata": false
+        })
+    );
+    let snapshot = voice.snapshot(&pool).await.unwrap();
+    assert_eq!(
+        snapshot.rooms[0].participants,
+        vec![VoiceParticipant {
+            user,
+            microphone_muted: true,
+            deafened: true,
+            screen_sharing: true,
+        }]
+    );
+
+    service.scenario.store(5, Ordering::Relaxed);
+    assert_eq!(request().await.unwrap().status(), StatusCode::CONFLICT);
+    assert!(
+        voice.snapshot(&pool).await.unwrap().rooms[0]
+            .participants
+            .is_empty()
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if service
+                .removed
+                .lock()
+                .unwrap()
+                .contains(&(channel, screen_identity(session)))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("screen publisher must leave when its voice session leaves");
     listener.abort();
 }

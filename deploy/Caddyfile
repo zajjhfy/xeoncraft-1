@@ -37,6 +37,11 @@
 		path /rtc /rtc/validate /rtc/v1 /rtc/v1/validate
 		expression `'{$XEON_ALLOWED_ORIGINS:https://tauri.localhost,tauri://localhost}'.split(',').exists(o, o.trim() != '' && o.trim() == {http.request.header.Origin})`
 	}
+	@native_signaling {
+		path /rtc-native/rtc /rtc-native/rtc/validate
+		not header Origin *
+		header Authorization "Bearer *"
+	}
 
 	route {
 		handle @verified_client_ip {
@@ -59,6 +64,10 @@
 				header_down Access-Control-Allow-Origin {http.request.header.Origin}
 				header_down +Vary Origin
 			}
+		}
+		handle @native_signaling {
+			uri strip_prefix /rtc-native
+			reverse_proxy {$LIVEKIT_UPSTREAM:livekit:7880}
 		}
 		handle /rtc* {
 			respond 403

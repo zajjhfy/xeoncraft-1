@@ -1,0 +1,3 @@
+[target.'cfg(all(windows, target_env = "msvc"))']
+# Match the MSVC runtime used by the LiveKit SDK's prebuilt WebRTC library.
+rustflags = ["-C", "target-feature=+crt-static"]

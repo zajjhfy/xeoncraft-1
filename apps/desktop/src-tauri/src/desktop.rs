@@ -51,6 +51,27 @@ impl Runtime {
     }
 }
 
+#[cfg(windows)]
+#[tauri::command]
+async fn start_screen_share(
+    id: String,
+    token: String,
+    runtime: State<'_, Runtime>,
+    sharing: State<'_, crate::screen_share::Sharing>,
+) -> Result<(), &'static str> {
+    let origin = runtime
+        .state()
+        .ok()
+        .and_then(|state| {
+            state
+                .saved
+                .as_ref()
+                .map(|settings| settings.server.origin.clone())
+        })
+        .ok_or("Сервер для демонстрации недоступен.")?;
+    sharing.start(id, origin, token).await
+}
+
 #[tauri::command]
 fn setup_info(runtime: State<'_, Runtime>) -> Result<SetupInfo, NativeError> {
     let state = runtime.state()?;
@@ -496,6 +517,8 @@ pub fn run() {
                 Err(error) => (None, Some(error)),
             };
             app.manage(UpdaterState::default());
+            #[cfg(windows)]
+            app.manage(crate::screen_share::Sharing::default());
             app.manage(Runtime {
                 path,
                 prefilled,
@@ -548,6 +571,12 @@ pub fn run() {
             updater::check_update,
             updater::download_update,
             updater::install_update,
+            #[cfg(windows)]
+            crate::screen_share::pick_screen_share,
+            #[cfg(windows)]
+            start_screen_share,
+            #[cfg(windows)]
+            crate::screen_share::stop_screen_share,
         ])
         .run(tauri::generate_context!())
         .expect("run Xeoncraft desktop");

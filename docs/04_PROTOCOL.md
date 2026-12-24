@@ -36,6 +36,7 @@
 | `POST /api/v1/channels/{channel_id}/messages/{message_id}/pin` | Сессия | Закрепляет (до `50` на канал; при превышении `400 INVALID_REQUEST`) и создаёт `pin_notice` → `200 Message`. Повтор идемпотентен. |
 | `DELETE /api/v1/channels/{channel_id}/messages/{message_id}/pin` | `pinned_by` \| `admin` | Снимает закрепление → `200 Message` (`pin_notice` остаётся в истории). |
 | `POST /api/v1/channels/{channel_id}/voice-token` | Сессия | `VoiceToken { token, expires_at }`. JWT LiveKit на 120 с (`sub` = session ID, `metadata` = user ID, гранты: `microphone`, `screen_share`, `screen_share_audio`). |
+| `POST /api/v1/channels/{channel_id}/screen-share-token` | Сессия и подключение к этому голосовому каналу | `VoiceToken { token, expires_at }`. JWT LiveKit на 120 с (`sub` = `screen:<session ID>`, `metadata` = user ID). Публикация `screen_share` и `screen_share_audio` без подписок и данных. `409 INVALID_REQUEST`, если голосовая сессия отсутствует в комнате. |
 | `POST /api/v1/channels/{channel_id}/voice-deafen` | Сессия | `VoiceDeafenRequest { deafened }` → `204` (`503 UNAVAILABLE` при сбое RoomService/участника). |
 
 ### Управление сервером
@@ -104,6 +105,7 @@ JSON с полем `type`. Без query-параметров. Лимиты се�
 Зарегистрированные команды ([build.rs](../apps/desktop/src-tauri/build.rs), типы в [native.rs](../crates/protocol/src/native.rs)):
 - WebView `setup`: `setup_info`, `probe_server`, `activate_server`, `cancel_switch`, `app_version`, `check_update`, `download_update`, `install_update`.
 - WebView `main`: `desktop_bootstrap`, `set_devtools`, `open_devtools`, `open_chat_link`, `remember_session`, `forget_session`, `switch_server`, `background_info`, `set_voice_shortcuts`, `set_close_to_tray`, `set_tray_voice`, `notify_chat_message`, `system_idle`, `save_chat_image`, `app_version`, `check_update`, `download_update`, `install_update`.
+- WebView `main`, Windows: `pick_screen_share({ id })` открывает нативную панель и возвращает признак выбора. `start_screen_share({ id, token })` использует сохранённый в Rust выбор и JWT экрана, ожидание завершается вместе с публикацией. `stop_screen_share({ id })` отменяет выбор или закрывает публикацию. Идентификатор относится к одной попытке запуска. Пиксели, системные дескрипторы и PCM не проходят через IPC.
 
 - События Tauri → WebView: `xeoncraft://toggle-microphone`, `xeoncraft://toggle-deafen`, `xeoncraft://leave-voice`, `xeoncraft://check-updates`, `xeoncraft://update-progress`.
 

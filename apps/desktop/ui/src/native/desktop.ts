@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   CHECK_UPDATES_EVENT, LEAVE_VOICE_EVENT, TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT, UPDATE_PROGRESS_EVENT,
@@ -30,6 +30,10 @@ export const setVoiceShortcuts = (shortcuts: VoiceShortcuts) =>
 export const systemIdle = () => invoke<boolean | null>("system_idle");
 export const setCloseToTray = (enabled: boolean) => invoke<void>("set_close_to_tray", { enabled });
 export const setTrayVoice = (state: TrayVoice | null) => invoke<void>("set_tray_voice", { state });
+export const supportsNativeScreenShare = () => isTauri() && /Windows/i.test(navigator.userAgent);
+export const pickScreenShare = (id: string) => invoke<boolean>("pick_screen_share", { id });
+export const startScreenShare = (id: string, token: string) => invoke<void>("start_screen_share", { id, token });
+export const stopScreenShare = (id: string) => invoke<void>("stop_screen_share", { id });
 export const notifyChatMessage = (channel: string, mention: boolean) => invoke<void>("notify_chat_message", { channel, mention });
 export const appVersion = () => invoke<string>("app_version");
 export const checkUpdate = () => invoke<UpdateCheckResult>("check_update");

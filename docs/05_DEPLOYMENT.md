@@ -10,9 +10,11 @@
 |---|---|
 | `server` | Сеть `application` (`internal: true`). Том `server-data:/var/lib/xeoncraft` (SQLite и каталог вложений `media/`). `${CHANNELS_FILE:-./deploy/channels.toml}` (read-only). Переменная `XEON_ALLOWED_ORIGINS` передаётся из `.env`. Порт наружу не публикуется. |
 | `livekit` | Сети `edge` (интерфейс `edge0`) и `application`. Каталог `./deploy:/etc/xeoncraft-deploy:ro` (конфиг `/etc/xeoncraft-deploy/livekit.yaml`). RoomService (`:7880`) только внутри `application`. |
-| `caddy` | Сети `edge` и `application` (статический IP `CADDY_APP_IP`, по умолчанию `172.30.77.2`, вне динамического пула `172.30.77.8/29`). Том `caddy-data:/data`. Каталог `./deploy:/etc/xeoncraft-deploy:ro` (конфиг `/etc/xeoncraft-deploy/Caddyfile`; локальный `admin 127.0.0.1:2019` для `caddy reload`). Проксирует `/api/v1/*`, `/health/ready` → `server:3000` (с `X-Real-IP` на `/api/v1/auth/redeem` и `/api/v1/ws`), `/rtc*` (с проверкой `Origin` по `XEON_ALLOWED_ORIGINS`) → `livekit:7880`. `/twirp` закрыт; `/rtc*` исключён из access-логов. |
+| `caddy` | Сети `edge` и `application` (статический IP `CADDY_APP_IP`, по умолчанию `172.30.77.2`, вне динамического пула `172.30.77.8/29`). Том `caddy-data:/data`. Каталог `./deploy:/etc/xeoncraft-deploy:ro` (конфиг `/etc/xeoncraft-deploy/Caddyfile`; локальный `admin 127.0.0.1:2019` для `caddy reload`). Проксирует `/api/v1/*`, `/health/ready` → `server:3000` (с `X-Real-IP` на `/api/v1/auth/redeem` и `/api/v1/ws`), `/rtc` и `/rtc/v1` (с проверкой `Origin` по `XEON_ALLOWED_ORIGINS`), `/rtc-native/rtc` (нативный Bearer без `Origin`) и соответствующие `validate` → `livekit:7880`. `/twirp` закрыт; `/rtc*` исключён из access-логов. |
 
 Файлы окружения: [deploy/.env.vps.example](../deploy/.env.vps.example) (VPS), [.env.example](../.env.example) (Tailscale), [deploy/.env.ci](../deploy/.env.ci) (только тесты/CI).
+
+Для нативной демонстрации Windows перед выпуском клиента обновите образ `server` и загрузите новый `Caddyfile`. Клиент запрашивает отдельный токен у REST API и открывает сигналинг через `/rtc-native/rtc`. Действующий маршрут WebView сохраняет проверку `XEON_ALLOWED_ORIGINS`.
 
 ## Продакшен-профиль — VPS (`xeoncraft.tech`)
 

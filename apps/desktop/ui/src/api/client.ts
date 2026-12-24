@@ -15,7 +15,7 @@ type MessageItemRoute = `/api/v1/channels/${string}/messages/${string}`;
 type MessagePinRoute = `/api/v1/channels/${string}/messages/${string}/pin`;
 type MessageReactionRoute = `/api/v1/channels/${string}/messages/${string}/reactions`;
 type ChannelPinsRoute = `/api/v1/channels/${string}/pins`;
-type VoiceRoute = `/api/v1/channels/${string}/${"voice-token" | "voice-deafen"}`;
+type VoiceRoute = `/api/v1/channels/${string}/${"voice-token" | "screen-share-token" | "voice-deafen"}`;
 type Route = "/api/v1/admin" | "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap" | "/api/v1/profile"
   | "/api/v1/users" | `/api/v1/users/${string}` | `/api/v1/avatars/${string}` | "/api/v1/channels"
   | "/api/v1/read-states" | `/api/v1/message-images/${string}` | MessageReactionRoute
@@ -262,7 +262,20 @@ export async function logout(profile: ServerProfile, token: string): Promise<voi
 export async function voiceToken(
   profile: ServerProfile, token: string, channelId: string, signal: AbortSignal,
 ): Promise<VoiceToken> {
-  const response = await request(profile, `/api/v1/channels/${encodeURIComponent(channelId)}/voice-token`,
+  return requestVoiceToken(profile, token, channelId, "voice-token", signal);
+}
+
+export async function screenShareToken(
+  profile: ServerProfile, token: string, channelId: string, signal: AbortSignal,
+): Promise<VoiceToken> {
+  return requestVoiceToken(profile, token, channelId, "screen-share-token", signal);
+}
+
+async function requestVoiceToken(
+  profile: ServerProfile, token: string, channelId: string,
+  route: "voice-token" | "screen-share-token", signal: AbortSignal,
+): Promise<VoiceToken> {
+  const response = await request(profile, `/api/v1/channels/${encodeURIComponent(channelId)}/${route}`,
     { token, method: "POST", signal });
   const grant = (await response.json()) as Partial<VoiceToken> | null;
   if (!grant || typeof grant.token !== "string" || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(grant.token)

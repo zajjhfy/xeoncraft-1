@@ -25,6 +25,9 @@ fn main() {
             "check_update",
             "download_update",
             "install_update",
+            "pick_screen_share",
+            "start_screen_share",
+            "stop_screen_share",
         ]),
     ))
     .expect("prepare Tauri build");

@@ -21,6 +21,9 @@
     "allow-check-update",
     "allow-download-update",
     "allow-install-update",
+    "allow-pick-screen-share",
+    "allow-start-screen-share",
+    "allow-stop-screen-share",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "notification:allow-is-permission-granted"

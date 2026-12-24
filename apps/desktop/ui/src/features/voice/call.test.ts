@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HttpError, publishVoiceDeafened, voiceToken } from "../../api/client";
+import { HttpError, publishVoiceDeafened, screenShareToken, voiceToken } from "../../api/client";
+import { pickScreenShare, startScreenShare, stopScreenShare, supportsNativeScreenShare } from "../../native/desktop";
 import type { SoundEffect } from "../sound-effects";
 import { VoiceCall, connectionPingMs, selectedIcePair } from "./call";
 
@@ -186,8 +187,13 @@ vi.mock("livekit-client", () => ({
 
 vi.mock("../../api/client", async (original) => {
   const actual = await original<typeof import("../../api/client")>();
-  return { ...actual, voiceToken: vi.fn(), publishVoiceDeafened: vi.fn() };
+  return { ...actual, voiceToken: vi.fn(), screenShareToken: vi.fn(), publishVoiceDeafened: vi.fn() };
 });
+
+vi.mock("../../native/desktop", () => ({
+  pickScreenShare: vi.fn(), startScreenShare: vi.fn(), stopScreenShare: vi.fn(),
+  supportsNativeScreenShare: vi.fn(() => false),
+}));
 
 const profile = { origin: "https://server.example", server_id: "fixture" };
 
@@ -547,6 +553,36 @@ describe("voice call", () => {
     expect(remoteVideoEl.srcObject).toBeNull();
 
     await call.leave();
+  });
+
+  it("shows a native screen track as the author's preview and stops it when leaving", async () => {
+    vi.mocked(supportsNativeScreenShare).mockReturnValue(true);
+    vi.mocked(pickScreenShare).mockResolvedValue(true);
+    vi.mocked(screenShareToken).mockResolvedValue({ token: "screen-token", expires_at: "2030-01-01T00:00:00Z" });
+    let finish!: () => void;
+    vi.mocked(startScreenShare).mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    vi.mocked(stopScreenShare).mockImplementation(async () => { finish(); });
+    const call = new VoiceCall(profile, "session", vi.fn(), undefined, "self-user");
+    await call.join("room");
+
+    const sharing = call.toggleScreenShare();
+    await vi.waitFor(() => expect(startScreenShare).toHaveBeenCalledWith(expect.any(String), "screen-token"));
+    expect(fake.setScreenShareEnabled).not.toHaveBeenCalled();
+
+    const track: FakeTrack = { kind: "video", source: "screen_share", stop: vi.fn() };
+    const pub: FakePublication = { source: "screen_share", trackSid: "screen", isMuted: false, track };
+    const publisher = createEmitterParticipant({
+      identity: "screen:local-session", metadata: "self-user", trackPublications: new Map([["screen", pub]]),
+    });
+    fake.remoteParticipants.set(publisher.identity, publisher);
+    fake.handlers.get("trackSubscribed")?.(track, pub, publisher);
+    expect(call.getView().screenShares).toMatchObject([{ isLocal: true, userId: "self-user" }]);
+    expect(call.getView().roomParticipants).toMatchObject([{ isLocal: true, userId: "self-user", screenSharing: true }]);
+
+    await call.leave();
+    await sharing;
+    expect(stopScreenShare).toHaveBeenCalledWith(vi.mocked(startScreenShare).mock.calls[0][0]);
+    expect(call.getView().screenShares).toHaveLength(0);
   });
 
   it("clears screen share state and detaches videos on UI stop failure, local unpublish, participant disconnect, and room disconnect", async () => {
