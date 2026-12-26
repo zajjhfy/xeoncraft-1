@@ -401,16 +401,30 @@ async fn publish(
     let source = selection.source;
     let frame_interval = selection.preset.frame_interval();
     let capture = tauri::async_runtime::spawn_blocking(move || {
+        let color_info = match source {
+            Source::Window { window, .. } => {
+                video::display_color_info_for_window(window.as_raw_hwnd() as usize)
+            }
+            Source::Monitor(monitor) => {
+                video::display_color_info_for_monitor(monitor.as_raw_hmonitor() as usize)
+            }
+        };
+        let color_format = if color_info.hdr_enabled {
+            ColorFormat::Rgba16F
+        } else {
+            ColorFormat::Bgra8
+        };
         let flags = CaptureFlags {
             output: screen,
             frame_interval,
+            color_info,
         };
         match source {
             Source::Window { window, pid } if window.process_id().ok() == Some(pid) => {
-                begin_capture(window, border, flags)
+                begin_capture(window, border, color_format, flags)
             }
             Source::Window { .. } => Err(CAPTURE_ERROR),
-            Source::Monitor(monitor) => begin_capture(monitor, border, flags),
+            Source::Monitor(monitor) => begin_capture(monitor, border, color_format, flags),
         }
     })
     .await
@@ -765,11 +779,13 @@ async fn forward_frames(
 struct CaptureFlags {
     output: watch::Sender<ScreenFrame>,
     frame_interval: Duration,
+    color_info: video::DisplayColorInfo,
 }
 
 fn begin_capture(
     source: impl TryIntoCaptureItemWithType + Send + 'static,
     border: DrawBorderSettings,
+    color_format: ColorFormat,
     flags: CaptureFlags,
 ) -> Result<CaptureControl<Capture, &'static str>, &'static str> {
     Capture::start_free_threaded(Settings::new(
@@ -781,7 +797,7 @@ fn begin_capture(
         // MinimumUpdateIntervalUnsupported on older Windows 10 builds.
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,
-        ColorFormat::Bgra8,
+        color_format,
         flags,
     ))
     .map_err(|_| CAPTURE_ERROR)
@@ -799,8 +815,11 @@ impl GraphicsCaptureApiHandler for Capture {
     type Error = &'static str;
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
-        let processor =
-            video::FrameProcessor::from_capture_context(&ctx.device, &ctx.device_context)?;
+        let processor = video::FrameProcessor::from_capture_context(
+            &ctx.device,
+            &ctx.device_context,
+            ctx.flags.color_info,
+        )?;
         Ok(Self {
             processor,
             output: ctx.flags.output,

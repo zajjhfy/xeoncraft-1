@@ -357,7 +357,7 @@ function StreamGridCard({
             exitFullscreenIfOwned(cardRef.current);
             call.setStreamViewing(stream.id, false);
           }} />
-          {(stream.track || isCardFullscreen) && (
+          {!stream.isLocal && (stream.track || isCardFullscreen) && (
             <button
               type="button"
               className="voice-stream-action"
@@ -429,7 +429,7 @@ export function VoiceCallScreen({
   useEffect(() => {
     const hadFocused = hadFocusedStreamRef.current;
     hadFocusedStreamRef.current = Boolean(focusedStream);
-    if ((hadFocused && !focusedStream) || screenShares.length === 0) {
+    if ((hadFocused && !focusedStream) || focusedStream?.isLocal || screenShares.length === 0) {
       exitFullscreenIfOwned(callScreenRef.current);
     }
   }, [focusedStream, screenShares.length]);
@@ -675,17 +675,19 @@ export function VoiceCallScreen({
                     >
                       <LayoutGrid size={16} aria-hidden="true" />
                     </button>
-                    <button
-                      type="button"
-                      className="voice-stage-icon-btn"
-                      aria-label={isFullscreen ? "Выйти из полноэкранного режима" : "Открыть на весь экран"}
-                      title={isFullscreen ? "Выйти из полноэкранного режима" : "На весь экран"}
-                      onClick={toggleStageFullscreen}
-                    >
-                      {isFullscreen
-                        ? <Minimize2 size={16} aria-hidden="true" />
-                        : <Maximize2 size={16} aria-hidden="true" />}
-                    </button>
+                    {!focusedStream.isLocal && (
+                      <button
+                        type="button"
+                        className="voice-stage-icon-btn"
+                        aria-label={isFullscreen ? "Выйти из полноэкранного режима" : "Открыть на весь экран"}
+                        title={isFullscreen ? "Выйти из полноэкранного режима" : "На весь экран"}
+                        onClick={toggleStageFullscreen}
+                      >
+                        {isFullscreen
+                          ? <Minimize2 size={16} aria-hidden="true" />
+                          : <Maximize2 size={16} aria-hidden="true" />}
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

@@ -198,13 +198,15 @@ describe("VoiceCallScreen stream viewing", () => {
       expect(markup).toContain('max="100"');
     }
     expect(grid.match(/<video\b/g)).toHaveLength(1);
+    expect(grid).toContain('aria-label="Открыть стрим на весь экран"');
     expect(paused).toContain('class="voice-stage"');
     expect(paused).not.toContain("<video");
     expect(stage).toContain('class="voice-stage-video"');
+    expect(stage).toContain('aria-label="Открыть на весь экран"');
     expect(stage.match(/<video\b/g)).toHaveLength(1);
   });
 
-  it("gates native self-preview while displaying local WebView capture immediately", () => {
+  it("gates native self-preview while displaying local WebView capture immediately and hides fullscreen for own streams", () => {
     const native = { ...stream, userId: self.id, isLocal: true, isNativePreview: true };
     const disabled = render(native);
     expect(disabled).toContain("Вы демонстрируете экран");
@@ -213,9 +215,13 @@ describe("VoiceCallScreen stream viewing", () => {
     const enabled = render({ ...native, viewing: true, track });
     expect(enabled).toContain('aria-label="Скрыть предпросмотр"');
     expect(enabled).not.toContain('aria-label="Громкость стрима"');
+    expect(enabled).not.toContain('aria-label="Открыть стрим на весь экран"');
+    const enabledStage = render({ ...native, viewing: true, track }, native.id);
+    expect(enabledStage).not.toContain('aria-label="Открыть на весь экран"');
     const fallback = render({ ...native, isNativePreview: false, viewing: true, track });
     expect(fallback).toContain("<video");
     expect(fallback).not.toContain("предпросмотр");
+    expect(fallback).not.toContain('aria-label="Открыть стрим на весь экран"');
   });
 });
 

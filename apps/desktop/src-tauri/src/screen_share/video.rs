@@ -11,18 +11,203 @@ use windows::{
             Direct3D::Fxc::D3DCompile,
             Direct3D::{D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob},
             Direct3D11::*,
-            Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_RATIONAL, DXGI_SAMPLE_DESC},
+            Dxgi::Common::{
+                DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+                DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+            },
         },
     },
     core::{Interface, PCSTR},
 };
 use windows_capture::frame::Frame;
+use windows_sys::Win32::{
+    Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+        DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+        DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO,
+        DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SDR_WHITE_LEVEL,
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
+        QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    },
+    Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HWND},
+    Graphics::Gdi::{
+        GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
+    },
+};
 
 pub(super) const MAX_WIDTH: u32 = 1920;
 pub(super) const MAX_HEIGHT: u32 = 1080;
 pub(super) const MIN_DIMENSION: u32 = 4;
 
+const ADVANCED_COLOR_ENABLED_BIT: u32 = 1 << 1;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct DisplayColorInfo {
+    pub hdr_enabled: bool,
+    pub sdr_white_scale: f32,
+}
+
+impl Default for DisplayColorInfo {
+    fn default() -> Self {
+        Self {
+            hdr_enabled: false,
+            sdr_white_scale: 1.0,
+        }
+    }
+}
+
+fn parse_display_color_info(
+    advanced_color_value: u32,
+    sdr_white_level: Option<u32>,
+) -> DisplayColorInfo {
+    let hdr_enabled = (advanced_color_value & ADVANCED_COLOR_ENABLED_BIT) != 0;
+    if !hdr_enabled {
+        return DisplayColorInfo::default();
+    }
+    let scale = sdr_white_level
+        .filter(|&level| level > 0)
+        .map(|level| (level as f32 / 1000.0).clamp(1.0, 20.0))
+        .unwrap_or(1.0);
+    DisplayColorInfo {
+        hdr_enabled: true,
+        sdr_white_scale: scale,
+    }
+}
+
+fn wide_str_slice(buf: &[u16]) -> &[u16] {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    &buf[..end]
+}
+
+pub(super) fn display_color_info_for_window(hwnd: usize) -> DisplayColorInfo {
+    let monitor = unsafe { MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONEAREST) };
+    if monitor.is_null() {
+        return DisplayColorInfo::default();
+    }
+    display_color_info_for_monitor(monitor as usize)
+}
+
+pub(super) fn display_color_info_for_monitor(monitor: usize) -> DisplayColorInfo {
+    let hmonitor = monitor as HMONITOR;
+    if hmonitor.is_null() {
+        return DisplayColorInfo::default();
+    }
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    if unsafe { GetMonitorInfoW(hmonitor, &raw mut info.monitorInfo) } == 0 {
+        return DisplayColorInfo::default();
+    }
+    let target_name = wide_str_slice(&info.szDevice);
+    if target_name.is_empty() {
+        return DisplayColorInfo::default();
+    }
+
+    let mut paths = Vec::new();
+    let mut modes = Vec::new();
+    for _ in 0..3 {
+        let mut path_count = 0u32;
+        let mut mode_count = 0u32;
+        let status = unsafe {
+            GetDisplayConfigBufferSizes(
+                QDC_ONLY_ACTIVE_PATHS,
+                &raw mut path_count,
+                &raw mut mode_count,
+            )
+        };
+        if status != ERROR_SUCCESS || path_count == 0 {
+            return DisplayColorInfo::default();
+        }
+        paths.resize(path_count as usize, unsafe {
+            std::mem::zeroed::<DISPLAYCONFIG_PATH_INFO>()
+        });
+        modes.resize(mode_count as usize, unsafe {
+            std::mem::zeroed::<DISPLAYCONFIG_MODE_INFO>()
+        });
+        let status = unsafe {
+            QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &raw mut path_count,
+                paths.as_mut_ptr(),
+                &raw mut mode_count,
+                modes.as_mut_ptr(),
+                std::ptr::null_mut(),
+            )
+        };
+        if status == ERROR_SUCCESS {
+            paths.truncate(path_count as usize);
+            break;
+        }
+        if status != ERROR_INSUFFICIENT_BUFFER {
+            return DisplayColorInfo::default();
+        }
+    }
+
+    for path in &paths {
+        let mut source_name = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                adapterId: path.sourceInfo.adapterId,
+                id: path.sourceInfo.id,
+            },
+            ..Default::default()
+        };
+        if unsafe { DisplayConfigGetDeviceInfo(&raw mut source_name.header) }
+            != ERROR_SUCCESS as i32
+        {
+            continue;
+        }
+        if wide_str_slice(&source_name.viewGdiDeviceName) != target_name {
+            continue;
+        }
+        let mut adv = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+                size: size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() as u32,
+                adapterId: path.targetInfo.adapterId,
+                id: path.targetInfo.id,
+            },
+            ..Default::default()
+        };
+        if unsafe { DisplayConfigGetDeviceInfo(&raw mut adv.header) } != ERROR_SUCCESS as i32 {
+            return DisplayColorInfo::default();
+        }
+        let adv_value = unsafe { adv.Anonymous.value };
+        let mut sdr = DISPLAYCONFIG_SDR_WHITE_LEVEL {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+                size: size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32,
+                adapterId: path.targetInfo.adapterId,
+                id: path.targetInfo.id,
+            },
+            ..Default::default()
+        };
+        let sdr_level =
+            if unsafe { DisplayConfigGetDeviceInfo(&raw mut sdr.header) } == ERROR_SUCCESS as i32 {
+                Some(sdr.SDRWhiteLevel)
+            } else {
+                None
+            };
+        return parse_display_color_info(adv_value, sdr_level);
+    }
+    DisplayColorInfo::default()
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BlitParams {
+    inv_sdr_white: f32,
+    is_hdr: u32,
+    _pad: [u32; 2],
+}
+
 const BLIT_SHADER: &str = r#"
+cbuffer BlitParams : register(b0) {
+    float inv_sdr_white;
+    uint is_hdr;
+    uint2 _pad;
+};
+
 struct VsOut {
     float4 pos : SV_Position;
     float2 uv  : TEXCOORD0;
@@ -39,8 +224,23 @@ VsOut vs_main(uint id : SV_VertexID) {
 Texture2D<float4> src_tex : register(t0);
 SamplerState linear_clamp : register(s0);
 
+float3 linear_to_srgb(float3 c) {
+    float3 lo = 12.92 * c;
+    float3 hi = 1.055 * pow(max(c, 0.0031308), 1.0 / 2.4) - 0.055;
+    return lerp(lo, hi, step(0.0031308, c));
+}
+
 float4 ps_main(VsOut i) : SV_Target {
-    return src_tex.Sample(linear_clamp, i.uv);
+    float4 px = src_tex.Sample(linear_clamp, i.uv);
+    if (is_hdr != 0) {
+        float3 lin = max(px.rgb * inv_sdr_white, 0.0);
+        float peak = max(lin.r, max(lin.g, lin.b));
+        if (peak > 1.0) {
+            lin /= peak;
+        }
+        return float4(linear_to_srgb(lin), 1.0);
+    }
+    return float4(px.rgb, 1.0);
 }
 "#;
 
@@ -91,6 +291,7 @@ fn create_texture(
     device: &ID3D11Device,
     width: u32,
     height: u32,
+    format: DXGI_FORMAT,
     usage: D3D11_USAGE,
     bind_flags: u32,
     cpu_access_flags: u32,
@@ -100,7 +301,7 @@ fn create_texture(
         Height: height,
         MipLevels: 1,
         ArraySize: 1,
-        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        Format: format,
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
             Quality: 0,
@@ -222,6 +423,7 @@ impl VideoProcessorScaler {
                 device,
                 dst_width,
                 dst_height,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
                 D3D11_USAGE_DEFAULT,
                 D3D11_BIND_RENDER_TARGET.0 as u32,
                 0,
@@ -353,6 +555,7 @@ impl VideoProcessorScaler {
                         device,
                         req.src_width,
                         req.src_height,
+                        DXGI_FORMAT_B8G8R8A8_UNORM,
                         D3D11_USAGE_DEFAULT,
                         (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
                         0,
@@ -401,6 +604,7 @@ struct BlitTarget {
 struct BlitSourceCopy {
     width: u32,
     height: u32,
+    format: DXGI_FORMAT,
     texture: ID3D11Texture2D,
     srv: ID3D11ShaderResourceView,
 }
@@ -410,6 +614,7 @@ struct ShaderBlitScaler {
     ps: ID3D11PixelShader,
     sampler: ID3D11SamplerState,
     rasterizer: ID3D11RasterizerState,
+    params: ID3D11Buffer,
     target: Option<BlitTarget>,
     src_copy: Option<BlitSourceCopy>,
 }
@@ -479,11 +684,23 @@ impl ShaderBlitScaler {
         let mut rasterizer = None;
         unsafe { device.CreateRasterizerState(&rs_desc, Some(&mut rasterizer)) }
             .map_err(|_| CAPTURE_ERROR)?;
+        let params_desc = D3D11_BUFFER_DESC {
+            ByteWidth: size_of::<BlitParams>() as u32,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+            StructureByteStride: 0,
+        };
+        let mut params = None;
+        unsafe { device.CreateBuffer(&params_desc, None, Some(&mut params)) }
+            .map_err(|_| CAPTURE_ERROR)?;
         Ok(Self {
             vs: vs.ok_or(CAPTURE_ERROR)?,
             ps: ps.ok_or(CAPTURE_ERROR)?,
             sampler: sampler.ok_or(CAPTURE_ERROR)?,
             rasterizer: rasterizer.ok_or(CAPTURE_ERROR)?,
+            params: params.ok_or(CAPTURE_ERROR)?,
             target: None,
             src_copy: None,
         })
@@ -504,6 +721,7 @@ impl ShaderBlitScaler {
                 device,
                 width,
                 height,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
                 D3D11_USAGE_DEFAULT,
                 D3D11_BIND_RENDER_TARGET.0 as u32,
                 0,
@@ -528,7 +746,7 @@ impl ShaderBlitScaler {
         src: &ID3D11Texture2D,
         src_width: u32,
         src_height: u32,
-    ) -> Result<ID3D11ShaderResourceView, &'static str> {
+    ) -> Result<(ID3D11ShaderResourceView, DXGI_FORMAT), &'static str> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { src.GetDesc(&mut desc) };
         if (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE.0 as u32) != 0 {
@@ -536,19 +754,19 @@ impl ShaderBlitScaler {
             if unsafe { device.CreateShaderResourceView(src, None, Some(&mut srv)) }.is_ok()
                 && let Some(srv) = srv
             {
-                return Ok(srv);
+                return Ok((srv, desc.Format));
             }
             check_device_healthy(device)?;
         }
-        let valid = self
-            .src_copy
-            .as_ref()
-            .is_some_and(|copy| copy.width == src_width && copy.height == src_height);
+        let valid = self.src_copy.as_ref().is_some_and(|copy| {
+            copy.width == src_width && copy.height == src_height && copy.format == desc.Format
+        });
         if !valid {
             let texture = create_texture(
                 device,
                 src_width,
                 src_height,
+                desc.Format,
                 D3D11_USAGE_DEFAULT,
                 D3D11_BIND_SHADER_RESOURCE.0 as u32,
                 0,
@@ -559,13 +777,14 @@ impl ShaderBlitScaler {
             self.src_copy = Some(BlitSourceCopy {
                 width: src_width,
                 height: src_height,
+                format: desc.Format,
                 texture,
                 srv: srv.ok_or(CAPTURE_ERROR)?,
             });
         }
         let copy = self.src_copy.as_ref().expect("blit source copy populated");
         unsafe { context.CopyResource(&copy.texture, src) };
-        Ok(copy.srv.clone())
+        Ok((copy.srv.clone(), desc.Format))
     }
 
     fn scale(
@@ -574,10 +793,22 @@ impl ShaderBlitScaler {
         context: &ID3D11DeviceContext,
         src: &ID3D11Texture2D,
         req: ScaleRequest,
+        color_info: DisplayColorInfo,
     ) -> Result<ID3D11Texture2D, &'static str> {
-        let srv = self.ensure_srv(device, context, src, req.src_width, req.src_height)?;
+        let (srv, format) = self.ensure_srv(device, context, src, req.src_width, req.src_height)?;
         self.ensure_target(device, req.dst_width, req.dst_height)?;
         let target = self.target.as_ref().expect("blit target populated");
+        let is_hdr = format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+        let inv_sdr_white = if is_hdr {
+            1.0 / color_info.sdr_white_scale.max(1.0)
+        } else {
+            1.0
+        };
+        let params = BlitParams {
+            inv_sdr_white,
+            is_hdr: u32::from(is_hdr),
+            _pad: [0, 0],
+        };
         let viewport = D3D11_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
@@ -589,9 +820,11 @@ impl ShaderBlitScaler {
         let rtvs = [Some(target.rtv.clone())];
         let srvs = [Some(srv)];
         let samplers = [Some(self.sampler.clone())];
+        let cbuffers = [Some(self.params.clone())];
         let no_rtvs = [None];
         let no_srvs = [None];
         unsafe {
+            context.UpdateSubresource(&self.params, 0, None, (&raw const params).cast(), 0, 0);
             context.IASetInputLayout(None);
             context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context.OMSetBlendState(None, None, u32::MAX);
@@ -601,6 +834,7 @@ impl ShaderBlitScaler {
             context.OMSetRenderTargets(Some(&rtvs), None);
             context.VSSetShader(&self.vs, None);
             context.PSSetShader(&self.ps, None);
+            context.PSSetConstantBuffers(0, Some(&cbuffers));
             context.PSSetSamplers(0, Some(&samplers));
             context.PSSetShaderResources(0, Some(&srvs));
             context.Draw(3, 0);
@@ -630,6 +864,7 @@ pub(super) struct FrameProcessor {
     context: ID3D11DeviceContext,
     scaler: Option<GpuScaler>,
     mode: ScalerMode,
+    color_info: DisplayColorInfo,
     staging: Option<StagingBuffer>,
 }
 
@@ -637,18 +872,25 @@ impl FrameProcessor {
     pub(super) fn from_capture_context<D, C>(
         device: &D,
         context: &C,
+        color_info: DisplayColorInfo,
     ) -> Result<Self, &'static str> {
         let device: ID3D11Device = unsafe { bridge_com(device)? };
         let context: ID3D11DeviceContext = unsafe { bridge_com(context)? };
-        Ok(Self::new(device, context, ScalerMode::Auto))
+        Ok(Self::new(device, context, ScalerMode::Auto, color_info))
     }
 
-    fn new(device: ID3D11Device, context: ID3D11DeviceContext, mode: ScalerMode) -> Self {
+    fn new(
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        mode: ScalerMode,
+        color_info: DisplayColorInfo,
+    ) -> Self {
         Self {
             device,
             context,
             scaler: None,
             mode,
+            color_info,
             staging: None,
         }
     }
@@ -675,6 +917,7 @@ impl FrameProcessor {
                 &self.device,
                 width,
                 height,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
                 D3D11_USAGE_STAGING,
                 0,
                 D3D11_CPU_ACCESS_READ.0 as u32,
@@ -697,14 +940,21 @@ impl FrameProcessor {
         &mut self,
         src: &ID3D11Texture2D,
         req: ScaleRequest,
+        is_hdr: bool,
     ) -> Result<ID3D11Texture2D, &'static str> {
-        if self.scaler.is_none() {
+        if is_hdr && !matches!(self.scaler, Some(GpuScaler::ShaderBlit(_))) {
+            self.scaler = Some(GpuScaler::ShaderBlit(ShaderBlitScaler::new(&self.device)?));
+        } else if self.scaler.is_none() {
             let scaler = match self.mode {
                 ScalerMode::Auto => {
-                    if let Some(vp) = VideoProcessorScaler::try_new(&self.device, &self.context) {
+                    if let Ok(blit) = ShaderBlitScaler::new(&self.device) {
+                        GpuScaler::ShaderBlit(blit)
+                    } else if let Some(vp) =
+                        VideoProcessorScaler::try_new(&self.device, &self.context)
+                    {
                         GpuScaler::VideoProcessor(vp)
                     } else {
-                        GpuScaler::ShaderBlit(ShaderBlitScaler::new(&self.device)?)
+                        return Err(CAPTURE_ERROR);
                     }
                 }
                 #[cfg(test)]
@@ -722,17 +972,20 @@ impl FrameProcessor {
 
         let result = match self.scaler.as_mut().expect("scaler initialized") {
             GpuScaler::VideoProcessor(vp) => vp.scale(&self.device, &self.context, src, req),
-            GpuScaler::ShaderBlit(blit) => blit.scale(&self.device, &self.context, src, req),
+            GpuScaler::ShaderBlit(blit) => {
+                blit.scale(&self.device, &self.context, src, req, self.color_info)
+            }
         };
         if result.is_ok() {
             return result;
         }
         check_device_healthy(&self.device)?;
-        if matches!(self.mode, ScalerMode::Auto)
+        if !is_hdr
+            && matches!(self.mode, ScalerMode::Auto)
             && matches!(self.scaler, Some(GpuScaler::VideoProcessor(_)))
         {
             let mut blit = ShaderBlitScaler::new(&self.device)?;
-            let scaled = blit.scale(&self.device, &self.context, src, req)?;
+            let scaled = blit.scale(&self.device, &self.context, src, req, self.color_info)?;
             self.scaler = Some(GpuScaler::ShaderBlit(blit));
             return Ok(scaled);
         }
@@ -749,8 +1002,11 @@ impl FrameProcessor {
             return Ok(None);
         };
         check_device_healthy(&self.device)?;
-        let needs_scale = src_width > MAX_WIDTH || src_height > MAX_HEIGHT;
-        if needs_scale {
+        let mut src_desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { src.GetDesc(&mut src_desc) };
+        let is_hdr = src_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+        let needs_gpu_pass = is_hdr || src_width > MAX_WIDTH || src_height > MAX_HEIGHT;
+        if needs_gpu_pass {
             let scaled = self.scale_gpu(
                 src,
                 ScaleRequest {
@@ -759,6 +1015,7 @@ impl FrameProcessor {
                     dst_width,
                     dst_height,
                 },
+                is_hdr,
             )?;
             let staging = self.ensure_staging(dst_width, dst_height)?;
             unsafe { self.context.CopyResource(&staging, &scaled) };
@@ -972,7 +1229,8 @@ mod tests {
 
     fn run_resize_matrix(mode: ScalerMode) {
         let (device, context) = create_test_device();
-        let mut processor = FrameProcessor::new(device.clone(), context, mode);
+        let mut processor =
+            FrameProcessor::new(device.clone(), context, mode, DisplayColorInfo::default());
         let cases = [
             (3840, 2160, 1920, 1080),
             (1280, 720, 1280, 720),
@@ -1018,9 +1276,182 @@ mod tests {
     }
 
     #[test]
+    fn parse_display_color_info_handles_sdr_and_hdr_white_levels() {
+        assert_eq!(
+            parse_display_color_info(0b01, Some(4500)),
+            DisplayColorInfo {
+                hdr_enabled: false,
+                sdr_white_scale: 1.0,
+            }
+        );
+        assert_eq!(
+            parse_display_color_info(0b11, Some(4500)),
+            DisplayColorInfo {
+                hdr_enabled: true,
+                sdr_white_scale: 4.5,
+            }
+        );
+        assert_eq!(
+            parse_display_color_info(0b11, None),
+            DisplayColorInfo {
+                hdr_enabled: true,
+                sdr_white_scale: 1.0,
+            }
+        );
+        assert_eq!(
+            parse_display_color_info(0b11, Some(500)),
+            DisplayColorInfo {
+                hdr_enabled: true,
+                sdr_white_scale: 1.0,
+            }
+        );
+    }
+
+    fn f32_to_f16(value: f32) -> u16 {
+        let bits = value.to_bits();
+        let sign = ((bits >> 31) & 1) as u16;
+        let exp = ((bits >> 23) & 0xff) as i32;
+        let frac = bits & 0x7f_ffff;
+        if exp == 0 {
+            return sign << 15;
+        }
+        let half_exp = exp - 127 + 15;
+        if half_exp <= 0 {
+            let shift = (1 - half_exp) as u32;
+            if shift > 10 {
+                return sign << 15;
+            }
+            let m = ((0x80_0000 | frac) >> (13 + shift)) as u16;
+            return (sign << 15) | m;
+        }
+        if half_exp >= 31 {
+            return (sign << 15) | 0x7bff;
+        }
+        (sign << 15) | ((half_exp as u16) << 10) | ((frac >> 13) as u16)
+    }
+
+    fn srgb_to_linear(channel: u8) -> f32 {
+        let c = f32::from(channel) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn create_rgba16f_texture(
+        device: &ID3D11Device,
+        width: u32,
+        height: u32,
+        fill_fn: impl Fn(u32, u32) -> [f32; 4],
+    ) -> ID3D11Texture2D {
+        let mut data = vec![0u16; (width * height * 4) as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let idx = ((y * width + x) * 4) as usize;
+                let px = fill_fn(x, y);
+                for ch in 0..4 {
+                    data[idx + ch] = f32_to_f16(px[ch]);
+                }
+            }
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: data.as_ptr().cast(),
+            SysMemPitch: width * 8,
+            SysMemSlicePitch: 0,
+        };
+        let mut texture = None;
+        unsafe { device.CreateTexture2D(&desc, Some(&init), Some(&mut texture)) }.unwrap();
+        texture.unwrap()
+    }
+
+    #[test]
+    fn gpu_hdr_rgba16f_normalizes_sdr_white_and_matches_sdr_reference() {
+        let (device, context) = create_test_device();
+        let sdr_scale = 4.5f32;
+        let hdr_info = DisplayColorInfo {
+            hdr_enabled: true,
+            sdr_white_scale: sdr_scale,
+        };
+        let mut hdr_proc =
+            FrameProcessor::new(device.clone(), context.clone(), ScalerMode::Auto, hdr_info);
+        let mut sdr_proc = FrameProcessor::new(
+            device.clone(),
+            context.clone(),
+            ScalerMode::Auto,
+            DisplayColorInfo::default(),
+        );
+
+        let colors: [(&str, [u8; 3]); 4] = [
+            ("sidebar", [16, 21, 18]),
+            ("selected", [40, 55, 33]),
+            ("live", [198, 48, 60]),
+            ("white", [255, 255, 255]),
+        ];
+        for (src_w, src_h, exp_w, exp_h) in [(2560, 1440, 1920, 1080), (1280, 720, 1280, 720)] {
+            for (name, [r, g, b]) in colors {
+                let hdr_tex = create_rgba16f_texture(&device, src_w, src_h, |_, _| {
+                    [
+                        srgb_to_linear(r) * sdr_scale,
+                        srgb_to_linear(g) * sdr_scale,
+                        srgb_to_linear(b) * sdr_scale,
+                        1.0,
+                    ]
+                });
+                let sdr_tex = create_bgra_texture(&device, src_w, src_h, |_, _| [b, g, r, 255]);
+                let hdr_yuv = hdr_proc
+                    .process_texture(&hdr_tex, src_w, src_h)
+                    .unwrap()
+                    .unwrap();
+                let sdr_yuv = sdr_proc
+                    .process_texture(&sdr_tex, src_w, src_h)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!((hdr_yuv.width(), hdr_yuv.height()), (exp_w, exp_h));
+                let sample = |yuv: &I420Buffer| {
+                    let (sy, su, sv) = yuv.strides();
+                    let (y, u, v) = yuv.data();
+                    let (px, py) = (exp_w / 2, exp_h / 2);
+                    (
+                        y[(py * sy + px) as usize],
+                        u[((py / 2) * su + (px / 2)) as usize],
+                        v[((py / 2) * sv + (px / 2)) as usize],
+                    )
+                };
+                let (hy, hu, hv) = sample(&hdr_yuv);
+                let (sy, su, sv) = sample(&sdr_yuv);
+                assert!(
+                    hy.abs_diff(sy) <= 2 && hu.abs_diff(su) <= 2 && hv.abs_diff(sv) <= 2,
+                    "HDR mismatch for {name} at {src_w}x{src_h}: hdr=({hy},{hu},{hv}) sdr=({sy},{su},{sv})"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn staging_texture_is_reused_across_identical_dimensions() {
         let (device, context) = create_test_device();
-        let mut processor = FrameProcessor::new(device.clone(), context, ScalerMode::Auto);
+        let mut processor = FrameProcessor::new(
+            device.clone(),
+            context,
+            ScalerMode::Auto,
+            DisplayColorInfo::default(),
+        );
         let tex = create_bgra_texture(&device, 2560, 1440, |x, y| {
             [(x & 0xff) as u8, (y & 0xff) as u8, 128, 255]
         });
@@ -1072,6 +1503,7 @@ mod tests {
                     &device,
                     src_w,
                     src_h,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
                     D3D11_USAGE_STAGING,
                     0,
                     D3D11_CPU_ACCESS_READ.0 as u32,
@@ -1115,10 +1547,15 @@ mod tests {
                 / (1024.0 * 1024.0);
 
             for (label, mode) in [
-                ("auto(vp/blit)", ScalerMode::Auto),
+                ("auto(blit/vp)", ScalerMode::Auto),
                 ("shader_blit", ScalerMode::ShaderBlitOnly),
             ] {
-                let mut processor = FrameProcessor::new(device.clone(), context.clone(), mode);
+                let mut processor = FrameProcessor::new(
+                    device.clone(),
+                    context.clone(),
+                    mode,
+                    DisplayColorInfo::default(),
+                );
                 // Warmup compiles shaders / creates cached GPU resources once.
                 let _ = processor.process_texture(&tex, src_w, src_h).unwrap();
                 let new_start = Instant::now();
