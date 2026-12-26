@@ -19,6 +19,11 @@ use std::{
 };
 use tauri::{State, Webview};
 use tokio::sync::watch;
+use windows::{
+    Graphics::Capture::{GraphicsCaptureAccess, GraphicsCaptureAccessKind},
+    Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus,
+    Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+};
 use windows_capture::{
     capture::{CaptureControl, Context, GraphicsCaptureApiHandler},
     frame::Frame,
@@ -64,7 +69,7 @@ struct Share {
     cancel: watch::Sender<bool>,
     done: watch::Receiver<bool>,
     finished: watch::Sender<bool>,
-    selection: Option<Selection>,
+    selection: Option<(Selection, DrawBorderSettings)>,
 }
 
 fn clear(slot: &Mutex<Option<Share>>, id: &str) {
@@ -93,7 +98,7 @@ pub(crate) async fn pick_screen_share(
     sharing: State<'_, Sharing>,
 ) -> Result<bool, &'static str> {
     let owner = webview.window().hwnd().map_err(|_| CAPTURE_ERROR)?.0 as usize;
-    let cancel = {
+    let mut cancel = {
         let mut slot = sharing.0.lock().map_err(|_| BUSY)?;
         if slot.is_some() {
             return Err(BUSY);
@@ -109,22 +114,59 @@ pub(crate) async fn pick_screen_share(
         });
         cancelled
     };
-    let selected = tauri::async_runtime::spawn_blocking(move || picker::pick(owner, cancel))
+    let picker_cancel = cancel.clone();
+    let selected = tauri::async_runtime::spawn_blocking(move || picker::pick(owner, picker_cancel))
         .await
         .map_err(|_| CAPTURE_ERROR)
         .and_then(|result| result);
     if let Ok(Some(selection)) = selected {
+        // Ask before the WebView requests the short-lived LiveKit token.
+        let border = capture_border(&mut cancel).await;
         let mut slot = sharing.0.lock().map_err(|_| BUSY)?;
         if let Some(share) = slot
             .as_mut()
             .filter(|share| share.id == id && !*share.cancel.borrow())
         {
-            share.selection = Some(selection);
+            share.selection = Some((selection, border));
             return Ok(true);
         }
     }
     clear(&sharing.0, &id);
     selected.map(|_| false)
+}
+
+async fn capture_border(cancel: &mut watch::Receiver<bool>) -> DrawBorderSettings {
+    if *cancel.borrow() {
+        return DrawBorderSettings::Default;
+    }
+
+    let request = unsafe {
+        if RoInitialize(RO_INIT_MULTITHREADED).is_err() {
+            return DrawBorderSettings::Default;
+        }
+        let request =
+            GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless);
+        RoUninitialize();
+        request
+    };
+    let Ok(access) = request else {
+        return DrawBorderSettings::Default;
+    };
+
+    tokio::select! {
+        biased;
+        () = stopped(cancel) => {
+            let _ = access.Cancel();
+            DrawBorderSettings::Default
+        }
+        status = async { access.clone().await } => {
+            if matches!(status, Ok(AppCapabilityAccessStatus::Allowed)) {
+                DrawBorderSettings::WithoutBorder
+            } else {
+                DrawBorderSettings::Default
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -155,7 +197,7 @@ impl Sharing {
         origin: String,
         token: String,
     ) -> Result<(), &'static str> {
-        let (source, cancel) = {
+        let ((selection, border), cancel) = {
             let mut slot = self.0.lock().map_err(|_| BUSY)?;
             let Some(share) = slot
                 .as_mut()
@@ -175,7 +217,7 @@ impl Sharing {
         // Keep cleanup alive if the WebView that invoked this command is destroyed.
         tauri::async_runtime::spawn(async move {
             let _active = active;
-            publish(source, origin, token, cancel).await
+            publish(selection, border, origin, token, cancel).await
         })
         .await
         .map_err(|_| CAPTURE_ERROR)?
@@ -184,6 +226,7 @@ impl Sharing {
 
 async fn publish(
     selection: Selection,
+    border: DrawBorderSettings,
     origin: String,
     token: String,
     mut cancel: watch::Receiver<bool>,
@@ -205,10 +248,10 @@ async fn publish(
     let (screen, mut frames) = watch::channel(None);
     let capture = tauri::async_runtime::spawn_blocking(move || match selection.source {
         Source::Window { window, pid } if window.process_id().ok() == Some(pid) => {
-            begin_capture(window, screen)
+            begin_capture(window, border, screen)
         }
         Source::Window { .. } => Err(CAPTURE_ERROR),
-        Source::Monitor(monitor) => begin_capture(monitor, screen),
+        Source::Monitor(monitor) => begin_capture(monitor, border, screen),
     })
     .await
     .map_err(|_| CAPTURE_ERROR)??;
@@ -344,12 +387,13 @@ async fn forward_frames(
 
 fn begin_capture(
     source: impl TryIntoCaptureItemWithType + Send + 'static,
+    border: DrawBorderSettings,
     output: watch::Sender<ScreenFrame>,
 ) -> Result<CaptureControl<Capture, &'static str>, &'static str> {
     Capture::start_free_threaded(Settings::new(
         source,
         CursorCaptureSettings::Default,
-        DrawBorderSettings::Default,
+        border,
         SecondaryWindowSettings::Default,
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,

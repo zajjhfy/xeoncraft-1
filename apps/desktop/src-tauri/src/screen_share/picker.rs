@@ -9,7 +9,7 @@ use windows_sys::Win32::{
     UI::{
         Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED},
         HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow},
-        Input::KeyboardAndMouse::{EnableWindow, SetFocus, VK_ESCAPE, VK_RETURN},
+        Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, SetFocus, VK_ESCAPE, VK_RETURN},
         WindowsAndMessaging::*,
     },
 };
@@ -62,6 +62,7 @@ struct Dialog {
     bg: HBRUSH,
     thumbnail: Cell<isize>,
     result: Cell<Option<Selection>>,
+    closing: Cell<bool>,
     sound: Cell<bool>,
     dpi: i32,
 }
@@ -281,6 +282,7 @@ pub(super) fn pick(
             font_resource,
             thumbnail: Cell::new(0),
             result: Cell::new(None),
+            closing: Cell::new(false),
             sound: Cell::new(false),
             bg: CreateSolidBrush(BG),
             surface: CreateSolidBrush(SURFACE),
@@ -340,13 +342,17 @@ pub(super) fn pick(
         );
         // Keep the dialog itself out of a monitor stream where Windows supports it.
         SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-        EnableWindow(owner, 0);
+        let restore_owner = IsWindowEnabled(owner) != 0;
+        if restore_owner {
+            EnableWindow(owner, 0);
+        }
         SetTimer(hwnd, 1, 100, None);
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         SetFocus(dialog.list.get());
         let mut msg = MSG::default();
         while IsWindow(hwnd) != 0
+            && !dialog.closing.get()
             && !*cancel.borrow()
             && GetMessageW(&mut msg, null_mut(), 0, 0) > 0
         {
@@ -365,11 +371,16 @@ pub(super) fn pick(
                 DispatchMessageW(&msg);
             }
         }
+        if restore_owner {
+            // The owner must be eligible for activation before the picker disappears.
+            EnableWindow(owner, 1);
+            if GetForegroundWindow() == hwnd {
+                SetForegroundWindow(owner);
+            }
+        }
         if IsWindow(hwnd) != 0 {
             DestroyWindow(hwnd);
         }
-        EnableWindow(owner, 1);
-        SetForegroundWindow(owner);
         Ok(dialog.result.get().filter(|_| !*cancel.borrow()))
     }
 }
@@ -541,18 +552,20 @@ unsafe extern "system" fn window_proc(
                             sound: dialog.sound.get(),
                         }));
                         if dialog.result.get().is_some() {
-                            DestroyWindow(hwnd);
+                            dialog.closing.set(true);
                         }
                     }
-                    CANCEL => {
-                        DestroyWindow(hwnd);
-                    }
+                    CANCEL => dialog.closing.set(true),
                     SOUND => {
                         dialog.sound.set(!dialog.sound.get());
                         InvalidateRect(GetDlgItem(hwnd, SOUND.into()), std::ptr::null(), 0);
                     }
                     _ => {}
                 }
+                0
+            }
+            WM_CLOSE => {
+                dialog.closing.set(true);
                 0
             }
             WM_DRAWITEM => {
