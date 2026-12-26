@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Channel } from "../../generated/protocol";
-import { pingQuality, VoiceCallStatus, voiceStatusText } from "./channels";
+import { canAdjustParticipantVolume, pingQuality, VoiceCallStatus, voiceStatusText } from "./channels";
 import type { VoiceRooms } from "./channels";
 
 const voiceChannels: Channel[] = [
@@ -146,5 +146,57 @@ describe("VoiceCallStatus", () => {
     }));
 
     expect(html).toContain("К просмотру стрима");
+  });
+});
+
+describe("canAdjustParticipantVolume", () => {
+  it("allows adjusting another participant only when connected or reconnecting in the same channel", () => {
+    expect(canAdjustParticipantVolume({
+      callPhase: "connected",
+      callChannelId: "voice-1",
+      targetChannelId: "voice-1",
+      participantId: "u-bob",
+      selfId: "u-self",
+    })).toBe(true);
+    expect(canAdjustParticipantVolume({
+      callPhase: "reconnecting",
+      callChannelId: "voice-1",
+      targetChannelId: "voice-1",
+      participantId: "u-bob",
+      selfId: "u-self",
+    })).toBe(true);
+  });
+
+  it("denies adjusting volume outside the voice channel, in another channel, during join/leave, or for self", () => {
+    for (const callPhase of ["idle", "joining", "leaving"] as const) {
+      expect(canAdjustParticipantVolume({
+        callPhase,
+        callChannelId: "voice-1",
+        targetChannelId: "voice-1",
+        participantId: "u-bob",
+        selfId: "u-self",
+      })).toBe(false);
+    }
+    expect(canAdjustParticipantVolume({
+      callPhase: "connected",
+      callChannelId: undefined,
+      targetChannelId: "voice-1",
+      participantId: "u-bob",
+      selfId: "u-self",
+    })).toBe(false);
+    expect(canAdjustParticipantVolume({
+      callPhase: "connected",
+      callChannelId: "voice-2",
+      targetChannelId: "voice-1",
+      participantId: "u-bob",
+      selfId: "u-self",
+    })).toBe(false);
+    expect(canAdjustParticipantVolume({
+      callPhase: "connected",
+      callChannelId: "voice-1",
+      targetChannelId: "voice-1",
+      participantId: "u-self",
+      selfId: "u-self",
+    })).toBe(false);
   });
 });

@@ -11,7 +11,7 @@ import type { Channel, MemberSummary, User, VoiceParticipant, VoiceSnapshot } fr
 import type { OpenProfile } from "../profile-dialog";
 import { ServerAvatar } from "../server-avatar";
 import type { RoomParticipantState, ScreenShareStream } from "./call";
-import { ParticipantVolumeMenu } from "./channels";
+import { canAdjustParticipantVolume, ParticipantVolumeMenu } from "./channels";
 import type { VoiceRooms, VolumeMenuAnchor } from "./channels";
 
 const participantOrder = new Intl.Collator("ru", { sensitivity: "accent" });
@@ -486,7 +486,13 @@ export function VoiceCallScreen({
     ],
   );
 
-  const activeVolumeParticipant = volumeMenu
+  const activeVolumeParticipant = volumeMenu && canAdjustParticipantVolume({
+    callPhase: phase,
+    callChannelId: callView.channelId,
+    targetChannelId: channel.id,
+    participantId: volumeMenu.userId,
+    selfId: self.id,
+  })
     ? participants.find((entry) => entry.user.id === volumeMenu.userId)
     : undefined;
   if (volumeMenu && !activeVolumeParticipant) {
@@ -552,7 +558,13 @@ export function VoiceCallScreen({
           }}
           onContextMenu={(event) => {
             event.preventDefault();
-            if (entry.isLocal) return;
+            if (!canAdjustParticipantVolume({
+              callPhase: phase,
+              callChannelId: callView.channelId,
+              targetChannelId: channel.id,
+              participantId: entry.user.id,
+              selfId: self.id,
+            })) return;
             const trigger = event.currentTarget;
             const bounds = trigger.getBoundingClientRect();
             closeProfile();

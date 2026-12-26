@@ -78,6 +78,24 @@ export type VoiceRooms = ReturnType<typeof useVoiceRooms>;
 
 export type VolumeMenuAnchor = { userId: string; channelId: string; trigger: HTMLButtonElement; x: number; y: number };
 
+export function canAdjustParticipantVolume({
+  callPhase,
+  callChannelId,
+  targetChannelId,
+  participantId,
+  selfId,
+}: {
+  callPhase: VoiceRooms["callView"]["phase"];
+  callChannelId?: string;
+  targetChannelId: string;
+  participantId: string;
+  selfId: string;
+}): boolean {
+  if (participantId === selfId) return false;
+  if (callPhase !== "connected" && callPhase !== "reconnecting") return false;
+  return callChannelId === targetChannelId;
+}
+
 export function VoiceChannels({
   channels, voice, profile, token, members, selfId, viewingCall, onOpenCallScreen,
   focusedStreamId, setFocusedStreamId, onJoinAndWatch, hoverSuppressed = false,
@@ -135,13 +153,20 @@ export function VoiceChannels({
     };
   }, [hoverController, hoveredStream]);
   const liveTargets = new Map<string, { screenSharing: boolean; screenShare?: VoiceScreenShare }>();
-  const activeMenuSnapshot = volumeMenu && channels.some(({ id }) => id === volumeMenu.channelId)
+  const volumeMenuAllowed = Boolean(
+    volumeMenu && canAdjustParticipantVolume({
+      callPhase: callView.phase,
+      callChannelId: callView.channelId,
+      targetChannelId: volumeMenu.channelId,
+      participantId: volumeMenu.userId,
+      selfId,
+    }),
+  );
+  const activeMenuSnapshot = volumeMenu && volumeMenuAllowed && channels.some(({ id }) => id === volumeMenu.channelId)
     ? snapshot?.rooms.find(({ channel_id }) => channel_id === volumeMenu.channelId)
       ?.participants.find(({ id }) => id === volumeMenu.userId)
     : undefined;
-  const activeMenuLive = volumeMenu
-    && callView.channelId === volumeMenu.channelId
-    && callView.phase !== "idle"
+  const activeMenuLive = volumeMenu && volumeMenuAllowed
     ? callView.roomParticipants.find(({ userId }) => userId === volumeMenu.userId)
     : undefined;
   const activeMenuParticipant = activeMenuSnapshot
@@ -295,7 +320,13 @@ export function VoiceChannels({
                               onContextMenu={(event) => {
                                 event.preventDefault();
                                 hoverController.closeImmediately();
-                                if (participant.id === selfId) return;
+                                if (!canAdjustParticipantVolume({
+                                  callPhase: callView.phase,
+                                  callChannelId: callView.channelId,
+                                  targetChannelId: id,
+                                  participantId: participant.id,
+                                  selfId,
+                                })) return;
                                 const trigger = event.currentTarget;
                                 const bounds = trigger.getBoundingClientRect();
                                 closeProfile();
