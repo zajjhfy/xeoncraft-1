@@ -1,4 +1,5 @@
 use super::{CAPTURE_ERROR, ScreenSharePreset, Selection, Source};
+use protocol::native::ScreenSharePickerTheme;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -71,6 +72,18 @@ impl Color {
         }
     }
 
+    fn parse_hex(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+        if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        Some(Self::new(r, g, b))
+    }
+
     fn blend(dst: u32, src: Self, alpha: f32) -> u32 {
         let a = alpha.clamp(0.0, 1.0);
         if a <= 0.0 {
@@ -90,21 +103,133 @@ impl Color {
     }
 }
 
-// Design system tokens matching apps/desktop/ui/src/style.css.
-const BG: Color = Color::new(20, 25, 22); // --server-bg #141916
-const BAR: Color = Color::new(22, 29, 24); // --server-bar #161d18
-const SIDEBAR: Color = Color::new(16, 21, 18); // --server-sidebar #101512
-const SURFACE: Color = Color::new(27, 36, 30); // --server-surface #1b241e
-const RAISED: Color = Color::new(32, 42, 34); // --server-raised #202a22
-const BORDER: Color = Color::new(43, 53, 45); // --server-border #2b352d
-const SELECTED: Color = Color::new(40, 55, 33); // --server-selected #283721
-const SELECTED_BORDER: Color = Color::new(58, 82, 50); // --server-selected-border #3a5232
-const ACCENT: Color = Color::new(208, 247, 137); // --server-accent #d0f789
-const INK: Color = Color::new(23, 33, 18); // --server-ink #172112
-const TEXT: Color = Color::new(242, 245, 239); // --server-text #f2f5ef
-const BODY: Color = Color::new(212, 223, 212); // --server-body #d4dfd4
-const MUTED: Color = Color::new(165, 176, 165); // --server-muted #a5b0a5
-const DIM: Color = Color::new(149, 165, 153); // --server-dim #95a599
+// Default design system tokens matching apps/desktop/ui/src/style.css.
+const DEFAULT_BG: Color = Color::new(20, 25, 22); // --server-bg #141916
+const DEFAULT_BAR: Color = Color::new(22, 29, 24); // --server-bar #161d18
+const DEFAULT_SIDEBAR: Color = Color::new(16, 21, 18); // --server-sidebar #101512
+const DEFAULT_SURFACE: Color = Color::new(27, 36, 30); // --server-surface #1b241e
+const DEFAULT_RAISED: Color = Color::new(32, 42, 34); // --server-raised #202a22
+const DEFAULT_BORDER: Color = Color::new(43, 53, 45); // --server-border #2b352d
+const DEFAULT_SELECTED: Color = Color::new(40, 55, 33); // --server-selected #283721
+const DEFAULT_SELECTED_BORDER: Color = Color::new(58, 82, 50); // --server-selected-border #3a5232
+const DEFAULT_ACCENT: Color = Color::new(208, 247, 137); // --server-accent #d0f789
+const DEFAULT_INK: Color = Color::new(23, 33, 18); // --server-ink #172112
+const DEFAULT_TEXT: Color = Color::new(242, 245, 239); // --server-text #f2f5ef
+const DEFAULT_BODY: Color = Color::new(212, 223, 212); // --server-body #d4dfd4
+const DEFAULT_MUTED: Color = Color::new(165, 176, 165); // --server-muted #a5b0a5
+const DEFAULT_DIM: Color = Color::new(149, 165, 153); // --server-dim #95a599
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickerFontFamily {
+    Golos,
+    System,
+    Mono,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PickerTheme {
+    dark: bool,
+    bg: Color,
+    bar: Color,
+    sidebar: Color,
+    surface: Color,
+    raised: Color,
+    border: Color,
+    selected: Color,
+    selected_border: Color,
+    accent: Color,
+    accent_hover: Color,
+    ink: Color,
+    text: Color,
+    body: Color,
+    muted: Color,
+    dim: Color,
+    radius_control: i32,
+    radius_panel: i32,
+    radius_card: i32,
+    font_family: PickerFontFamily,
+}
+
+impl Default for PickerTheme {
+    fn default() -> Self {
+        Self {
+            dark: true,
+            bg: DEFAULT_BG,
+            bar: DEFAULT_BAR,
+            sidebar: DEFAULT_SIDEBAR,
+            surface: DEFAULT_SURFACE,
+            raised: DEFAULT_RAISED,
+            border: DEFAULT_BORDER,
+            selected: DEFAULT_SELECTED,
+            selected_border: DEFAULT_SELECTED_BORDER,
+            accent: DEFAULT_ACCENT,
+            accent_hover: DEFAULT_ACCENT.brighten(10),
+            ink: DEFAULT_INK,
+            text: DEFAULT_TEXT,
+            body: DEFAULT_BODY,
+            muted: DEFAULT_MUTED,
+            dim: DEFAULT_DIM,
+            radius_control: 8,
+            radius_panel: 11,
+            radius_card: 12,
+            font_family: PickerFontFamily::Golos,
+        }
+    }
+}
+
+impl PickerTheme {
+    pub(super) fn from_dto(dto: Option<ScreenSharePickerTheme>) -> Self {
+        let default = Self::default();
+        let Some(dto) = dto else {
+            return default;
+        };
+        let font_family = match dto.font_family.as_str() {
+            "golos" => PickerFontFamily::Golos,
+            "jetbrains-mono" => PickerFontFamily::Mono,
+            "system" | "inter" | "nunito" => PickerFontFamily::System,
+            _ => PickerFontFamily::Golos,
+        };
+        Self {
+            dark: dto.dark,
+            bg: Color::parse_hex(&dto.bg).unwrap_or(default.bg),
+            bar: Color::parse_hex(&dto.bar).unwrap_or(default.bar),
+            sidebar: Color::parse_hex(&dto.sidebar).unwrap_or(default.sidebar),
+            surface: Color::parse_hex(&dto.surface).unwrap_or(default.surface),
+            raised: Color::parse_hex(&dto.raised).unwrap_or(default.raised),
+            border: Color::parse_hex(&dto.border).unwrap_or(default.border),
+            selected: Color::parse_hex(&dto.selected).unwrap_or(default.selected),
+            selected_border: Color::parse_hex(&dto.selected_border)
+                .unwrap_or(default.selected_border),
+            accent: Color::parse_hex(&dto.accent).unwrap_or(default.accent),
+            accent_hover: Color::parse_hex(&dto.accent_hover).unwrap_or(default.accent_hover),
+            ink: Color::parse_hex(&dto.ink).unwrap_or(default.ink),
+            text: Color::parse_hex(&dto.text).unwrap_or(default.text),
+            body: Color::parse_hex(&dto.body).unwrap_or(default.body),
+            muted: Color::parse_hex(&dto.muted).unwrap_or(default.muted),
+            dim: Color::parse_hex(&dto.dim).unwrap_or(default.dim),
+            radius_control: i32::from(dto.radius_control.clamp(2, 16)),
+            radius_panel: i32::from(dto.radius_panel.clamp(2, 20)),
+            radius_card: i32::from(dto.radius_card.clamp(2, 22)),
+            font_family,
+        }
+    }
+
+    fn hover_shift(&self, color: Color, amount: i16) -> Color {
+        if self.dark {
+            color.brighten(amount)
+        } else {
+            color.brighten(-amount)
+        }
+    }
+
+    fn thumb_outer_radius(&self) -> i32 {
+        (self.radius_card - 2).max(2)
+    }
+
+    fn thumb_inner_radius(&self) -> i32 {
+        (self.radius_card - 5).max(1)
+    }
+}
 
 const EXCLUDED_WINDOW_CLASSES: &[&str] = &[
     "Windows.UI.Core.CoreWindow",
@@ -1249,6 +1374,7 @@ struct Dialog {
     sound: Cell<bool>,
     fps: Cell<ScreenSharePreset>,
     dpi: i32,
+    theme: PickerTheme,
 }
 
 impl Dialog {
@@ -1455,7 +1581,7 @@ impl Dialog {
                 let dc = buffer.dc;
                 let pixels = buffer.pixels();
                 let mut canvas = Canvas::new(pixels, w, h);
-                canvas.fill_rect(layout.client, BG);
+                canvas.fill_rect(layout.client, self.theme.bg);
 
                 if self.settings_open.get() {
                     self.paint_settings_canvas(&mut canvas, &layout);
@@ -1477,14 +1603,15 @@ impl Dialog {
     fn paint_grid_canvas(&self, canvas: &mut Canvas<'_>, layout: &PickerLayout) {
         let hovered = self.hovered.get();
         let active_tab = self.current.get();
+        let t = &self.theme;
 
         // Top segmented tab bar.
         canvas.draw_round_rect(
             layout.tab_bar,
             RoundRectStyle {
-                radius: self.px(11) as f32,
-                fill: Some(SIDEBAR),
-                border: Some(BORDER),
+                radius: self.px(t.radius_panel) as f32,
+                fill: Some(t.sidebar),
+                border: Some(t.border),
                 border_width: 1.0,
             },
         );
@@ -1495,9 +1622,9 @@ impl Dialog {
             let active = active_tab == tab;
             let is_hover = hovered == Some(HitTarget::Tab(tab));
             let (fill, border) = if active {
-                (Some(SELECTED), Some(SELECTED_BORDER))
+                (Some(t.selected), Some(t.selected_border))
             } else if is_hover {
-                (Some(SURFACE), None)
+                (Some(t.surface), None)
             } else {
                 (None, None)
             };
@@ -1505,7 +1632,7 @@ impl Dialog {
                 canvas.draw_round_rect(
                     rect,
                     RoundRectStyle {
-                        radius: self.px(8) as f32,
+                        radius: self.px(t.radius_control) as f32,
                         fill,
                         border,
                         border_width: 1.0,
@@ -1513,11 +1640,11 @@ impl Dialog {
                 );
             }
             let icon_color = if active {
-                ACCENT
+                t.accent
             } else if is_hover {
-                BODY
+                t.body
             } else {
-                MUTED
+                t.muted
             };
             let icon_size = self.px(16);
             let text_approx = if tab == TAB_APPS {
@@ -1546,8 +1673,8 @@ impl Dialog {
         let entries = self.current_entries();
         let scroll_y = self.scroll_y.get();
         let focused = self.focused_card.get();
-        let radius_outer = self.px(10) as f32;
-        let radius_inner = self.px(7) as f32;
+        let radius_outer = self.px(t.thumb_outer_radius()) as f32;
+        let radius_inner = self.px(t.thumb_inner_radius()) as f32;
 
         canvas.with_clip(layout.grid_viewport, |clipped| {
             for (idx, entry) in entries.iter().enumerate() {
@@ -1560,7 +1687,7 @@ impl Dialog {
                 let is_hover = hovered == Some(HitTarget::Card(idx));
                 let is_focused = focused == Some(idx);
                 let emphasized = is_hover || is_focused;
-                let border_color = if emphasized { ACCENT } else { BORDER };
+                let border_color = if emphasized { t.accent } else { t.border };
                 let border_w = if emphasized {
                     self.px(2).max(2) as f32
                 } else {
@@ -1570,7 +1697,7 @@ impl Dialog {
                     card.thumb,
                     RoundRectStyle {
                         radius: radius_outer,
-                        fill: Some(SIDEBAR),
+                        fill: Some(t.sidebar),
                         border: Some(border_color),
                         border_width: border_w,
                     },
@@ -1585,7 +1712,7 @@ impl Dialog {
                         card.thumb_inner,
                         RoundRectStyle {
                             radius: radius_inner,
-                            fill: Some(SURFACE),
+                            fill: Some(t.surface),
                             border: None,
                             border_width: 0.0,
                         },
@@ -1600,17 +1727,19 @@ impl Dialog {
                         bottom: cy + ph_size / 2,
                     };
                     if matches!(entry.source, Source::Window { .. }) {
-                        clipped.draw_window_icon(ph, DIM);
+                        clipped.draw_window_icon(ph, t.dim);
                     } else {
-                        clipped.draw_monitor_icon(ph, DIM);
+                        clipped.draw_monitor_icon(ph, t.dim);
                     }
                 }
 
                 // Draw fallback vector icon next to label when HICON is absent or entry is monitor.
                 if matches!(entry.source, Source::Monitor(_)) {
-                    clipped.draw_monitor_icon(card.icon, if emphasized { ACCENT } else { MUTED });
+                    clipped
+                        .draw_monitor_icon(card.icon, if emphasized { t.accent } else { t.muted });
                 } else if entry.icon.is_null() {
-                    clipped.draw_window_icon(card.icon, if emphasized { ACCENT } else { MUTED });
+                    clipped
+                        .draw_window_icon(card.icon, if emphasized { t.accent } else { t.muted });
                 }
             }
         });
@@ -1619,7 +1748,11 @@ impl Dialog {
         if let Some(thumb) = scrollbar_thumb_rect(layout, self.dpi, entries.len(), scroll_y) {
             let active =
                 self.dragging_scroll.get().is_some() || hovered == Some(HitTarget::ScrollbarThumb);
-            let color = if active { MUTED } else { BORDER.brighten(16) };
+            let color = if active {
+                t.muted
+            } else {
+                t.hover_shift(t.border, 16)
+            };
             canvas.draw_round_rect(
                 thumb,
                 RoundRectStyle {
@@ -1632,7 +1765,7 @@ impl Dialog {
         }
 
         // Footer bar + divider.
-        canvas.fill_rect(layout.footer, BAR);
+        canvas.fill_rect(layout.footer, t.bar);
         canvas.fill_rect(
             RECT {
                 left: layout.footer.left,
@@ -1640,7 +1773,7 @@ impl Dialog {
                 right: layout.footer.right,
                 bottom: layout.footer.top + 1,
             },
-            BORDER,
+            t.border,
         );
 
         // Quick sound toggle button.
@@ -1649,28 +1782,32 @@ impl Dialog {
         let (sound_fill, sound_border, sound_color) = if sound_on {
             (
                 if sound_hover {
-                    SELECTED.brighten(8)
+                    t.hover_shift(t.selected, 8)
                 } else {
-                    SELECTED
+                    t.selected
                 },
-                SELECTED_BORDER,
-                ACCENT,
+                t.selected_border,
+                t.accent,
             )
         } else {
             (
                 if sound_hover {
-                    RAISED.brighten(8)
+                    t.hover_shift(t.raised, 8)
                 } else {
-                    RAISED
+                    t.raised
                 },
-                if sound_hover { SELECTED_BORDER } else { BORDER },
-                if sound_hover { TEXT } else { MUTED },
+                if sound_hover {
+                    t.selected_border
+                } else {
+                    t.border
+                },
+                if sound_hover { t.text } else { t.muted },
             )
         };
         canvas.draw_round_rect(
             layout.footer_sound,
             RoundRectStyle {
-                radius: self.px(8) as f32,
+                radius: self.px(t.radius_control) as f32,
                 fill: Some(sound_fill),
                 border: Some(sound_border),
                 border_width: 1.0,
@@ -1693,13 +1830,17 @@ impl Dialog {
 
         // Settings gear button.
         let gear_hover = hovered == Some(HitTarget::FooterSettings);
-        let gear_fill = if gear_hover { SELECTED } else { RAISED };
-        let gear_border = if gear_hover { SELECTED_BORDER } else { BORDER };
-        let gear_color = if gear_hover { ACCENT } else { BODY };
+        let gear_fill = if gear_hover { t.selected } else { t.raised };
+        let gear_border = if gear_hover {
+            t.selected_border
+        } else {
+            t.border
+        };
+        let gear_color = if gear_hover { t.accent } else { t.body };
         canvas.draw_round_rect(
             layout.footer_settings,
             RoundRectStyle {
-                radius: self.px(8) as f32,
+                radius: self.px(t.radius_control) as f32,
                 fill: Some(gear_fill),
                 border: Some(gear_border),
                 border_width: 1.0,
@@ -1721,6 +1862,7 @@ impl Dialog {
     unsafe fn paint_grid_overlay(&self, dc: HDC, layout: &PickerLayout) {
         let hovered = self.hovered.get();
         let active_tab = self.current.get();
+        let t = &self.theme;
 
         // Tab labels.
         unsafe { SelectObject(dc, self.fonts.medium) };
@@ -1731,11 +1873,11 @@ impl Dialog {
             let active = active_tab == tab;
             let is_hover = hovered == Some(HitTarget::Tab(tab));
             let color = if active {
-                ACCENT
+                t.accent
             } else if is_hover {
-                TEXT
+                t.text
             } else {
-                MUTED
+                t.muted
             };
             let icon_size = self.px(16);
             let gap = self.px(8);
@@ -1771,10 +1913,10 @@ impl Dialog {
             };
             unsafe {
                 SelectObject(dc, self.fonts.regular);
-                label(dc, empty_text, layout.grid_viewport, MUTED, DT_CENTER);
+                label(dc, empty_text, layout.grid_viewport, t.muted, DT_CENTER);
             }
         } else {
-            let corner = self.px(14);
+            let corner = self.px(t.thumb_inner_radius() * 2);
             for (idx, entry) in entries.iter().enumerate() {
                 let card = grid_card_rect(layout, self.dpi, idx, scroll_y);
                 if card.card.bottom <= layout.grid_viewport.top
@@ -1848,7 +1990,7 @@ impl Dialog {
                         dc,
                         &entry.name,
                         card.label,
-                        if emphasized { ACCENT } else { TEXT },
+                        if emphasized { t.accent } else { t.text },
                         DT_LEFT,
                     );
                 }
@@ -1869,7 +2011,7 @@ impl Dialog {
                 dc,
                 preset_title(preset),
                 layout.footer_info_title,
-                TEXT,
+                t.text,
                 DT_LEFT,
             );
             SelectObject(dc, self.fonts.small);
@@ -1877,17 +2019,17 @@ impl Dialog {
                 dc,
                 &preset_summary(preset, sound_on),
                 layout.footer_info_sub,
-                MUTED,
+                t.muted,
                 DT_LEFT,
             );
 
             let sound_hover = hovered == Some(HitTarget::FooterSound);
             let sound_color = if sound_on {
-                ACCENT
+                t.accent
             } else if sound_hover {
-                TEXT
+                t.text
             } else {
-                MUTED
+                t.muted
             };
             let sound_label_rect = RECT {
                 left: layout.footer_sound.left + self.px(36),
@@ -1914,15 +2056,20 @@ impl Dialog {
         let hovered = self.hovered.get();
         let current_preset = self.fps.get();
         let sound_on = self.sound.get();
+        let t = &self.theme;
 
         // Back button.
         let back_hover = hovered == Some(HitTarget::SettingsBack);
         canvas.draw_round_rect(
             layout.settings_back,
             RoundRectStyle {
-                radius: self.px(8) as f32,
-                fill: Some(if back_hover { SELECTED } else { RAISED }),
-                border: Some(if back_hover { SELECTED_BORDER } else { BORDER }),
+                radius: self.px(t.radius_control) as f32,
+                fill: Some(if back_hover { t.selected } else { t.raised }),
+                border: Some(if back_hover {
+                    t.selected_border
+                } else {
+                    t.border
+                }),
                 border_width: 1.0,
             },
         );
@@ -1937,7 +2084,7 @@ impl Dialog {
                 right: arrow_left + arrow_size,
                 bottom: arrow_top + arrow_size,
             },
-            if back_hover { ACCENT } else { BODY },
+            if back_hover { t.accent } else { t.body },
         );
 
         // Quality preset radio cards (.server-choice style).
@@ -1946,16 +2093,16 @@ impl Dialog {
             let selected = preset == current_preset;
             let is_hover = hovered == Some(HitTarget::SettingsPreset(idx));
             let (fill, border) = if selected {
-                (SELECTED, SELECTED_BORDER)
+                (t.selected, t.selected_border)
             } else if is_hover {
-                (SURFACE, SELECTED_BORDER)
+                (t.surface, t.selected_border)
             } else {
-                (SIDEBAR, BORDER)
+                (t.sidebar, t.border)
             };
             canvas.draw_round_rect(
                 rect,
                 RoundRectStyle {
-                    radius: self.px(12) as f32,
+                    radius: self.px(t.radius_card) as f32,
                     fill: Some(fill),
                     border: Some(border),
                     border_width: 1.0,
@@ -1965,10 +2112,16 @@ impl Dialog {
             let rcx = (rect.right - self.px(24)) as f32;
             let rcy = (rect.top + rect.bottom) as f32 * 0.5;
             if selected {
-                canvas.draw_ring(rcx, rcy, radio_r, radio_r - 1.5, ACCENT);
-                canvas.fill_circle(rcx, rcy, self.px(4) as f32, ACCENT);
+                canvas.draw_ring(rcx, rcy, radio_r, radio_r - 1.5, t.accent);
+                canvas.fill_circle(rcx, rcy, self.px(4) as f32, t.accent);
             } else {
-                canvas.draw_ring(rcx, rcy, radio_r, radio_r - 1.5, BORDER.brighten(24));
+                canvas.draw_ring(
+                    rcx,
+                    rcy,
+                    radio_r,
+                    radio_r - 1.5,
+                    t.hover_shift(t.border, 24),
+                );
             }
         }
 
@@ -1977,9 +2130,13 @@ impl Dialog {
         canvas.draw_round_rect(
             layout.settings_sound,
             RoundRectStyle {
-                radius: self.px(12) as f32,
-                fill: Some(if sound_hover { SURFACE } else { SIDEBAR }),
-                border: Some(if sound_hover { SELECTED_BORDER } else { BORDER }),
+                radius: self.px(t.radius_card) as f32,
+                fill: Some(if sound_hover { t.surface } else { t.sidebar }),
+                border: Some(if sound_hover {
+                    t.selected_border
+                } else {
+                    t.border
+                }),
                 border_width: 1.0,
             },
         );
@@ -1998,8 +2155,8 @@ impl Dialog {
             sw_rect,
             RoundRectStyle {
                 radius: sw_h as f32 * 0.5,
-                fill: Some(if sound_on { ACCENT } else { RAISED }),
-                border: Some(if sound_on { ACCENT } else { BORDER }),
+                fill: Some(if sound_on { t.accent } else { t.raised }),
+                border: Some(if sound_on { t.accent } else { t.border }),
                 border_width: 1.0,
             },
         );
@@ -2010,10 +2167,10 @@ impl Dialog {
         } else {
             sw_rect.left as f32 + self.px(12) as f32
         };
-        canvas.fill_circle(tcx, tcy, thumb_r, if sound_on { INK } else { MUTED });
+        canvas.fill_circle(tcx, tcy, thumb_r, if sound_on { t.ink } else { t.muted });
 
         // Footer bar + divider.
-        canvas.fill_rect(layout.footer, BAR);
+        canvas.fill_rect(layout.footer, t.bar);
         canvas.fill_rect(
             RECT {
                 left: layout.footer.left,
@@ -2021,7 +2178,7 @@ impl Dialog {
                 right: layout.footer.right,
                 bottom: layout.footer.top + 1,
             },
-            BORDER,
+            t.border,
         );
 
         // Primary "Готово" button.
@@ -2029,12 +2186,8 @@ impl Dialog {
         canvas.draw_round_rect(
             layout.settings_done,
             RoundRectStyle {
-                radius: self.px(8) as f32,
-                fill: Some(if done_hover {
-                    ACCENT.brighten(10)
-                } else {
-                    ACCENT
-                }),
+                radius: self.px(t.radius_control) as f32,
+                fill: Some(if done_hover { t.accent_hover } else { t.accent }),
                 border: None,
                 border_width: 0.0,
             },
@@ -2045,6 +2198,7 @@ impl Dialog {
         let hovered = self.hovered.get();
         let current_preset = self.fps.get();
         let sound_on = self.sound.get();
+        let t = &self.theme;
 
         unsafe {
             let back_hover = hovered == Some(HitTarget::SettingsBack);
@@ -2059,7 +2213,7 @@ impl Dialog {
                 dc,
                 "Назад",
                 back_text,
-                if back_hover { ACCENT } else { BODY },
+                if back_hover { t.accent } else { t.body },
                 DT_CENTER,
             );
 
@@ -2068,7 +2222,7 @@ impl Dialog {
                 dc,
                 "Настройки трансляции",
                 layout.settings_heading,
-                TEXT,
+                t.text,
                 DT_LEFT,
             );
 
@@ -2077,7 +2231,7 @@ impl Dialog {
                 dc,
                 "КАЧЕСТВО И ЧАСТОТА КАДРОВ",
                 layout.settings_quality_label,
-                DIM,
+                t.dim,
                 DT_LEFT,
             );
 
@@ -2101,15 +2255,15 @@ impl Dialog {
                     dc,
                     title,
                     title_rect,
-                    if selected { ACCENT } else { TEXT },
+                    if selected { t.accent } else { t.text },
                     DT_LEFT,
                 );
                 SelectObject(dc, self.fonts.small);
-                label(dc, subtitle, sub_rect, MUTED, DT_LEFT);
+                label(dc, subtitle, sub_rect, t.muted, DT_LEFT);
             }
 
             SelectObject(dc, self.fonts.section);
-            label(dc, "ЗВУК", layout.settings_sound_label, DIM, DT_LEFT);
+            label(dc, "ЗВУК", layout.settings_sound_label, t.dim, DT_LEFT);
 
             let sound_title = RECT {
                 left: layout.settings_sound.left + self.px(16),
@@ -2124,13 +2278,13 @@ impl Dialog {
                 bottom: layout.settings_sound.bottom - self.px(12),
             };
             SelectObject(dc, self.fonts.medium);
-            label(dc, "Передавать звук", sound_title, TEXT, DT_LEFT);
+            label(dc, "Передавать звук", sound_title, t.text, DT_LEFT);
             SelectObject(dc, self.fonts.small);
             label(
                 dc,
                 "Захват звука выбранного приложения или системного звука экрана",
                 sound_sub,
-                MUTED,
+                t.muted,
                 DT_LEFT,
             );
 
@@ -2144,12 +2298,12 @@ impl Dialog {
                     right: layout.settings_done.left - self.px(16),
                     bottom: layout.footer.bottom,
                 },
-                MUTED,
+                t.muted,
                 DT_LEFT,
             );
 
             SelectObject(dc, self.fonts.medium);
-            label(dc, "Готово", layout.settings_done, INK, DT_CENTER);
+            label(dc, "Готово", layout.settings_done, t.ink, DT_CENTER);
         }
     }
 
@@ -2412,6 +2566,7 @@ unsafe fn label(dc: HDC, text: &str, mut rect: RECT, color: Color, flags: u32) {
 pub(super) fn pick(
     owner: usize,
     cancel: watch::Receiver<bool>,
+    theme: PickerTheme,
 ) -> Result<Option<Selection>, &'static str> {
     let owner = owner as HWND;
     let windows: Vec<Entry> = Window::enumerate()
@@ -2500,18 +2655,25 @@ pub(super) fn pick(
         }) {
             return Err(CAPTURE_ERROR);
         }
-        let font_data = include_bytes!("../../../ui/src/assets/golos-text.ttf");
-        let mut font_count = 0;
-        let font_resource = AddFontMemResourceEx(
-            font_data.as_ptr().cast(),
-            font_data.len() as u32,
-            std::ptr::null(),
-            &raw mut font_count,
-        );
-        let family = if font_resource.is_null() {
-            "Segoe UI"
-        } else {
-            "Golos Text"
+        let (font_resource, family) = match theme.font_family {
+            PickerFontFamily::Golos => {
+                let font_data = include_bytes!("../../../ui/src/assets/golos-text.ttf");
+                let mut font_count = 0;
+                let resource = AddFontMemResourceEx(
+                    font_data.as_ptr().cast(),
+                    font_data.len() as u32,
+                    std::ptr::null(),
+                    &raw mut font_count,
+                );
+                let name = if resource.is_null() {
+                    "Segoe UI"
+                } else {
+                    "Golos Text"
+                };
+                (resource, name)
+            }
+            PickerFontFamily::Mono => (null_mut(), "Consolas"),
+            PickerFontFamily::System => (null_mut(), "Segoe UI"),
         };
         let dpi = GetDpiForWindow(owner).max(96) as i32;
         let fonts = Fonts {
@@ -2539,6 +2701,7 @@ pub(super) fn pick(
             sound: Cell::new(false),
             fps: Cell::new(ScreenSharePreset::default()),
             dpi,
+            theme,
         };
         let style = WS_CAPTION | WS_SYSMENU;
         let mut rect = dialog.layout().client;
@@ -2577,28 +2740,28 @@ pub(super) fn pick(
         if hwnd.is_null() {
             return Err(CAPTURE_ERROR);
         }
-        let dark: i32 = 1;
+        let dark: i32 = i32::from(dialog.theme.dark);
         DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE as _,
             (&raw const dark).cast(),
             size_of::<i32>() as _,
         );
-        let caption_color = BAR.colorref();
+        let caption_color = dialog.theme.bar.colorref();
         DwmSetWindowAttribute(
             hwnd,
             DWMWA_CAPTION_COLOR as _,
             (&raw const caption_color).cast(),
             size_of::<u32>() as _,
         );
-        let text_color = TEXT.colorref();
+        let text_color = dialog.theme.text.colorref();
         DwmSetWindowAttribute(
             hwnd,
             DWMWA_TEXT_COLOR as _,
             (&raw const text_color).cast(),
             size_of::<u32>() as _,
         );
-        let border_color = BORDER.colorref();
+        let border_color = dialog.theme.border.colorref();
         DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR as _,
@@ -3378,5 +3541,99 @@ mod tests {
             ),
             Some(HitTarget::SettingsDone)
         );
+    }
+
+    #[test]
+    fn picker_theme_from_dto_parses_custom_and_falls_back_on_invalid_hex() {
+        let default = PickerTheme::default();
+        assert_eq!(PickerTheme::from_dto(None), default);
+
+        let dto = ScreenSharePickerTheme {
+            dark: false,
+            bg: " #f5f7f4 ".to_owned(),
+            bar: "invalid".to_owned(),
+            sidebar: "eaegec".to_owned(),
+            surface: "#ffffff".to_owned(),
+            raised: "#e2e8e0".to_owned(),
+            border: "#cdd6cb".to_owned(),
+            selected: "#d9ead3".to_owned(),
+            selected_border: "#93c47d".to_owned(),
+            accent: "#2d6a32".to_owned(),
+            accent_hover: "#245728".to_owned(),
+            ink: "#ffffff".to_owned(),
+            text: "#182018".to_owned(),
+            body: "#283328".to_owned(),
+            muted: "#4f5e4f".to_owned(),
+            dim: "#6b786b".to_owned(),
+            radius_control: 0,
+            radius_panel: 99,
+            radius_card: 18,
+            font_family: "jetbrains-mono".to_owned(),
+        };
+        let theme = PickerTheme::from_dto(Some(dto));
+        assert!(!theme.dark);
+        assert_eq!(theme.bg, Color::new(0xf5, 0xf7, 0xf4));
+        assert_eq!(theme.bar, default.bar);
+        assert_eq!(theme.sidebar, default.sidebar);
+        assert_eq!(theme.accent, Color::new(0x2d, 0x6a, 0x32));
+        assert_eq!(theme.accent_hover, Color::new(0x24, 0x57, 0x28));
+        assert_eq!(theme.radius_control, 2);
+        assert_eq!(theme.radius_panel, 20);
+        assert_eq!(theme.radius_card, 18);
+        assert_eq!(theme.font_family, PickerFontFamily::Mono);
+        assert_eq!(theme.thumb_outer_radius(), 16);
+        assert_eq!(theme.thumb_inner_radius(), 13);
+
+        let system_theme = PickerTheme::from_dto(Some(ScreenSharePickerTheme {
+            font_family: "inter".to_owned(),
+            ..sample_dto()
+        }));
+        assert_eq!(system_theme.font_family, PickerFontFamily::System);
+
+        let unknown_font_theme = PickerTheme::from_dto(Some(ScreenSharePickerTheme {
+            font_family: "unknown-font".to_owned(),
+            ..sample_dto()
+        }));
+        assert_eq!(unknown_font_theme.font_family, PickerFontFamily::Golos);
+    }
+
+    fn sample_dto() -> ScreenSharePickerTheme {
+        ScreenSharePickerTheme {
+            dark: true,
+            bg: "#141916".to_owned(),
+            bar: "#161d18".to_owned(),
+            sidebar: "#101512".to_owned(),
+            surface: "#1b241e".to_owned(),
+            raised: "#202a22".to_owned(),
+            border: "#2b352d".to_owned(),
+            selected: "#283721".to_owned(),
+            selected_border: "#3a5232".to_owned(),
+            accent: "#d0f789".to_owned(),
+            accent_hover: "#daf9a1".to_owned(),
+            ink: "#172112".to_owned(),
+            text: "#f2f5ef".to_owned(),
+            body: "#d4dfd4".to_owned(),
+            muted: "#a5b0a5".to_owned(),
+            dim: "#95a599".to_owned(),
+            radius_control: 8,
+            radius_panel: 11,
+            radius_card: 12,
+            font_family: "golos".to_owned(),
+        }
+    }
+
+    #[test]
+    fn picker_theme_hover_shift_brightens_dark_and_darkens_light() {
+        let base = Color::new(100, 110, 120);
+        let dark_theme = PickerTheme {
+            dark: true,
+            ..PickerTheme::default()
+        };
+        let light_theme = PickerTheme {
+            dark: false,
+            ..PickerTheme::default()
+        };
+        assert_eq!(dark_theme.hover_shift(base, 12), Color::new(112, 122, 132));
+        assert_eq!(light_theme.hover_shift(base, 12), Color::new(88, 98, 108));
     }
 }

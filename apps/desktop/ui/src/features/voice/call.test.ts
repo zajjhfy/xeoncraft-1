@@ -1481,4 +1481,41 @@ describe("voice call", () => {
     await leaveShare;
     expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["voice_disconnect"]);
   });
+
+  it("exposes screenSharePickerOpen only while the native picker is open", async () => {
+    vi.mocked(supportsNativeScreenShare).mockReturnValue(true);
+    vi.mocked(screenShareToken).mockResolvedValue({ token: "screen-token", expires_at: "2030-01-01T00:00:00Z" });
+    let resolvePicker!: (value: { title: string; quality: string; has_audio: boolean } | null) => void;
+    vi.mocked(pickScreenShare).mockImplementation(
+      () => new Promise((resolve) => { resolvePicker = resolve; }),
+    );
+    let finishShare!: () => void;
+    vi.mocked(startScreenShare).mockImplementation(() => new Promise<void>((resolve) => { finishShare = resolve; }));
+    vi.mocked(stopScreenShare).mockImplementation(async () => { finishShare(); });
+
+    const call = new VoiceCall(profile, "session", vi.fn(), undefined, "self-user");
+    expect(call.getView().screenSharePickerOpen).toBe(false);
+    await call.join("room");
+
+    // Cancel case: open while pending, closed immediately after returning null.
+    const cancelTask = call.toggleScreenShare();
+    expect(call.getView().screenSharePickerOpen).toBe(true);
+    resolvePicker(null);
+    await cancelTask;
+    expect(call.getView().screenSharePickerOpen).toBe(false);
+
+    // Selection case: closed before startScreenShare finishes.
+    vi.mocked(pickScreenShare).mockImplementationOnce(
+      () => new Promise((resolve) => { resolvePicker = resolve; }),
+    );
+    const startTask = call.toggleScreenShare();
+    expect(call.getView().screenSharePickerOpen).toBe(true);
+    resolvePicker({ title: "Экран 1", quality: "1080p · 30 fps", has_audio: false });
+    await vi.waitFor(() => expect(startScreenShare).toHaveBeenCalled());
+    expect(call.getView().screenSharePickerOpen).toBe(false);
+
+    await call.leave();
+    await startTask;
+    expect(call.getView().screenSharePickerOpen).toBe(false);
+  });
 });

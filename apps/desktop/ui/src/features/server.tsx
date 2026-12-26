@@ -850,6 +850,9 @@ function ChannelWorkspace({
           close={() => setEditingChannelId(undefined)}
         />
       )}
+      {voice.callView.screenSharePickerOpen && (
+        <div className="native-modal-backdrop" aria-hidden="true" />
+      )}
     </div>
   );
 }

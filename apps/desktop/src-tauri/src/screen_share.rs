@@ -21,7 +21,9 @@ use livekit::{
         video_source::native::NativeVideoSource,
     },
 };
-use protocol::native::{SCREEN_SHARE_NOTICE_EVENT, ScreenShareNotice, ScreenShareSelectionInfo};
+use protocol::native::{
+    SCREEN_SHARE_NOTICE_EVENT, ScreenShareNotice, ScreenSharePickerTheme, ScreenShareSelectionInfo,
+};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -218,10 +220,12 @@ impl Drop for ActiveShare {
 #[tauri::command]
 pub(crate) async fn pick_screen_share(
     id: String,
+    theme: Option<ScreenSharePickerTheme>,
     webview: Webview,
     sharing: State<'_, Sharing>,
 ) -> Result<Option<ScreenShareSelectionInfo>, &'static str> {
     let owner = webview.window().hwnd().map_err(|_| CAPTURE_ERROR)?.0 as usize;
+    let picker_theme = picker::PickerTheme::from_dto(theme);
     let mut cancel = {
         let mut slot = sharing.0.lock().map_err(|_| BUSY)?;
         if slot.is_some() {
@@ -239,10 +243,12 @@ pub(crate) async fn pick_screen_share(
         cancelled
     };
     let picker_cancel = cancel.clone();
-    let selected = tauri::async_runtime::spawn_blocking(move || picker::pick(owner, picker_cancel))
-        .await
-        .map_err(|_| CAPTURE_ERROR)
-        .and_then(|result| result);
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        picker::pick(owner, picker_cancel, picker_theme)
+    })
+    .await
+    .map_err(|_| CAPTURE_ERROR)
+    .and_then(|result| result);
     if let Ok(Some(selection)) = selected {
         let info = ScreenShareSelectionInfo {
             title: preview::sanitize_title(&selection.title),

@@ -142,6 +142,31 @@ pub struct ScreenSharePreview {
     pub data_base64: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenSharePickerTheme {
+    pub dark: bool,
+    pub bg: String,
+    pub bar: String,
+    pub sidebar: String,
+    pub surface: String,
+    pub raised: String,
+    pub border: String,
+    pub selected: String,
+    pub selected_border: String,
+    pub accent: String,
+    pub accent_hover: String,
+    pub ink: String,
+    pub text: String,
+    pub body: String,
+    pub muted: String,
+    pub dim: String,
+    pub radius_control: u8,
+    pub radius_panel: u8,
+    pub radius_card: u8,
+    pub font_family: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum AppIconId {

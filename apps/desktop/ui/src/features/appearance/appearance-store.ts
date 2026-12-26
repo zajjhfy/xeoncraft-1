@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { ScreenSharePickerTheme } from "../../generated/protocol";
 import {
   adjustColorForContrast,
   resolveEffectivePalette,
@@ -709,4 +710,39 @@ export function initAppearance(): () => void {
   return () => {
     cleanupListeners?.();
   };
+}
+
+export function buildScreenSharePickerTheme(
+  config: AppearanceConfig,
+  systemPrefersDark: boolean,
+): ScreenSharePickerTheme {
+  const palette = resolveEffectivePalette(config, systemPrefersDark);
+  const radius = RADIUS_PRESET_MAP.get(config.radiusPreset) ?? RADIUS_PRESET_MAP.get("standard")!;
+  return {
+    dark: palette.colorScheme === "dark",
+    bg: palette.base.bg,
+    bar: palette.base.bar,
+    sidebar: palette.base.sidebar,
+    surface: palette.base.surface,
+    raised: palette.base.raised,
+    border: palette.base.border,
+    selected: palette.derived.selected,
+    selected_border: palette.derived.selectedBorder,
+    accent: palette.base.accent,
+    accent_hover: palette.derived.accentHover,
+    ink: palette.derived.ink,
+    text: palette.base.text,
+    body: palette.derived.body,
+    muted: palette.base.muted,
+    dim: palette.derived.dim,
+    radius_control: radius.control,
+    radius_panel: radius.panel,
+    radius_card: radius.card,
+    font_family: config.fontFamily,
+  };
+}
+
+export function getCurrentScreenSharePickerTheme(): ScreenSharePickerTheme {
+  const { config, systemPrefersDark } = useAppearanceStore.getState();
+  return buildScreenSharePickerTheme(config, systemPrefersDark);
 }

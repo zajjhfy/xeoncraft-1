@@ -178,6 +178,8 @@ export type ScreenShareSelectionInfo = { title: string, quality: string, has_aud
 
 export type ScreenSharePreview = { id: string, mime: string, data_base64: string, };
 
+export type ScreenSharePickerTheme = { dark: boolean, bg: string, bar: string, sidebar: string, surface: string, raised: string, border: string, selected: string, selected_border: string, accent: string, accent_hover: string, ink: string, text: string, body: string, muted: string, dim: string, radius_control: number, radius_panel: number, radius_card: number, font_family: string, };
+
 export type AppIconId = "forest" | "contrast" | "oled" | "graphite" | "midnight" | "amber" | "light-forest" | "light-contrast";
 
 export type AppIconPreference = { "mode": "preset", id: AppIconId, } | { "mode": "custom", bg: string, fg: string, };

@@ -172,6 +172,12 @@ h1 { color: var(--server-text); font-size: 20px; font-weight: 700; }
   color: var(--server-text);
 }
 .profile-dialog::backdrop, .settings-dialog::backdrop, .avatar-crop-dialog::backdrop { background: var(--server-backdrop); }
+.native-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: var(--server-backdrop);
+}
 .profile-dialog header {
   display: flex;
   align-items: center;

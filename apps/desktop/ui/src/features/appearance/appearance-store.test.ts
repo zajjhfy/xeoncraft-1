@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_APPEARANCE_CONFIG } from "./appearance-model";
-import { applyAppearanceToDocument, isSafeBlobUrl, type StyleTarget } from "./appearance-store";
+import {
+  applyAppearanceToDocument,
+  buildScreenSharePickerTheme,
+  isSafeBlobUrl,
+  type StyleTarget,
+} from "./appearance-store";
 import { formatMessageTime } from "./time-format";
 
 function createMockTarget(): StyleTarget & { props: Map<string, string> } {
@@ -139,5 +144,49 @@ describe("appearance-store applyAppearanceToDocument", () => {
     );
     expect(target.props.get("--server-logo-bg")).toBe("#112233");
     expect(target.props.get("--server-logo-fg")).toBe("#ffffff");
+  });
+
+  it("builds screen share picker theme from resolved appearance config", () => {
+    const defaultTheme = buildScreenSharePickerTheme(DEFAULT_APPEARANCE_CONFIG, true);
+    expect(defaultTheme.dark).toBe(true);
+    expect(defaultTheme.bg).toBe("#141916");
+    expect(defaultTheme.accent).toBe("#d0f789");
+    expect(defaultTheme.radius_control).toBe(8);
+    expect(defaultTheme.radius_panel).toBe(11);
+    expect(defaultTheme.radius_card).toBe(12);
+    expect(defaultTheme.font_family).toBe("golos");
+
+    const lightTheme = buildScreenSharePickerTheme(
+      {
+        ...DEFAULT_APPEARANCE_CONFIG,
+        themeMode: "system",
+        systemLightPresetId: "light-forest",
+        radiusPreset: "soft",
+        fontFamily: "jetbrains-mono",
+      },
+      false,
+    );
+    expect(lightTheme.dark).toBe(false);
+    expect(lightTheme.bg).not.toBe("#141916");
+    expect(lightTheme.text).not.toBe("#f2f5ef");
+    expect(lightTheme.radius_control).toBe(12);
+    expect(lightTheme.radius_panel).toBe(16);
+    expect(lightTheme.radius_card).toBe(18);
+    expect(lightTheme.font_family).toBe("jetbrains-mono");
+
+    const customTheme = buildScreenSharePickerTheme(
+      {
+        ...DEFAULT_APPEARANCE_CONFIG,
+        customAccent: "#ff6b35",
+        customColors: { bg: "#101218" },
+      },
+      true,
+    );
+    expect(customTheme.bg).toBe("#101218");
+    expect(customTheme.accent).toBe("#ff6b35");
+    expect(customTheme.accent_hover).not.toBe(defaultTheme.accent_hover);
+    expect(customTheme.selected).not.toBe(defaultTheme.selected);
+    expect(customTheme.selected_border).not.toBe(defaultTheme.selected_border);
+    expect(customTheme.ink).toMatch(/^#[0-9a-f]{6}$/i);
   });
 });

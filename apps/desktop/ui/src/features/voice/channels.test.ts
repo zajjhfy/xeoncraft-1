@@ -28,6 +28,7 @@ function makeVoice(overrides: Partial<VoiceRooms["callView"]> = {}): VoiceRooms 
       noiseSuppressionStorageError: false,
       screenSharing: false,
       screenShareBusy: false,
+      screenSharePickerOpen: false,
       screenShareError: undefined,
       screenShareNotice: undefined,
       screenShares: [],

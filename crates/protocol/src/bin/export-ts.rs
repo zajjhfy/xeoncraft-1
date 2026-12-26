@@ -19,10 +19,10 @@ use protocol::messages::{
 use protocol::native::{
     AppIconId, AppIconPreference, BackgroundInfo, CHECK_UPDATES_EVENT, DesktopBootstrap,
     LEAVE_VOICE_EVENT, NativeError, ProbeResult, SCREEN_SHARE_NOTICE_EVENT,
-    SCREEN_SHARE_PREVIEW_EVENT, ScreenShareNotice, ScreenSharePreview, ScreenShareSelectionInfo,
-    ServerProfile, SetupInfo, TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT, TrayVoice,
-    UPDATE_PROGRESS_EVENT, UpdateCheckResult, UpdateInfo, UpdateProgress, UpdateStage,
-    VoiceShortcuts,
+    SCREEN_SHARE_PREVIEW_EVENT, ScreenShareNotice, ScreenSharePickerTheme, ScreenSharePreview,
+    ScreenShareSelectionInfo, ServerProfile, SetupInfo, TOGGLE_DEAFEN_EVENT,
+    TOGGLE_MICROPHONE_EVENT, TrayVoice, UPDATE_PROGRESS_EVENT, UpdateCheckResult, UpdateInfo,
+    UpdateProgress, UpdateStage, VoiceShortcuts,
 };
 use protocol::realtime::{
     ActivityMode, ClientFrame, HEARTBEAT_SECONDS, PROTOCOL_CLOSED, PublicActivity, SESSION_CLOSED,
@@ -144,6 +144,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         declaration::<ScreenShareNotice>(),
         declaration::<ScreenShareSelectionInfo>(),
         declaration::<ScreenSharePreview>(),
+        declaration::<ScreenSharePickerTheme>(),
         declaration::<AppIconId>(),
         declaration::<AppIconPreference>(),
     ];

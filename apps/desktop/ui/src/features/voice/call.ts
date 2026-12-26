@@ -72,6 +72,7 @@ type CallView = {
   roomParticipants: readonly RoomParticipantState[];
   screenSharing: boolean;
   screenShareBusy: boolean;
+  screenSharePickerOpen: boolean;
   screenShareError?: string;
   screenShareNotice?: string;
   screenSharingUserIds: ReadonlySet<string>;
@@ -104,6 +105,7 @@ type Call = {
   pausedVideoPublications: WeakSet<RemoteTrackPublication>;
   streamAudio: Map<string, StreamAudioSettings>;
   screenShareBusy: boolean;
+  screenSharePickerOpen: boolean;
   screenShareError?: string;
   screenShareNotice?: string;
   localScreenShareMeta?: LocalScreenShareMeta;
@@ -248,6 +250,7 @@ const IDLE: CallView = {
   roomParticipants: EMPTY_PARTICIPANTS,
   screenSharing: false,
   screenShareBusy: false,
+  screenSharePickerOpen: false,
   screenSharingUserIds: EMPTY_SET,
   screenShares: EMPTY_STREAMS,
 };
@@ -571,6 +574,7 @@ export class VoiceCall {
       pausedVideoPublications: new WeakSet(),
       streamAudio,
       screenShareBusy: false,
+      screenSharePickerOpen: false,
       knownStreamViewers: null,
     };
     this.current = call;
@@ -1000,13 +1004,20 @@ export class VoiceCall {
     };
     call.nativeScreenShare = share;
     call.screenShareBusy = true;
+    call.screenSharePickerOpen = true;
     call.screenShareError = undefined;
     call.screenShareNotice = undefined;
     this.syncRoomState(call);
     let unlistenNotice: (() => void) | undefined;
     let unlistenPreview: (() => void) | undefined;
     try {
-      const selection = await pickScreenShare(share.id);
+      let selection: Awaited<ReturnType<typeof pickScreenShare>>;
+      try {
+        selection = await pickScreenShare(share.id);
+      } finally {
+        call.screenSharePickerOpen = false;
+        this.syncRoomState(call);
+      }
       if (!selection) return;
       share.meta = {
         title: selection.title,
@@ -1061,6 +1072,7 @@ export class VoiceCall {
       call.localScreenShareMeta = undefined;
       call.previewUpload = undefined;
       call.screenShareBusy = false;
+      call.screenSharePickerOpen = false;
       call.screenShareNotice = undefined;
       if (!call.scope.signal.aborted) {
         if (this.view.phase === "connected") this.pruneEndedStreams(call);
@@ -1888,6 +1900,7 @@ export class VoiceCall {
     const changed = force
       || this.view.screenSharing !== localScreenSharing
       || this.view.screenShareBusy !== call.screenShareBusy
+      || this.view.screenSharePickerOpen !== call.screenSharePickerOpen
       || this.view.screenShareError !== call.screenShareError
       || this.view.screenShareNotice !== call.screenShareNotice
       || this.view.localScreenShareMeta !== call.localScreenShareMeta
@@ -1904,6 +1917,7 @@ export class VoiceCall {
         roomParticipants,
         screenSharing: localScreenSharing,
         screenShareBusy: call.screenShareBusy,
+        screenSharePickerOpen: call.screenSharePickerOpen,
         screenShareError: call.screenShareError,
         screenShareNotice: call.screenShareNotice,
         screenSharingUserIds,
