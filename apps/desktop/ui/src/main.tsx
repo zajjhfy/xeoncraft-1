@@ -3,8 +3,10 @@ import { createRoot } from "react-dom/client";
 import { ServerScreen } from "./features/server";
 import { Setup } from "./features/setup";
 import { AppUpdater } from "./features/app-updater";
+import { initAppearance } from "./features/appearance/appearance-store";
 import { UpdateCenter } from "./features/update-controls";
 import { ToastViewport } from "./components/ui/toast";
+import "./features/appearance/fonts.css";
 import "./style.css";
 
 const textInputTypes = new Set(["text", "search", "url", "tel", "email", "password", "number"]);
@@ -31,6 +33,8 @@ window.addEventListener("contextmenu", (event) => {
 
   event.preventDefault();
 });
+
+initAppearance();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing UI root");

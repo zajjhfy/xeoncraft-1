@@ -1,7 +1,7 @@
 import { ArrowDownToLine, ArrowRight, ChevronDown, Hash, KeyRound, LogOut, Plus, Search, Server, Settings, ShieldCheck, Users } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, FormEvent, KeyboardEvent, PointerEvent } from "react";
-import serverMark from "../assets/xeoncraft-mark.svg?no-inline";
+import { ServerLogo } from "./appearance/server-logo";
 import { Button } from "../components/ui/button";
 import { HttpError, readProfile } from "../api/client";
 import { ChatConnection } from "../api/realtime";
@@ -44,7 +44,6 @@ import { resolvePendingWatch } from "./voice/stream-hover-card";
 import type { PendingWatch } from "./voice/stream-hover-card";
 
 const informationSlugs = new Set(["rules", "announcements"]);
-const themeKey = "xeoncraft.theme";
 
 function SignIn({ updater }: { updater: AppUpdater }) {
   const { desktop, busy, error, notice, signIn } = useSession();
@@ -223,15 +222,13 @@ function TextChannels({ title, channels, activeId, readStates, select, disabled,
 type SettingsModal = { section: SettingsSection; anchor?: HTMLElement };
 
 function ChannelWorkspace({
-  data, profile, token, disabled, signOut, contrast, setContrast, updater, settingsModal, setSettingsModal,
+  data, profile, token, disabled, signOut, updater, settingsModal, setSettingsModal,
 }: {
   data: Bootstrap;
   profile: ServerProfile;
   token: string;
   disabled: boolean;
   signOut: () => void;
-  contrast: boolean;
-  setContrast: (contrast: boolean) => void;
   updater: AppUpdater;
   settingsModal?: SettingsModal;
   setSettingsModal: (next: SettingsModal | undefined) => void;
@@ -606,7 +603,7 @@ function ChannelWorkspace({
       <header className="server-brand">
         <details ref={serverMenu} className="server-menu">
           <summary aria-label="Меню сервера">
-            <img src={serverMark} alt="" width={38} height={38} />
+            <ServerLogo size={38} />
             <strong>xeoncraft</strong>
             <ChevronDown size={15} aria-hidden="true" />
           </summary>
@@ -824,7 +821,7 @@ function ChannelWorkspace({
           account={{
             user: data.user, call: voice.call, view: voice.callView, sounds,
             shortcuts: voiceShortcuts, setShortcuts: updateVoiceShortcuts, shortcutStorageError,
-            onShortcutRecordingChange: setRecordingShortcut, contrast, setContrast,
+            onShortcutRecordingChange: setRecordingShortcut,
             onProfileSaved: (updated) => upsertMember({
               id: updated.id,
               display_name: updated.display_name,
@@ -868,15 +865,6 @@ export function ServerScreen({ updater }: { updater: AppUpdater }) {
     }));
   }, []);
   useTrayUpdateCheck(updater, "main", openUpdateSettings);
-  const [contrast, setContrast] = useState(() => {
-    try { return localStorage.getItem(themeKey) === "contrast"; }
-    catch { return false; }
-  });
-  function chooseTheme(next: boolean) {
-    setContrast(next);
-    try { localStorage.setItem(themeKey, next ? "contrast" : "forest"); }
-    catch { /* The theme is still applied for this session. */ }
-  }
   useEffect(() => { void initialize(updater); }, [initialize, updater]);
   const updateSettings = settingsModal?.section === "updates" && (
     <SettingsDialog updater={updater} close={() => {
@@ -907,12 +895,12 @@ export function ServerScreen({ updater }: { updater: AppUpdater }) {
   if (!data || !token) return <><SignIn updater={updater} />{updateSettings}</>;
 
   return (
-    <main className="server-page" data-theme={contrast ? "contrast" : undefined}>
+    <main className="server-page">
       {notice && <p className="notice server-notice" role="status">{notice}</p>}
       <ChannelWorkspace
         data={data} profile={desktop.profile} token={token} disabled={busy}
         signOut={signOut}
-        contrast={contrast} setContrast={chooseTheme} updater={updater}
+        updater={updater}
         settingsModal={settingsModal} setSettingsModal={setSettingsModal}
       />
     </main>

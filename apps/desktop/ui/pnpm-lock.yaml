@@ -8,6 +8,15 @@ importers:
 
   .:
     dependencies:
+      '@fontsource-variable/inter':
+        specifier: ^6.0.0
+        version: 6.0.0
+      '@fontsource-variable/jetbrains-mono':
+        specifier: ^6.0.0
+        version: 6.0.0
+      '@fontsource-variable/nunito':
+        specifier: ^6.0.0
+        version: 6.0.0
       '@sapphi-red/web-noise-suppressor':
         specifier: 0.4.2
         version: 0.4.2
@@ -366,6 +375,15 @@ packages:
   '@eslint/plugin-kit@0.4.1':
     resolution: {integrity: sha512-43/qtrDUokr7LJqoF2c3+RInu/t4zfrpYdoSDfYyhg52rwLV6TnOvdG4fXm7IkSB3wErkcmJS9iEhjVtOSEjjA==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
+
+  '@fontsource-variable/inter@6.0.0':
+    resolution: {integrity: sha512-sMmOXLk3u91uicB3uoUosbHxmCsVDkUmoLLWerjtW84E7GM7+l7UWnL88QpLGBu+Q+LSVGRUAke1POLzaTCFng==}
+
+  '@fontsource-variable/jetbrains-mono@6.0.0':
+    resolution: {integrity: sha512-AT+eaG6UbSPcSRfaavnNI7qQMYWUW8lZEOM88VXM5LnTjCyIcLEkQvq8SK2/tvMpSUnBB3m40Ac6WoqhVR4eXg==}
+
+  '@fontsource-variable/nunito@6.0.0':
+    resolution: {integrity: sha512-qByJzvwLcMfSxFI0w32xCHpchUTwcvzn2eKBpR7zz33fpDF6VX828xUqrl7JS0dA+IOEKbXHlmZM9Rszb5kpkg==}
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -1902,6 +1920,12 @@ snapshots:
     dependencies:
       '@eslint/core': 0.17.0
       levn: 0.4.1
+
+  '@fontsource-variable/inter@6.0.0': {}
+
+  '@fontsource-variable/jetbrains-mono@6.0.0': {}
+
+  '@fontsource-variable/nunito@6.0.0': {}
 
   '@humanfs/core@0.19.2':
     dependencies:

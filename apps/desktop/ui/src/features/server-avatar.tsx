@@ -4,14 +4,7 @@ import type { ServerProfile, User } from "../generated/protocol";
 import type { ActivityStatus } from "./activity-status";
 import { useSession } from "./session";
 
-const avatarColors = [
-  ["#283b29", "#bad593"],
-  ["#49372d", "#f0c6a9"],
-  ["#2c3951", "#b4c7e9"],
-  ["#3b304d", "#cdbce8"],
-  ["#4c303a", "#ebbac6"],
-  ["#29413a", "#b5d9cd"],
-] as const;
+const AVATAR_TONE_COUNT = 6;
 
 type AvatarImage = {
   readers: number;
@@ -66,9 +59,9 @@ export function ServerAvatar({ user, activity }: { user: User; activity?: Activi
   const token = useSession((state) => state.token);
   const source = useAvatarSource(profile, token, user.avatar_id);
   const index = Array.from(user.id).reduce((sum, character) => sum + character.charCodeAt(0), 0);
-  const [backgroundColor, color] = avatarColors[index % avatarColors.length];
+  const tone = index % AVATAR_TONE_COUNT;
   return (
-    <span className="server-avatar" aria-hidden="true" style={{ backgroundColor, color }}>
+    <span className="server-avatar" aria-hidden="true" data-avatar-tone={tone}>
       {source
         ? <img src={source} alt="" />
         : Array.from(user.display_name)[0]?.toLocaleUpperCase("ru")}

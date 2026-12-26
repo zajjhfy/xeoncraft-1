@@ -1,14 +1,13 @@
 import { ArrowUpRight, CornerDownRight, Pin, PinOff } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { AccountProfile, MemberSummary, Message, ServerProfile } from "../generated/protocol";
+import { useAppearanceStore } from "./appearance/appearance-store";
+import { formatShortDateTime } from "./appearance/time-format";
 import { canUnpinMessage } from "./chat-model";
 import { MentionText } from "./mention-text";
 import { ChatImages } from "./message-images";
 import { ServerAvatar } from "./server-avatar";
 import type { OpenProfile } from "./profile-dialog";
-
-const time = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
-const date = new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric" });
 
 function resolveUser(
   user: Message["author"],
@@ -54,6 +53,7 @@ export function PinnedMessagesPopover({
   close: () => void;
 }) {
   const panelRef = useRef<HTMLElement>(null);
+  const timeFormat = useAppearanceStore((state) => state.config.timeFormat);
 
   useEffect(() => {
     panelRef.current?.focus();
@@ -140,7 +140,7 @@ export function PinnedMessagesPopover({
                           </button>
                         </strong>
                         <time dateTime={message.created_at}>
-                          {date.format(created)}, {time.format(created)}
+                          {formatShortDateTime(created, timeFormat)}
                         </time>
                         {message.edited_at && <span className="chat-message-edited">(изменено)</span>}
                       </div>

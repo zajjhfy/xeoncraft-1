@@ -7,6 +7,8 @@ import { Button } from "../components/ui/button";
 import { showToast } from "../components/ui/toast";
 import { MAX_CHANNEL_PINS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_REACTIONS } from "../generated/protocol";
 import type { Channel, MemberSummary, Message, MessagePage, SendMessageRequest, ServerProfile } from "../generated/protocol";
+import { useAppearanceStore } from "./appearance/appearance-store";
+import { formatMessageTime } from "./appearance/time-format";
 import { ChannelTimeline } from "./channel-timeline";
 import { applyMessageChange, applyPinChange, canDeleteMessage, canEditMessage, canSendMessage, canUnpinMessage, continuesMessageGroup, mergeMessages, messageAttempt, messageBytes } from "./chat-model";
 import type { MessageChange } from "./chat-model";
@@ -34,7 +36,6 @@ import { useTemporaryError } from "./use-temporary-error";
 type History = { messages: Message[]; nextBefore: string | null };
 type MessageJump = { messageId: string; highlight: boolean };
 type ScrollTarget = "bottom" | "unread" | { height: number; top: number } | MessageJump;
-const time = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
 const date = new Intl.DateTimeFormat("ru", { dateStyle: "long" });
 const dayAndMonth = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long" });
 const RECONCILE_INTERVAL = 20_000;
@@ -82,6 +83,9 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
 }) {
   const expireSession = useSession((state) => state.expireSession);
   const self = useSession((state) => state.data?.user);
+  const timeFormat = useAppearanceStore((state) => state.config.timeFormat);
+  const messageStyle = useAppearanceStore((state) => state.config.messageStyle);
+  const compactStyle = messageStyle === "compact";
   const mentionMembers = useMemo(() => Array.from(members?.values() ?? []), [members]);
   const mentionsByNickname = useMemo(() => {
     const directory = new Map<string, MemberSummary>();
@@ -1020,7 +1024,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                           </button>
                         ) : "сообщение (удалено)"}
                       </p>
-                      <time dateTime={message.created_at} title={day}>{time.format(created)}</time>
+                      <time dateTime={message.created_at} title={day}>{formatMessageTime(created, timeFormat)}</time>
                       {canDeleteMessage(message, self?.id, self?.role) && (
                         <div className="chat-message-actions" role="group" aria-label="Действия с оповещением о закреплении">
                           <Button type="button" variant="ghost" className="is-danger" aria-label="Удалить оповещение о закреплении"
@@ -1068,9 +1072,13 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                         <span><strong>{resolveAuthor(reply.author).display_name}</strong> {reply.body.trim() || "Изображение"}</span>
                       </button>
                     )}
-                    {compact ? (
+                    {compactStyle ? (
+                      <time className={compact ? "chat-message-hover-time" : "chat-message-rail-time"} dateTime={message.created_at} title={day}>
+                        {formatMessageTime(created, timeFormat)}
+                      </time>
+                    ) : compact ? (
                       <time className="chat-message-hover-time" dateTime={message.created_at} title={day}>
-                        {time.format(created)}
+                        {formatMessageTime(created, timeFormat)}
                       </time>
                     ) : (
                       <button type="button" className="profile-avatar-button" aria-haspopup="dialog"
@@ -1081,8 +1089,8 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                     )}
                     <div className="chat-message-body">
                       {mentioned && <span className="sr-only">Вас упомянули</span>}
-                      {compact && <span className="sr-only">{author.display_name}</span>}
-                      {(!compact || message.edited_at || pinned) && (
+                      {compact && !compactStyle && <span className="sr-only">{author.display_name}</span>}
+                      {!compactStyle && (!compact || message.edited_at || pinned) && (
                         <div className="chat-message-meta">
                           {!compact && (
                             <>
@@ -1092,7 +1100,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                                   {author.display_name}
                                 </button>
                               </strong>
-                              <time dateTime={message.created_at} title={day}>{time.format(created)}</time>
+                              <time dateTime={message.created_at} title={day}>{formatMessageTime(created, timeFormat)}</time>
                             </>
                           )}
                           {message.edited_at && <span className="chat-message-edited">(изменено)</span>}
@@ -1135,6 +1143,20 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
                             </Button>
                           </div>
                         </form>
+                      ) : compactStyle ? (
+                        <p className="chat-message-text chat-message-compact-line">
+                          <strong className="chat-compact-author">
+                            <button type="button" className="profile-name-button" aria-haspopup="dialog"
+                              onClick={(event) => openProfile(author.id, event.currentTarget)}>
+                              {author.display_name}
+                            </button>
+                          </strong>{" "}
+                          {message.body && (
+                            <MentionText body={message.body} directory={mentionsByNickname} openProfile={openProfile} />
+                          )}
+                          {message.edited_at && <>{" "}<span className="chat-message-edited">(изменено)</span></>}
+                          {pinned && <>{" "}<span className="chat-pin-label"><Pin size={12} aria-hidden="true" />Закреплено</span></>}
+                        </p>
                       ) : message.body && (
                         <p className="chat-message-text">
                           <MentionText body={message.body} directory={mentionsByNickname} openProfile={openProfile} />

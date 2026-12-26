@@ -16,6 +16,9 @@
     "desktop:release-windows": "cd .. && tauri build --bundles nsis --config src-tauri/tauri.release.conf.json"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^6.0.0",
+    "@fontsource-variable/jetbrains-mono": "^6.0.0",
+    "@fontsource-variable/nunito": "^6.0.0",
     "@sapphi-red/web-noise-suppressor": "0.4.2",
     "@tauri-apps/api": "^2.9.0",
     "clsx": "^2.1.1",

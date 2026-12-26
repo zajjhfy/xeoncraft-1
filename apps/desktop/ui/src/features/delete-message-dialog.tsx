@@ -2,9 +2,9 @@ import { Trash2, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Button } from "../components/ui/button";
 import type { MemberSummary, Message } from "../generated/protocol";
+import { useAppearanceStore } from "./appearance/appearance-store";
+import { formatMessageTime } from "./appearance/time-format";
 import { ServerAvatar } from "./server-avatar";
-
-const time = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
 
 export function DeleteMessageDialog({
   message,
@@ -24,6 +24,7 @@ export function DeleteMessageDialog({
   close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const timeFormat = useAppearanceStore((state) => state.config.timeFormat);
   const isNotice = message.kind === "pin_notice";
   const title = isNotice ? "Удалить оповещение о закреплении" : "Удалить сообщение";
 
@@ -72,7 +73,7 @@ export function DeleteMessageDialog({
         <div className="delete-message-preview-content">
           <div className="chat-message-meta">
             <strong>{author.display_name}</strong>
-            <time dateTime={message.created_at}>{time.format(new Date(message.created_at))}</time>
+            <time dateTime={message.created_at}>{formatMessageTime(message.created_at, timeFormat)}</time>
           </div>
           <p className="chat-message-text">{message.body.trim() || "Изображение"}</p>
         </div>

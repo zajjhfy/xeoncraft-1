@@ -1,7 +1,7 @@
 import { ArrowRight, Hash, Settings, ShieldCheck, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import serverMark from "../assets/xeoncraft-mark.svg?no-inline";
+import { ServerLogo } from "./appearance/server-logo";
 import { Button } from "../components/ui/button";
 import type { ProbeResult, SetupInfo } from "../generated/protocol";
 import { activateServer, cancelSwitch, nativeMessage, probeServer, setupInfo } from "../native/desktop";
@@ -110,7 +110,7 @@ export function Setup({ updater }: { updater: AppUpdater }) {
           <button type="button" className="server-choice" aria-pressed={choice === "main"}
             disabled={!settings || waiting || (settings.locked && settings.origin !== settings.main_origin)}
             onClick={() => choose("main")}>
-            <img src={serverMark} alt="" width={36} height={36} />
+            <ServerLogo size={36} />
             <span><strong>Основной сервер</strong><small>xeoncraft.tech</small></span>
             <span className="server-radio" aria-hidden="true" />
           </button>
@@ -141,7 +141,7 @@ export function Setup({ updater }: { updater: AppUpdater }) {
             </label>
           )}
           {verified && (
-            <div className="notice text-[#bce2cc]" role="status">
+            <div className="notice" role="status">
               <ShieldCheck aria-hidden="true" size={18} />
               <span>Сервер подтверждён<br /><strong>{verified.origin}</strong></span>
             </div>

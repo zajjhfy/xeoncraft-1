@@ -1,4 +1,4 @@
-import { ArrowDownToLine, CodeXml, Ellipsis, Mic, Settings, Users, Volume2, X } from "lucide-react";
+import { ArrowDownToLine, CodeXml, Ellipsis, Mic, Palette, Users, Volume2, X } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
 import { HttpError } from "../api/client";
@@ -8,6 +8,7 @@ import { showToast } from "../components/ui/toast";
 import type { AccountProfile, BackgroundInfo, UpdateProfileRequest, VoiceShortcuts } from "../generated/protocol";
 import { backgroundInfo, openDevtools, setCloseToTray } from "../native/desktop";
 import type { AppUpdater } from "./app-updater";
+import { AppearanceControls } from "./appearance/appearance-controls";
 import { ProfileFields } from "./profile-fields";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
@@ -21,7 +22,7 @@ const sections = {
   profile: { title: "Профиль", description: "Аватар, имя, статус и описание для участников сервера", Icon: Users },
   voice: { title: "Голос", description: "Устройства ввода и вывода, громкость и шумоподавление", Icon: Mic },
   sounds: { title: "Звуки", description: "Громкость звуковых эффектов интерфейса и уведомлений", Icon: Volume2 },
-  appearance: { title: "Внешний вид", description: "Темы оформления и палитры цветов", Icon: Settings },
+  appearance: { title: "Внешний вид", description: "Темы, цвета, шрифты, чат, фон и пресеты", Icon: Palette },
   other: { title: "Прочее", description: "Прочие настройки приложения", Icon: Ellipsis },
   updates: { title: "Обновления", description: "Версия клиента и установка новых сборок", Icon: ArrowDownToLine },
   developer: { title: "Разработчик", description: "Инструменты для разработки приложения", Icon: CodeXml },
@@ -37,8 +38,6 @@ type AccountSettings = {
   setShortcuts: (next: VoiceShortcuts) => void;
   shortcutStorageError: boolean;
   onShortcutRecordingChange: (recording: boolean) => void;
-  contrast: boolean;
-  setContrast: (contrast: boolean) => void;
   onProfileSaved?: (profile: AccountProfile) => void;
 };
 
@@ -134,18 +133,7 @@ export function SettingsDialog({ account, updater, selectedSection = "updates", 
               />
             )}
             {account && section === "sounds" && <SoundControls sounds={account.sounds} />}
-            {account && section === "appearance" && (
-              <fieldset className="settings-options theme-options" aria-label="Тема оформления">
-                <div className="settings-option-row">
-                  <Button variant="ghost" aria-pressed={!account.contrast} onClick={() => account.setContrast(false)}>
-                    <span aria-hidden="true" />Тёмная · Лес
-                  </Button>
-                  <Button variant="ghost" aria-pressed={account.contrast} onClick={() => account.setContrast(true)}>
-                    <span aria-hidden="true" />Контрастная
-                  </Button>
-                </div>
-              </fieldset>
-            )}
+            {account && section === "appearance" && <AppearanceControls />}
             {section === "other" && <OtherControls onBusy={setBusy} />}
             {section === "updates" && <UpdateControls updater={updater} />}
             {section === "developer" && <DeveloperControls onBusy={setBusy} />}

@@ -6,10 +6,11 @@ import { Button } from "../components/ui/button";
 import { MAX_MESSAGE_IMAGE_BYTES, MAX_MESSAGE_IMAGES, MAX_MESSAGE_IMAGES_BYTES } from "../generated/protocol";
 import type { MessageImage, ServerProfile, User } from "../generated/protocol";
 import { saveChatImage } from "../native/desktop";
+import { useAppearanceStore } from "./appearance/appearance-store";
+import { formatShortDateTime } from "./appearance/time-format";
 import { messageImageCache } from "./message-image-cache";
 import { ServerAvatar } from "./server-avatar";
 
-const imageDate = new Intl.DateTimeFormat("ru", { dateStyle: "short", timeStyle: "short" });
 const fileSize = new Intl.NumberFormat("ru", { maximumFractionDigits: 1 });
 
 export const imageFileAccept = [...messageImageTypes, ".png", ".jpeg", ".jpg", ".gif", ".webp"].join(",");
@@ -245,6 +246,7 @@ function ChatImageViewer({ label, url, profile, token, imageId, author, createdA
   const [copying, setCopying] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState("");
+  const timeFormat = useAppearanceStore((state) => state.config.timeFormat);
 
   async function copy() {
     setCopying(true);
@@ -279,7 +281,7 @@ function ChatImageViewer({ label, url, profile, token, imageId, author, createdA
           <ServerAvatar user={author} />
           <div className="min-w-0">
             <strong title={author.display_name}>{author.display_name}</strong>
-            <time dateTime={createdAt}>{imageDate.format(new Date(createdAt))}</time>
+            <time dateTime={createdAt}>{formatShortDateTime(createdAt, timeFormat)}</time>
           </div>
         </div>
       )}

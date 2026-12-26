@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef, KeyboardEvent, RefObject } from "react";
 import type { MemberSummary } from "../generated/protocol";
+import { useAppearanceStore } from "./appearance/appearance-store";
 import { activeMention, draftMentionRanges, insertMention, mentionCandidates, updateDraft } from "./mentions";
 import type { MentionDraft } from "./mentions";
 import { ServerAvatar } from "./server-avatar";
@@ -36,9 +37,13 @@ export function MentionTextarea({ value, members, onValueChange, inputRef, focus
   )), [members]);
   const highlights = useMemo(() => draftMentionRanges(value, directory), [value, directory]);
 
+  const chatFontSize = useAppearanceStore((state) => state.config.chatFontSize);
+  const fontFamily = useAppearanceStore((state) => state.config.fontFamily);
+  const uiScale = useAppearanceStore((state) => state.config.uiScale);
+
   useLayoutEffect(() => {
     syncHighlightLayer(input.current, highlightLayer.current);
-  }, [input, value]);
+  }, [chatFontSize, fontFamily, input, uiScale, value]);
 
   useEffect(() => {
     const textarea = input.current;
