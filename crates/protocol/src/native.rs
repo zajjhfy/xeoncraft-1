@@ -9,6 +9,7 @@ pub const LEAVE_VOICE_EVENT: &str = "xeoncraft://leave-voice";
 pub const CHECK_UPDATES_EVENT: &str = "xeoncraft://check-updates";
 pub const UPDATE_PROGRESS_EVENT: &str = "xeoncraft://update-progress";
 pub const SCREEN_SHARE_NOTICE_EVENT: &str = "xeoncraft://screen-share-notice";
+pub const SCREEN_SHARE_PREVIEW_EVENT: &str = "xeoncraft://screen-share-preview";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
@@ -122,4 +123,21 @@ pub struct UpdateProgress {
 pub struct ScreenShareNotice {
     pub id: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub audio_stopped: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ScreenShareSelectionInfo {
+    pub title: String,
+    pub quality: String,
+    pub has_audio: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ScreenSharePreview {
+    pub id: String,
+    pub mime: String,
+    pub data_base64: String,
 }

@@ -4,6 +4,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{
         ConnectInfo, DefaultBodyLimit, FromRequest, Path, Query, Request, State,
         rejection::{JsonRejection, PathRejection, QueryRejection},
@@ -27,7 +28,10 @@ use protocol::{
         MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, SendMessageRequest,
         SetMessageReactionRequest, UpdateMessageRequest,
     },
-    voice::{VoiceDeafenRequest, VoiceToken},
+    voice::{
+        MAX_SCREEN_SHARE_PREVIEW_BYTES, VoiceDeafenRequest, VoiceScreenMetaRequest,
+        VoiceScreenWatchingRequest, VoiceToken,
+    },
 };
 use std::{
     collections::HashMap,
@@ -142,6 +146,23 @@ async fn build_router(
         .route(
             "/api/v1/channels/{channel_id}/voice-deafen",
             post(set_voice_deafened).layer(DefaultBodyLimit::max(256)),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/screen-share/meta",
+            post(set_screen_share_meta).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/screen-share/preview",
+            post(set_screen_share_preview)
+                .layer(DefaultBodyLimit::max(MAX_SCREEN_SHARE_PREVIEW_BYTES)),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/screen-share/preview/{user_id}",
+            get(get_screen_share_preview),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/screen-share/watching",
+            post(set_screen_share_watching).layer(DefaultBodyLimit::max(2048)),
         )
         .route(
             "/api/v1/channels/{channel_id}/messages",
@@ -550,6 +571,91 @@ async fn screen_share_token(
         .map_err(|_| ApiFailure::unavailable())?
         .ok_or_else(|| ApiFailure::new(StatusCode::CONFLICT, ErrorCode::InvalidRequest))?;
     Ok(Json(token))
+}
+
+fn map_screen_state_error(error: crate::voice::ScreenStateError) -> ApiFailure {
+    match error {
+        crate::voice::ScreenStateError::InvalidRequest => ApiFailure::invalid_request(),
+        crate::voice::ScreenStateError::NotInChannel => {
+            ApiFailure::new(StatusCode::CONFLICT, ErrorCode::InvalidRequest)
+        }
+    }
+}
+
+async fn set_screen_share_meta(
+    State(state): State<AppState>,
+    path: Result<Path<Uuid>, PathRejection>,
+    headers: HeaderMap,
+    payload: Result<Json<VoiceScreenMetaRequest>, JsonRejection>,
+) -> Result<StatusCode, ApiFailure> {
+    let (channel_id, session, user) = require_voice_channel(&state, path, &headers).await?;
+    let Json(payload) = payload.map_err(|_| ApiFailure::invalid_request())?;
+    let voice = state.voice.as_ref().ok_or_else(ApiFailure::unavailable)?;
+    voice
+        .set_screen_meta(channel_id, session, user.id, payload)
+        .await
+        .map_err(|_| ApiFailure::unavailable())?
+        .map_err(map_screen_state_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_screen_share_preview(
+    State(state): State<AppState>,
+    path: Result<Path<Uuid>, PathRejection>,
+    headers: HeaderMap,
+    bytes: Result<Bytes, axum::extract::rejection::BytesRejection>,
+) -> Result<StatusCode, ApiFailure> {
+    let (channel_id, session, user) = require_voice_channel(&state, path, &headers).await?;
+    let content_type = single_header(&headers, header::CONTENT_TYPE.as_str())
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(ApiFailure::invalid_request)?
+        .to_owned();
+    let bytes = bytes.map_err(|_| ApiFailure::invalid_request())?;
+    let voice = state.voice.as_ref().ok_or_else(ApiFailure::unavailable)?;
+    voice
+        .set_screen_preview(channel_id, session, user.id, content_type, bytes)
+        .await
+        .map_err(|_| ApiFailure::unavailable())?
+        .map_err(map_screen_state_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_screen_share_preview(
+    State(state): State<AppState>,
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<Response, ApiFailure> {
+    let Path((channel_id, user_id)) = path.map_err(|_| ApiFailure::invalid_request())?;
+    let _ = require_voice_channel(&state, Ok(Path(channel_id)), &headers).await?;
+    let voice = state.voice.as_ref().ok_or_else(ApiFailure::unavailable)?;
+    let frame = voice
+        .get_screen_preview(channel_id, user_id)
+        .ok_or_else(|| ApiFailure::new(StatusCode::NOT_FOUND, ErrorCode::PreviewNotFound))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, frame.content_type),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        frame.bytes,
+    )
+        .into_response())
+}
+
+async fn set_screen_share_watching(
+    State(state): State<AppState>,
+    path: Result<Path<Uuid>, PathRejection>,
+    headers: HeaderMap,
+    payload: Result<Json<VoiceScreenWatchingRequest>, JsonRejection>,
+) -> Result<StatusCode, ApiFailure> {
+    let (channel_id, session, user) = require_voice_channel(&state, path, &headers).await?;
+    let Json(payload) = payload.map_err(|_| ApiFailure::invalid_request())?;
+    let voice = state.voice.as_ref().ok_or_else(ApiFailure::unavailable)?;
+    voice
+        .set_screen_watching(channel_id, session, user.id, payload)
+        .await
+        .map_err(|_| ApiFailure::unavailable())?
+        .map_err(map_screen_state_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn require_voice_channel(

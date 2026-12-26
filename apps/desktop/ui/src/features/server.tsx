@@ -39,6 +39,8 @@ import { UpdateCompactBanner, UpdateToolbarButton, useTrayUpdateCheck } from "./
 import { VoiceCallScreen } from "./voice/call-screen";
 import { useVoiceRooms, VoiceCallStatus, VoiceChannels, VoiceQuickControls } from "./voice/channels";
 import { matchesShortcut, readVoiceShortcuts, saveVoiceShortcuts } from "./voice/shortcuts";
+import { resolvePendingWatch } from "./voice/stream-hover-card";
+import type { PendingWatch } from "./voice/stream-hover-card";
 
 const informationSlugs = new Set(["rules", "announcements"]);
 const themeKey = "xeoncraft.theme";
@@ -300,6 +302,7 @@ function ChannelWorkspace({
   const editingChannel = isAdmin ? channels.find((channel) => channel.id === editingChannelId) : undefined;
   const voice = useVoiceRooms(connection, profile, token, data.user.id, sounds);
   const [streamFocus, setStreamFocus] = useState<{ channelId: string; streamId: string }>();
+  const [pendingWatch, setPendingWatch] = useState<PendingWatch | null>(null);
   const activeVoiceChannel = voice.callView.phase !== "idle" && voice.callView.channelId
     ? voiceChannels.find((channel) => channel.id === voice.callView.channelId)
     : undefined;
@@ -311,7 +314,7 @@ function ChannelWorkspace({
   const setFocusedStreamId = useCallback((streamId: string | null) => {
     setStreamFocus(streamId && voiceChannelId ? { channelId: voiceChannelId, streamId } : undefined);
   }, [voiceChannelId]);
-  if (centerView === "voice" && voice.callView.phase === "idle") {
+  if (centerView === "voice" && voice.callView.phase === "idle" && !pendingWatch) {
     setCenterView("text");
   }
   const activeTextChannelId = viewingVoiceCall ? undefined : effectiveActiveId;
@@ -322,6 +325,42 @@ function ChannelWorkspace({
     setResizingMembers(false);
     setCenterView("voice");
   }, [closeProfile]);
+  const handleJoinAndWatch = useCallback((channelId: string, userId: string) => {
+    setPendingWatch({ channelId, userId, sawTarget: false });
+    openVoiceCall();
+    void voice.call.join(channelId);
+  }, [openVoiceCall, voice.call]);
+  useEffect(() => {
+    if (!pendingWatch) return;
+    const resolution = resolvePendingWatch(pendingWatch, voice.callView);
+    if (resolution.type === "focus") {
+      voice.call.setStreamViewing(resolution.stream.id, true);
+      const timer = setTimeout(() => {
+        setStreamFocus({ channelId: pendingWatch.channelId, streamId: resolution.stream.id });
+        setCenterView("voice");
+        setPendingWatch(null);
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+    if (resolution.type === "cancel") {
+      const timer = setTimeout(() => setPendingWatch(null), 0);
+      return () => clearTimeout(timer);
+    }
+    if (resolution.sawTarget && !pendingWatch.sawTarget) {
+      const timer = setTimeout(() => {
+        setPendingWatch((prev) => (
+          prev && prev.channelId === pendingWatch.channelId && prev.userId === pendingWatch.userId
+            ? { ...prev, sawTarget: true }
+            : prev
+        ));
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+    if (voice.callView.phase === "connected" && voice.callView.channelId === pendingWatch.channelId) {
+      const timer = setTimeout(() => setPendingWatch(null), 8_000);
+      return () => clearTimeout(timer);
+    }
+  }, [pendingWatch, voice.call, voice.callView]);
   const { members, loadFailed, upsertMember } = useMemberDirectory(profile, token, connection);
   const self = members?.get(data.user.id) ?? { ...data.user, status: data.user.status ?? undefined };
   const activity = presence?.ownMode === "invisible" ? "invisible" : presence?.activity.get(self.id) ?? "offline";
@@ -397,6 +436,7 @@ function ChannelWorkspace({
   }, [connection, data.user.id, expireSession, profile, syncUser, token]);
   function select(id: string) {
     closeProfile();
+    setPendingWatch(null);
     setCenterView("text");
     setActiveId(id);
     setOpenedIds((opened) => opened.includes(id) ? opened : [...opened, id]);
@@ -620,8 +660,11 @@ function ChannelWorkspace({
             onEdit={isAdmin ? (channel) => setEditingChannelId(channel.id) : undefined}
           />
           <VoiceChannels
-            channels={voiceChannels} voice={voice} members={members} disabled={disabled}
+            channels={voiceChannels} voice={voice} profile={profile} token={token} members={members} disabled={disabled}
             selfId={self.id} viewingCall={viewingVoiceCall} onOpenCallScreen={openVoiceCall}
+            focusedStreamId={streamFocus?.streamId ?? null} setFocusedStreamId={setFocusedStreamId}
+            onJoinAndWatch={handleJoinAndWatch}
+            hoverSuppressed={Boolean(profileCard || settingsModal || adminOpen || createKind || editingChannel)}
             openProfile={openProfile} closeProfile={closeProfile} profileAnchor={profileCard?.anchor}
             onCreate={isAdmin ? () => setCreateKind("voice") : undefined}
             onEdit={isAdmin ? (channel) => setEditingChannelId(channel.id) : undefined}

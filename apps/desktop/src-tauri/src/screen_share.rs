@@ -1,5 +1,6 @@
 mod audio;
 mod picker;
+mod preview;
 mod video;
 
 use livekit::{
@@ -20,7 +21,7 @@ use livekit::{
         video_source::native::NativeVideoSource,
     },
 };
-use protocol::native::{SCREEN_SHARE_NOTICE_EVENT, ScreenShareNotice};
+use protocol::native::{SCREEN_SHARE_NOTICE_EVENT, ScreenShareNotice, ScreenShareSelectionInfo};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -104,6 +105,14 @@ pub(super) enum ScreenSharePreset {
 }
 
 impl ScreenSharePreset {
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Fps15 => "1080p · 15 fps",
+            Self::Fps30 => "1080p · 30 fps",
+            Self::Fps60 => "1080p · 60 fps",
+        }
+    }
+
     const fn fps(self) -> u32 {
         match self {
             Self::Fps15 => 15,
@@ -168,11 +177,12 @@ enum Source {
     Monitor(Monitor),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Selection {
     source: Source,
     sound: bool,
     preset: ScreenSharePreset,
+    title: String,
 }
 
 #[derive(Default)]
@@ -210,7 +220,7 @@ pub(crate) async fn pick_screen_share(
     id: String,
     webview: Webview,
     sharing: State<'_, Sharing>,
-) -> Result<bool, &'static str> {
+) -> Result<Option<ScreenShareSelectionInfo>, &'static str> {
     let owner = webview.window().hwnd().map_err(|_| CAPTURE_ERROR)?.0 as usize;
     let mut cancel = {
         let mut slot = sharing.0.lock().map_err(|_| BUSY)?;
@@ -234,6 +244,11 @@ pub(crate) async fn pick_screen_share(
         .map_err(|_| CAPTURE_ERROR)
         .and_then(|result| result);
     if let Ok(Some(selection)) = selected {
+        let info = ScreenShareSelectionInfo {
+            title: preview::sanitize_title(&selection.title),
+            quality: selection.preset.label().to_owned(),
+            has_audio: selection.sound,
+        };
         // Ask before the WebView requests the short-lived LiveKit token.
         let border = capture_border(&mut cancel).await;
         let mut slot = sharing.0.lock().map_err(|_| BUSY)?;
@@ -242,11 +257,12 @@ pub(crate) async fn pick_screen_share(
             .filter(|share| share.id == id && !*share.cancel.borrow())
         {
             share.selection = Some((selection, border));
-            return Ok(true);
+            return Ok(Some(info));
         }
+        return Ok(None);
     }
     clear(&sharing.0, &id);
-    selected.map(|_| false)
+    selected.map(|_| None)
 }
 
 async fn capture_border(cancel: &mut watch::Receiver<bool>) -> DrawBorderSettings {
@@ -350,13 +366,14 @@ impl Sharing {
     }
 }
 
-fn emit_notice(app: &AppHandle, share_id: &str, message: &str) {
+fn emit_notice(app: &AppHandle, share_id: &str, message: &str, audio_stopped: bool) {
     let _ = app.emit_to(
         EventTarget::webview(crate::desktop::MAIN),
         SCREEN_SHARE_NOTICE_EVENT,
         ScreenShareNotice {
             id: share_id.to_owned(),
             message: message.to_owned(),
+            audio_stopped: audio_stopped.then_some(true),
         },
     );
 }
@@ -488,6 +505,15 @@ async fn publish(
             ) => {
                 match result {
                     Ok(Ok(_)) => {
+                        let (preview_stop_tx, preview_stop_rx) = watch::channel(false);
+                        let preview_task = tokio::spawn(preview::run_preview_loop(
+                            app.clone(),
+                            share_id.clone(),
+                            first_buffer.clone(),
+                            frames.clone(),
+                            cancel.clone(),
+                            preview_stop_rx,
+                        ));
                         let audio = audio_target.map(|target| {
                             let (stop_tx, stop_rx) = watch::channel(false);
                             let local = local.clone();
@@ -514,6 +540,15 @@ async fn publish(
                             (stop_tx, task)
                         });
                         let result = forward_frames(&capture, video_source, frames, &mut events, &mut cancel).await;
+                        preview_stop_tx.send_replace(true);
+                        let mut preview_task = preview_task;
+                        if tokio::time::timeout(Duration::from_millis(500), &mut preview_task)
+                            .await
+                            .is_err()
+                        {
+                            preview_task.abort();
+                            drop(preview_task.await);
+                        }
                         if let Some((stop_tx, mut task)) = audio {
                             stop_tx.send_replace(true);
                             if tokio::time::timeout(Duration::from_millis(500), &mut task)
@@ -592,7 +627,7 @@ impl AudioBackend for LiveKitAudioBackend {
     }
 
     fn notify(&mut self, message: &'static str) {
-        emit_notice(&self.app, &self.share_id, message);
+        emit_notice(&self.app, &self.share_id, message, true);
     }
 }
 

@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { adminSnapshot, adminAction, bootstrap, createChannel, deleteChannel, HttpError, listChannels, listReadStates, markChannelRead, redeem, updateChannel } from "./client";
+import {
+  adminAction, adminSnapshot, bootstrap, createChannel, deleteChannel, HttpError, listChannels, listReadStates,
+  markChannelRead, publishScreenShareMeta, publishScreenSharePreview, publishScreenShareWatching,
+  readScreenSharePreview, redeem, updateChannel,
+} from "./client";
 
 const profile = {
   origin: "https://host.example.ts.net",
@@ -117,5 +121,38 @@ describe("app API calls", () => {
       new URL("/api/v1/channels/ch-1/read", profile.origin),
       expect.objectContaining({ method: "POST", credentials: "omit", redirect: "error" }),
     );
+  });
+
+  it("publishes and reads screen share metadata, watching list, and previews", async () => {
+    const previewBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+    const previewBlob = new Blob([previewBytes], { type: "image/jpeg" });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(previewBytes, { status: 200, headers: { "Content-Type": "image/jpeg" } }))
+      .mockResolvedValueOnce(new Response(previewBytes, { status: 200, headers: { "Content-Type": "image/png" } }));
+    vi.stubGlobal("fetch", fetch);
+    const signal = new AbortController().signal;
+
+    await expect(publishScreenShareMeta(profile, "tok", "ch-1", {
+      title: "VS Code", quality: "1080p · 30 fps", has_audio: true,
+    }, signal)).resolves.toBeUndefined();
+    await expect(publishScreenShareWatching(profile, "tok", "ch-1", {
+      streamer_user_ids: ["u-1"],
+    }, signal)).resolves.toBeUndefined();
+    await expect(publishScreenSharePreview(profile, "tok", "ch-1", previewBlob, signal)).resolves.toBeUndefined();
+    expect(fetch).toHaveBeenNthCalledWith(
+      3,
+      new URL("/api/v1/channels/ch-1/screen-share/preview", profile.origin),
+      expect.objectContaining({ method: "POST", credentials: "omit", redirect: "error", cache: "no-store" }),
+    );
+    const fetched = await readScreenSharePreview(profile, "tok", "ch-1", "u-1", signal);
+    expect(fetched.type).toBe("image/jpeg");
+    expect(fetched.size).toBe(4);
+    await expect(readScreenSharePreview(profile, "tok", "ch-1", "u-1", signal)).rejects.toThrow();
+    await expect(publishScreenSharePreview(
+      profile, "tok", "ch-1", new Blob([previewBytes], { type: "image/png" }), signal,
+    )).rejects.toThrow();
   });
 });

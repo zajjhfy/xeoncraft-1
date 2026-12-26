@@ -6,6 +6,7 @@ import type {
 import { desktopBootstrap, forgetSession, nativeMessage, rememberSession, setDevtools } from "../native/desktop";
 import type { AppUpdater } from "./app-updater";
 import { clearMessageImageCache } from "./message-image-cache";
+import { clearStreamPreviewCache } from "./voice/stream-preview-cache";
 
 type SessionState = {
   desktop: DesktopBootstrap | null;
@@ -91,6 +92,7 @@ export const useSession = create<SessionState>((set, get) => ({
     if (get().token !== token) return;
     const resetDevtools = get().desktop?.devtools_enabled;
     clearMessageImageCache();
+    clearStreamPreviewCache();
     set({ token: null, data: null, busy: true, error: "" });
     const forgotten = await forgetSession().then(() => true, () => false);
     if (resetDevtools) {
@@ -163,6 +165,7 @@ export const useSession = create<SessionState>((set, get) => ({
     const { desktop, token } = get();
     if (!desktop || !token) return;
     clearMessageImageCache();
+    clearStreamPreviewCache();
     set({ token: null, data: null, busy: true, error: "", notice: "" });
     const confirmed = await logout(desktop.profile, token).then(
       () => true,

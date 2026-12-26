@@ -403,6 +403,7 @@ async fn presence_deduplicates_user_sessions_and_recovers_the_complete_snapshot_
                 microphone_muted: false,
                 deafened: false,
                 screen_sharing: false,
+                screen_share: None,
             }]
         }]
     );
@@ -691,6 +692,13 @@ async fn native_screen_share_requires_voice_and_keeps_one_muted_participant() {
             microphone_muted: true,
             deafened: true,
             screen_sharing: true,
+            screen_share: Some(protocol::voice::VoiceScreenShare {
+                title: None,
+                quality: None,
+                has_audio: false,
+                preview_version: 0,
+                viewer_ids: vec![],
+            }),
         }]
     );
 
@@ -747,6 +755,13 @@ async fn native_screen_share_requires_voice_and_keeps_one_muted_participant() {
             microphone_muted: true,
             deafened: true,
             screen_sharing: true,
+            screen_share: Some(protocol::voice::VoiceScreenShare {
+                title: None,
+                quality: None,
+                has_audio: false,
+                preview_version: 0,
+                viewer_ids: vec![],
+            }),
         }]
     );
 
@@ -890,5 +905,513 @@ async fn revoked_and_expired_orphaned_screen_publishers_evict_immediately() {
     })
     .await
     .expect("expired session screen publisher must be evicted immediately");
+    listener.abort();
+}
+
+fn encode_test_jpeg(width: u32, height: u32) -> Vec<u8> {
+    let img = image::RgbImage::from_pixel(width, height, image::Rgb([120, 180, 90]));
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 75);
+    encoder.encode_image(&img).unwrap();
+    out
+}
+
+fn encode_test_webp(width: u32, height: u32) -> Vec<u8> {
+    let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        width,
+        height,
+        image::Rgb([80, 140, 210]),
+    ));
+    let mut out = Vec::new();
+    img.write_to(
+        &mut std::io::Cursor::new(&mut out),
+        image::ImageFormat::WebP,
+    )
+    .unwrap();
+    out
+}
+
+async fn user_named(pool: &SqlitePool, nickname: &str) -> (String, Uuid, protocol::auth::User) {
+    let code = auth::issue_code(pool, auth::InviteFor::Registration { uses: 1 }, 5)
+        .await
+        .unwrap();
+    let token = auth::redeem(
+        pool,
+        RedeemRequest::Registration {
+            code,
+            nickname: nickname.into(),
+            display_name: Some(nickname.into()),
+            status: None,
+            bio: None,
+            avatar_png: None,
+        },
+    )
+    .await
+    .unwrap()
+    .token;
+    let (session, user) = auth::active_session(pool, &token).await.unwrap().unwrap();
+    (token, session, user)
+}
+
+#[derive(Default)]
+struct DynamicRoomService {
+    channel: Uuid,
+    participants: Mutex<Vec<Value>>,
+}
+
+async fn dynamic_room_service(
+    State(service): State<Arc<DynamicRoomService>>,
+    Path(method): Path<String>,
+    Json(_body): Json<Value>,
+) -> impl IntoResponse {
+    match method.as_str() {
+        "ListRooms" => Json(json!({"rooms": [{"name": service.channel}]})).into_response(),
+        "ListParticipants" => {
+            let participants = service.participants.lock().unwrap().clone();
+            Json(json!({"participants": participants})).into_response()
+        }
+        "RemoveParticipant" | "DeleteRoom" => Json(json!({})).into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[tokio::test]
+async fn screen_share_meta_preview_validation_access_and_cleanup() {
+    let directory = TempDir::new().unwrap();
+    let (config, database) = database(&directory).await;
+    let pool = database.pool.clone();
+    let (streamer_token, streamer_session, streamer) = user_named(&pool, "streamer").await;
+    let (viewer_token, viewer_session, viewer) = user_named(&pool, "viewer").await;
+    let code = auth::issue_code(
+        &pool,
+        auth::InviteFor::DeviceLogin { user_id: viewer.id },
+        5,
+    )
+    .await
+    .unwrap();
+    let viewer2_token = auth::redeem(&pool, RedeemRequest::DeviceLogin { code })
+        .await
+        .unwrap()
+        .token;
+    let (viewer2_session, _) = auth::active_session(&pool, &viewer2_token)
+        .await
+        .unwrap()
+        .unwrap();
+    let (outsider_token, _outsider_session, _outsider) = user_named(&pool, "outsider").await;
+
+    let all_channels = channels::list(&pool).await.unwrap();
+    let text_channel = all_channels
+        .iter()
+        .find(|row| row.kind == ChannelKind::Text)
+        .unwrap()
+        .id;
+    let channel = all_channels
+        .iter()
+        .find(|row| row.kind == ChannelKind::Voice)
+        .unwrap()
+        .id;
+
+    let service = Arc::new(DynamicRoomService {
+        channel,
+        participants: Mutex::new(vec![
+            json!({
+                "identity": streamer_session, "state": "ACTIVE",
+                "tracks": [{"source": "SCREEN_SHARE", "muted": false}, {"source": "SCREEN_SHARE_AUDIO", "muted": false}]
+            }),
+            json!({
+                "identity": viewer_session, "state": "ACTIVE",
+                "tracks": [{"source": "MICROPHONE", "muted": false}]
+            }),
+            json!({
+                "identity": viewer2_session, "state": "ACTIVE",
+                "tracks": [{"source": "MICROPHONE", "muted": false}]
+            }),
+        ]),
+    });
+    let fake = Router::new()
+        .route(
+            "/twirp/livekit.RoomService/{method}",
+            post(dynamic_room_service),
+        )
+        .with_state(service.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let listener = tokio::spawn(async { axum::serve(listener, fake).await.unwrap() });
+    let voice = Voice::new(&url, KEY.into(), SECRET.into()).unwrap();
+    let app = http::router_with_voice(database, &config, voice.clone())
+        .await
+        .unwrap();
+    let mut snapshots = voice.observe(pool.clone());
+    timeout(Duration::from_secs(5), snapshots.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let _ = snapshots.borrow_and_update();
+
+    // Missing preview returns 404 PREVIEW_NOT_FOUND.
+    let missing = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!(
+                    "/api/v1/channels/{channel}/screen-share/preview/{}",
+                    streamer.id
+                ))
+                .header("origin", "https://tauri.localhost")
+                .header("authorization", format!("Bearer {outsider_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let err: protocol::ApiError =
+        serde_json::from_slice(&to_bytes(missing.into_body(), 1024).await.unwrap()).unwrap();
+    assert_eq!(err.code, protocol::ErrorCode::PreviewNotFound);
+
+    // Auth / channel kind / membership checks for meta.
+    let post_meta = |ch: Uuid, tok: &str, body: Value| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/channels/{ch}/screen-share/meta"))
+                .header("origin", "https://tauri.localhost")
+                .header("authorization", format!("Bearer {tok}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        post_meta(channel, "bad", json!({"has_audio": true}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        post_meta(text_channel, &streamer_token, json!({"has_audio": true}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post_meta(channel, &outsider_token, json!({"has_audio": true}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        post_meta(
+            channel,
+            &streamer_token,
+            json!({"title": "bad\ntitle", "has_audio": true})
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post_meta(
+            channel,
+            &streamer_token,
+            json!({"title": "a".repeat(121), "has_audio": true})
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post_meta(
+            channel,
+            &streamer_token,
+            json!({"title": "VS Code", "quality": "1080p · 30 fps", "has_audio": true})
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+
+    // Immediate snapshot update without waiting 3s.
+    timeout(Duration::from_millis(500), snapshots.changed())
+        .await
+        .expect("meta update should notify immediately")
+        .unwrap();
+    let snap = snapshots.borrow_and_update().clone();
+    let st = snap.rooms[0]
+        .participants
+        .iter()
+        .find(|p| p.user.id == streamer.id)
+        .unwrap()
+        .screen_share
+        .clone()
+        .unwrap();
+    assert_eq!(st.title.as_deref(), Some("VS Code"));
+    assert_eq!(st.quality.as_deref(), Some("1080p · 30 fps"));
+    assert!(st.has_audio);
+    assert_eq!(st.preview_version, 0);
+
+    // Preview validation rejects invalid content type, mismatched magic bytes, >640px, and >96KiB.
+    let post_preview = |tok: &str, ct: &str, bytes: Vec<u8>| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/channels/{channel}/screen-share/preview"))
+                .header("origin", "https://tauri.localhost")
+                .header("authorization", format!("Bearer {tok}"))
+                .header("content-type", ct)
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+    };
+    let jpeg = encode_test_jpeg(320, 180);
+    let webp = encode_test_webp(320, 180);
+    assert_eq!(
+        post_preview(&streamer_token, "image/png", jpeg.clone())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post_preview(&streamer_token, "image/webp", jpeg.clone())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post_preview(&streamer_token, "image/jpeg", b"not-a-jpeg".to_vec())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post_preview(&streamer_token, "image/jpeg", encode_test_jpeg(800, 450))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post_preview(
+            &streamer_token,
+            "image/jpeg",
+            vec![0xFF; protocol::voice::MAX_SCREEN_SHARE_PREVIEW_BYTES + 1]
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Valid JPEG upload increments preview_version and is readable by outsider not in channel.
+    assert_eq!(
+        post_preview(&streamer_token, "image/jpeg", jpeg.clone())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    timeout(Duration::from_millis(500), snapshots.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let v1 = snapshots.borrow_and_update().rooms[0]
+        .participants
+        .iter()
+        .find(|p| p.user.id == streamer.id)
+        .unwrap()
+        .screen_share
+        .as_ref()
+        .unwrap()
+        .preview_version;
+    assert_eq!(v1, 1);
+    let fetched = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!(
+                    "/api/v1/channels/{channel}/screen-share/preview/{}",
+                    streamer.id
+                ))
+                .header("origin", "https://tauri.localhost")
+                .header("authorization", format!("Bearer {outsider_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fetched.status(), StatusCode::OK);
+    assert_eq!(fetched.headers()["content-type"], "image/jpeg");
+    assert_eq!(fetched.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(fetched.headers()["cache-control"], "no-store");
+    assert_eq!(
+        to_bytes(fetched.into_body(), 128 * 1024)
+            .await
+            .unwrap()
+            .as_ref(),
+        jpeg.as_slice()
+    );
+
+    // Valid WebP upload increments preview_version to 2.
+    assert_eq!(
+        post_preview(&streamer_token, "image/webp", webp.clone())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    timeout(Duration::from_millis(500), snapshots.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let v2 = snapshots.borrow_and_update().rooms[0]
+        .participants
+        .iter()
+        .find(|p| p.user.id == streamer.id)
+        .unwrap()
+        .screen_share
+        .as_ref()
+        .unwrap()
+        .preview_version;
+    assert_eq!(v2, 2);
+
+    // Watching: multi-session deduplication, streamer excluded, >64 rejected, instant snapshot.
+    let post_watching = |tok: &str, ids: Vec<Uuid>| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/channels/{channel}/screen-share/watching"))
+                .header("origin", "https://tauri.localhost")
+                .header("authorization", format!("Bearer {tok}"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"streamer_user_ids": ids}).to_string()))
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        post_watching(&viewer_token, (0..65).map(|_| Uuid::new_v4()).collect())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    // Streamer trying to watch themselves produces empty viewer_ids.
+    assert_eq!(
+        post_watching(&streamer_token, vec![streamer.id])
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        post_watching(&viewer_token, vec![streamer.id])
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        post_watching(&viewer2_token, vec![streamer.id])
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    timeout(Duration::from_millis(500), snapshots.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let viewers = snapshots.borrow_and_update().rooms[0]
+        .participants
+        .iter()
+        .find(|p| p.user.id == streamer.id)
+        .unwrap()
+        .screen_share
+        .as_ref()
+        .unwrap()
+        .viewer_ids
+        .clone();
+    assert_eq!(viewers, vec![viewer.id]);
+
+    // Poll while stream is active so reconcile marks it as observed sharing.
+    let active_snap = voice.snapshot(&pool).await.unwrap();
+    assert!(
+        active_snap.rooms[0]
+            .participants
+            .iter()
+            .find(|p| p.user.id == streamer.id)
+            .unwrap()
+            .screen_sharing
+    );
+
+    // Stopping stream in LiveKit clears meta and preview on reconcile.
+    *service.participants.lock().unwrap() = vec![
+        json!({"identity": streamer_session, "state": "ACTIVE", "tracks": []}),
+        json!({"identity": viewer_session, "state": "ACTIVE", "tracks": []}),
+        json!({"identity": viewer2_session, "state": "ACTIVE", "tracks": []}),
+    ];
+    let after_stop = voice.snapshot(&pool).await.unwrap();
+    let streamer_row = after_stop.rooms[0]
+        .participants
+        .iter()
+        .find(|p| p.user.id == streamer.id)
+        .unwrap();
+    assert!(!streamer_row.screen_sharing);
+    assert!(streamer_row.screen_share.is_none());
+    assert!(voice.get_screen_preview(channel, streamer.id).is_none());
+
+    // evict_session removes viewer watching entries immediately.
+    voice.evict_session(pool.clone(), viewer_session);
+    assert!(
+        !voice
+            .screen_state
+            .build_screen_share(
+                channel,
+                streamer.id,
+                &[streamer_session],
+                false,
+                &HashSet::from([(channel, viewer_session), (channel, viewer2_session)]),
+            )
+            .viewer_ids
+            .is_empty()
+    );
+    voice.evict_session(pool.clone(), viewer2_session);
+    assert!(
+        voice
+            .screen_state
+            .build_screen_share(
+                channel,
+                streamer.id,
+                &[streamer_session],
+                false,
+                &HashSet::from([(channel, viewer_session), (channel, viewer2_session)]),
+            )
+            .viewer_ids
+            .is_empty()
+    );
+
+    // close_room removes everything for that channel.
+    voice.screen_state.set_preview(
+        channel,
+        streamer_session,
+        streamer.id,
+        "image/jpeg",
+        Bytes::from(jpeg),
+        Instant::now(),
+    );
+    assert!(voice.get_screen_preview(channel, streamer.id).is_some());
+    voice.close_room(channel);
+    assert!(voice.get_screen_preview(channel, streamer.id).is_none());
+
     listener.abort();
 }

@@ -1,5 +1,10 @@
 use super::{CAPTURE_ERROR, ScreenSharePreset, Selection, Source};
-use std::{cell::Cell, mem::size_of, ptr::null_mut, sync::OnceLock};
+use std::{
+    cell::{Cell, RefCell},
+    mem::size_of,
+    ptr::null_mut,
+    sync::OnceLock,
+};
 use tokio::sync::watch;
 use windows_capture::{monitor::Monitor, window::Window};
 use windows_sys::Win32::{
@@ -141,7 +146,7 @@ struct Dialog {
     surface: HBRUSH,
     bg: HBRUSH,
     thumbnail: Cell<isize>,
-    result: Cell<Option<Selection>>,
+    result: RefCell<Option<Selection>>,
     closing: Cell<bool>,
     sound: Cell<bool>,
     fps: Cell<ScreenSharePreset>,
@@ -502,7 +507,7 @@ pub(super) fn pick(
             heading_font: null_mut(),
             font_resource,
             thumbnail: Cell::new(0),
-            result: Cell::new(None),
+            result: RefCell::new(None),
             closing: Cell::new(false),
             sound: Cell::new(false),
             fps: Cell::new(ScreenSharePreset::default()),
@@ -603,7 +608,11 @@ pub(super) fn pick(
         if IsWindow(hwnd) != 0 {
             DestroyWindow(hwnd);
         }
-        Ok(dialog.result.get().filter(|_| !*cancel.borrow()))
+        Ok(dialog
+            .result
+            .borrow_mut()
+            .take()
+            .filter(|_| !*cancel.borrow()))
     }
 }
 
@@ -779,12 +788,14 @@ unsafe extern "system" fn window_proc(
                         dialog.refresh(hwnd)
                     }
                     START => {
-                        dialog.result.set(dialog.selected().map(|entry| Selection {
+                        let selection = dialog.selected().map(|entry| Selection {
                             source: entry.source,
                             sound: dialog.sound.get(),
                             preset: dialog.fps.get(),
-                        }));
-                        if dialog.result.get().is_some() {
+                            title: entry.name.clone(),
+                        });
+                        if selection.is_some() {
+                            *dialog.result.borrow_mut() = selection;
                             dialog.closing.set(true);
                         }
                     }

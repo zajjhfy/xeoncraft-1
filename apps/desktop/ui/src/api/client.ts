@@ -2,11 +2,13 @@ import type {
   AccountProfile, AccessToken, AdminAction, AdminResult, AdminSnapshot, ApiError, Bootstrap, Channel, ChannelReadState, CreateChannelRequest, MarkChannelReadRequest,
   MemberSummary, Message, MessagePage, MessageImage, MessagePageQuery, MessageReaction, MessageReply, RedeemRequest,
   SendMessageRequest, ServerProfile, SessionGrant, SetMessageReactionRequest, UpdateChannelRequest,
-  UpdateMessageRequest, UpdateProfileRequest, User, VoiceDeafenRequest, VoiceToken,
+  UpdateMessageRequest, UpdateProfileRequest, User, VoiceDeafenRequest, VoiceScreenMetaRequest,
+  VoiceScreenWatchingRequest, VoiceToken,
 } from "../generated/protocol";
 import { MAX_MESSAGE_IMAGES, MAX_MESSAGE_REACTIONS } from "../generated/protocol";
 
 export const messageImageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+export const screenPreviewTypes = ["image/jpeg", "image/webp"];
 
 type ChannelRoute = `/api/v1/channels/${string}`;
 type ChannelReadRoute = `/api/v1/channels/${string}/read`;
@@ -15,7 +17,9 @@ type MessageItemRoute = `/api/v1/channels/${string}/messages/${string}`;
 type MessagePinRoute = `/api/v1/channels/${string}/messages/${string}/pin`;
 type MessageReactionRoute = `/api/v1/channels/${string}/messages/${string}/reactions`;
 type ChannelPinsRoute = `/api/v1/channels/${string}/pins`;
-type VoiceRoute = `/api/v1/channels/${string}/${"voice-token" | "screen-share-token" | "voice-deafen"}`;
+type VoiceRoute = `/api/v1/channels/${string}/${"voice-token" | "screen-share-token" | "voice-deafen"
+  | "screen-share/meta" | "screen-share/preview" | "screen-share/watching"}`
+  | `/api/v1/channels/${string}/screen-share/preview/${string}`;
 type Route = "/api/v1/admin" | "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap" | "/api/v1/profile"
   | "/api/v1/users" | `/api/v1/users/${string}` | `/api/v1/avatars/${string}` | "/api/v1/channels"
   | "/api/v1/read-states" | `/api/v1/message-images/${string}` | MessageReactionRoute
@@ -38,7 +42,7 @@ async function request(
     token?: string;
     body?: AdminAction | RedeemRequest | SendMessageRequest | UpdateMessageRequest | UpdateProfileRequest
       | CreateChannelRequest | UpdateChannelRequest | SetMessageReactionRequest | MarkChannelReadRequest
-      | VoiceDeafenRequest;
+      | VoiceDeafenRequest | VoiceScreenMetaRequest | VoiceScreenWatchingRequest;
     method?: "GET" | "POST" | "PATCH" | "DELETE";
     query?: URLSearchParams;
     signal?: AbortSignal;
@@ -290,6 +294,61 @@ export async function publishVoiceDeafened(
 ): Promise<void> {
   await request(profile, `/api/v1/channels/${encodeURIComponent(channelId)}/voice-deafen`,
     { token, method: "POST", body: { deafened }, signal });
+}
+
+export async function publishScreenShareMeta(
+  profile: ServerProfile, token: string, channelId: string, body: VoiceScreenMetaRequest, signal: AbortSignal,
+): Promise<void> {
+  await request(profile, `/api/v1/channels/${encodeURIComponent(channelId)}/screen-share/meta`,
+    { token, method: "POST", body, signal });
+}
+
+export async function publishScreenShareWatching(
+  profile: ServerProfile, token: string, channelId: string, body: VoiceScreenWatchingRequest, signal: AbortSignal,
+): Promise<void> {
+  await request(profile, `/api/v1/channels/${encodeURIComponent(channelId)}/screen-share/watching`,
+    { token, method: "POST", body, signal });
+}
+
+export async function publishScreenSharePreview(
+  profile: ServerProfile, token: string, channelId: string, blob: Blob, signal: AbortSignal,
+): Promise<void> {
+  if (!screenPreviewTypes.includes(blob.type)) {
+    throw new Error("Некорректный формат превью.");
+  }
+  const url = new URL(`/api/v1/channels/${encodeURIComponent(channelId)}/screen-share/preview`, profile.origin);
+  const deadline = AbortSignal.timeout(10_000);
+  const response = await fetch(url, {
+    method: "POST",
+    body: blob,
+    headers: new Headers({
+      Authorization: `Bearer ${token}`,
+      "Content-Type": blob.type,
+    }),
+    credentials: "omit",
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.any([signal, deadline]),
+  });
+  if (response.ok) return;
+  const error = (await response.json().catch(() => undefined)) as Partial<ApiError> | undefined;
+  throw new HttpError(response.status, error?.code);
+}
+
+export async function readScreenSharePreview(
+  profile: ServerProfile, token: string, channelId: string, userId: string, signal?: AbortSignal,
+): Promise<Blob> {
+  const response = await request(
+    profile,
+    `/api/v1/channels/${encodeURIComponent(channelId)}/screen-share/preview/${encodeURIComponent(userId)}`,
+    { token, signal, timeout: 10_000 },
+  );
+  const contentType = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() ?? "";
+  if (!screenPreviewTypes.includes(contentType)) {
+    throw new Error("Некорректный формат превью.");
+  }
+  const blob = await response.blob();
+  return blob.type === contentType ? blob : blob.slice(0, blob.size, contentType);
 }
 
 function messageRoute(channelId: string): MessageRoute {

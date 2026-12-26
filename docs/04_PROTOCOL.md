@@ -38,6 +38,10 @@
 | `POST /api/v1/channels/{channel_id}/voice-token` | Сессия | `VoiceToken { token, expires_at }`. JWT LiveKit на 120 с (`sub` = session ID, `metadata` = user ID, гранты: `microphone`, `screen_share`, `screen_share_audio`). |
 | `POST /api/v1/channels/{channel_id}/screen-share-token` | Сессия и подключение к этому голосовому каналу | `VoiceToken { token, expires_at }`. JWT LiveKit на 120 с (`sub` = `screen:<session ID>`, `metadata` = user ID). Публикация `screen_share` и `screen_share_audio` без подписок и данных. `409 INVALID_REQUEST`, если голосовая сессия отсутствует в комнате. |
 | `POST /api/v1/channels/{channel_id}/voice-deafen` | Сессия | `VoiceDeafenRequest { deafened }` → `204` (`503 UNAVAILABLE` при сбое RoomService/участника). |
+| `POST /api/v1/channels/{channel_id}/screen-share/meta` | Сессия в этом канале | `VoiceScreenMetaRequest { title?, quality?, has_audio }` (до 1 КиБ) → `204` (`409 INVALID_REQUEST`, если сессия не в комнате). |
+| `POST /api/v1/channels/{channel_id}/screen-share/preview` | Сессия в этом канале | Сырой JPEG или WebP (`Content-Type: image/jpeg` \| `image/webp`, ≤ 96 КиБ, ≤ 640 px по стороне, проверка magic bytes и декодирования) → `204`. Хранится только в памяти сервера. |
+| `GET /api/v1/channels/{channel_id}/screen-share/preview/{user_id}` | Сессия | Текущий мини-скриншот стрима участника (`Content-Type`, `no-store`, `nosniff`, `404 PREVIEW_NOT_FOUND`). |
+| `POST /api/v1/channels/{channel_id}/screen-share/watching` | Сессия в этом канале | `VoiceScreenWatchingRequest { streamer_user_ids }` (до 64 UUID, до 2 КиБ) → `204`. Сам стример исключается из своих зрителей. |
 
 ### Управление сервером
 
@@ -70,7 +74,7 @@
 | `400` | `INVALID_REQUEST`, `INVALID_AVATAR` | Ошибка валидации запроса, изображений или аватара. |
 | `401` | `SESSION_INVALID` | Нет токена, сессия не найдена, истекла или отозвана. |
 | `403` | `ADMIN_REQUIRED`, `ORIGIN_FORBIDDEN`, `CHANNEL_NOT_TEXT`, `CHANNEL_NOT_VOICE`, `MESSAGE_FORBIDDEN` | Недостаточно прав, чужой Origin или неподходящий тип канала. |
-| `404` | `PROFILE_NOT_FOUND`, `AVATAR_NOT_FOUND`, `CHANNEL_NOT_FOUND`, `MESSAGE_NOT_FOUND` | Ресурс не найден. |
+| `404` | `PROFILE_NOT_FOUND`, `AVATAR_NOT_FOUND`, `PREVIEW_NOT_FOUND`, `CHANNEL_NOT_FOUND`, `MESSAGE_NOT_FOUND` | Ресурс не найден. |
 | `409` | `NICKNAME_TAKEN`, `MESSAGE_CONFLICT` | Занят ник или конфликт повтора/удалённого `client_message_id`. |
 | `429` | `RATE_LIMITED` | Превышена квота отправки сообщений или погашения кодов. |
 | `503` | `UNAVAILABLE` | Нет проверенного IP для redeem или недоступен LiveKit RoomService. |
@@ -95,7 +99,7 @@ JSON с полем `type`. Без query-параметров. Лимиты се�
 | Сервер → клиент | `read_state.updated` | `{ read_state }` (только сессиям того же аккаунта). |
 | Сервер → клиент | `member.deleted` | `{ user_id }` — удалить из каталога. |
 | Сервер → клиент | `member.updated` | `{ member, profile? }`. |
-| Сервер → клиент | `voice.snapshot` | `{ snapshot: { rooms, observed_at, stale } }`; у участника: `microphone_muted`, `deafened`, `screen_sharing`. |
+| Сервер → клиент | `voice.snapshot` | `{ snapshot: { rooms, observed_at, stale } }`; у участника: `microphone_muted`, `deafened`, `screen_sharing`, опц. `screen_share: { title?, quality?, has_audio, preview_version, viewer_ids }`. |
 | Сервер → клиент | `presence.snapshot` | `{ online_user_ids, activity?, own_mode? }` (`invisible` скрыт из публичных полей). |
 
 **Восстановление:** при первом открытии и после `ready` клиент буферизует события, сверяет каталог (`GET /api/v1/channels`), участников (`GET /api/v1/users`), отметки (`GET /api/v1/read-states`), догружает сообщения от последнего непрерывного курсора и перечитывает загруженный диапазон (накладывая свежие WS-события поверх REST). Пока WebSocket в состоянии `ready`, фоновый REST-опрос истории, закреплений, отметок прочтения и списка участников не выполняется (при переключении на ранее открытый канал выполняется только инкрементальная догрузка `after`). Резервные таймеры (20 с для активного канала и открытых закреплений, 30 с для каталога участников) и догрузка по `focus`/`visibilitychange`/`online` включаются только когда WebSocket не в `ready` (или первичная загрузка не удалась). Восстановленная история не порождает уведомлений. Переподключение — экспоненциальный backoff с jitter; голос переподключается независимо от прикладного WS.
@@ -105,9 +109,9 @@ JSON с полем `type`. Без query-параметров. Лимиты се�
 Зарегистрированные команды ([build.rs](../apps/desktop/src-tauri/build.rs), типы в [native.rs](../crates/protocol/src/native.rs)):
 - WebView `setup`: `setup_info`, `probe_server`, `activate_server`, `cancel_switch`, `app_version`, `check_update`, `download_update`, `install_update`.
 - WebView `main`: `desktop_bootstrap`, `set_devtools`, `open_devtools`, `open_chat_link`, `remember_session`, `forget_session`, `switch_server`, `background_info`, `set_voice_shortcuts`, `set_close_to_tray`, `set_tray_voice`, `notify_chat_message`, `system_idle`, `save_chat_image`, `app_version`, `check_update`, `download_update`, `install_update`.
-- WebView `main`, Windows: `pick_screen_share({ id })` открывает нативную панель и возвращает признак выбора. `start_screen_share({ id, token })` использует сохранённый в Rust выбор и JWT экрана, ожидание завершается вместе с публикацией. `stop_screen_share({ id })` отменяет выбор или закрывает публикацию. Идентификатор относится к одной попытке запуска. Пиксели, системные дескрипторы и PCM не проходят через IPC.
+- WebView `main`, Windows: `pick_screen_share({ id })` открывает нативную панель и возвращает `ScreenShareSelectionInfo { title, quality, has_audio } | null`. `start_screen_share({ id, token })` использует сохранённый в Rust выбор и JWT экрана, ожидание завершается вместе с публикацией. `stop_screen_share({ id })` отменяет выбор или закрывает публикацию. Идентификатор относится к одной попытке запуска. Сырые пиксели, системные дескрипторы и PCM не проходят через IPC; только сжатые мини-превью `≤ 320×180` JPEG (≤ 64 КиБ) передаются событием `xeoncraft://screen-share-preview`.
 
-- События Tauri → WebView: `xeoncraft://toggle-microphone`, `xeoncraft://toggle-deafen`, `xeoncraft://leave-voice`, `xeoncraft://check-updates`, `xeoncraft://update-progress`, `xeoncraft://screen-share-notice` (`ScreenShareNotice { id, message }`).
+- События Tauri → WebView: `xeoncraft://toggle-microphone`, `xeoncraft://toggle-deafen`, `xeoncraft://leave-voice`, `xeoncraft://check-updates`, `xeoncraft://update-progress`, `xeoncraft://screen-share-notice` (`ScreenShareNotice { id, message, audio_stopped? }`), `xeoncraft://screen-share-preview` (`ScreenSharePreview { id, mime, data_base64 }`).
 
 Команда `open_chat_link({ url })` передаёт системному браузеру адрес HTTP(S) с хостом и без логина или пароля. Навигация WebView остаётся локальной.
 

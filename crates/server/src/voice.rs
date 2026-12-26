@@ -1,18 +1,27 @@
 mod livekit;
+mod screen_state;
 #[cfg(test)]
 mod tests;
 
 use crate::{auth, channels, now_ms, utc_iso};
 use anyhow::{Context, Result, ensure};
-use livekit::{LiveKit, screen_identity};
+use axum::body::Bytes;
+use livekit::{LiveKit, VoiceSession, screen_identity};
 use protocol::{
+    auth::User,
     channels::ChannelKind,
-    voice::{VoiceParticipant, VoiceRoom, VoiceSnapshot, VoiceToken},
+    voice::{
+        VoiceParticipant, VoiceRoom, VoiceScreenMetaRequest, VoiceScreenWatchingRequest,
+        VoiceSnapshot, VoiceToken,
+    },
 };
+use screen_state::ScreenState;
+pub(crate) use screen_state::{PreviewFrame, ScreenStateError};
 use sqlx::SqlitePool;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     env,
+    sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -26,9 +35,20 @@ const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const POLL_TIMEOUT: Duration = Duration::from_secs(5);
 const ORPHANED_SCREEN_GRACE: Duration = Duration::from_secs(12);
 
+struct CachedPresence {
+    channels: Vec<Uuid>,
+    connected: HashMap<Uuid, Vec<VoiceSession>>,
+    users: HashMap<Uuid, User>,
+    observed_at: String,
+    valid_voice_sessions: HashSet<(Uuid, Uuid)>,
+}
+
 #[derive(Clone)]
 pub struct Voice {
     livekit: LiveKit,
+    screen_state: ScreenState,
+    state_changed: watch::Sender<u64>,
+    cached_presence: Arc<RwLock<Option<CachedPresence>>>,
 }
 
 impl Voice {
@@ -60,8 +80,12 @@ impl Voice {
             !key.trim().is_empty() && secret.len() >= 32,
             "invalid LiveKit credentials"
         );
+        let (state_changed, _) = watch::channel(0_u64);
         Ok(Self {
             livekit: LiveKit::new(url, key, secret)?,
+            screen_state: ScreenState::default(),
+            state_changed,
+            cached_presence: Arc::new(RwLock::new(None)),
         })
     }
 
@@ -81,7 +105,15 @@ impl Voice {
         })
     }
 
+    fn notify_state_changed(&self) {
+        self.state_changed
+            .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
     pub(crate) fn close_room(&self, channel: Uuid) {
+        if self.screen_state.remove_channel(channel) {
+            self.notify_state_changed();
+        }
         let livekit = self.livekit.clone();
         tokio::spawn(async move {
             if let Err(error) = livekit.delete_room(channel).await {
@@ -109,7 +141,99 @@ impl Voice {
         }))
     }
 
+    async fn is_session_in_channel(&self, channel: Uuid, session: Uuid) -> Result<bool> {
+        let cached = self
+            .cached_presence
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|presence| presence.valid_voice_sessions.contains(&(channel, session)));
+        if cached {
+            return Ok(true);
+        }
+        self.livekit.has_voice_participant(channel, session).await
+    }
+
+    pub(crate) async fn set_screen_meta(
+        &self,
+        channel: Uuid,
+        session: Uuid,
+        user: Uuid,
+        request: VoiceScreenMetaRequest,
+    ) -> Result<Result<(), ScreenStateError>> {
+        let meta = match screen_state::validate_meta(request) {
+            Ok(meta) => meta,
+            Err(error) => return Ok(Err(error)),
+        };
+        if !self.is_session_in_channel(channel, session).await? {
+            return Ok(Err(ScreenStateError::NotInChannel));
+        }
+        self.screen_state
+            .set_meta(channel, session, user, meta, Instant::now());
+        self.notify_state_changed();
+        Ok(Ok(()))
+    }
+
+    pub(crate) async fn set_screen_preview(
+        &self,
+        channel: Uuid,
+        session: Uuid,
+        user: Uuid,
+        content_type: String,
+        bytes: Bytes,
+    ) -> Result<Result<(), ScreenStateError>> {
+        let validated = tokio::task::spawn_blocking(move || {
+            screen_state::validate_preview(&content_type, bytes)
+        })
+        .await
+        .context("validate screen preview")?;
+        let (mime, validated_bytes) = match validated {
+            Ok(pair) => pair,
+            Err(error) => return Ok(Err(error)),
+        };
+        if !self.is_session_in_channel(channel, session).await? {
+            return Ok(Err(ScreenStateError::NotInChannel));
+        }
+        self.screen_state.set_preview(
+            channel,
+            session,
+            user,
+            mime,
+            validated_bytes,
+            Instant::now(),
+        );
+        self.notify_state_changed();
+        Ok(Ok(()))
+    }
+
+    pub(crate) fn get_screen_preview(&self, channel: Uuid, user_id: Uuid) -> Option<PreviewFrame> {
+        self.screen_state.get_preview(channel, user_id)
+    }
+
+    pub(crate) async fn set_screen_watching(
+        &self,
+        channel: Uuid,
+        session: Uuid,
+        user: Uuid,
+        request: VoiceScreenWatchingRequest,
+    ) -> Result<Result<(), ScreenStateError>> {
+        let streamer_ids = match screen_state::validate_watching(request) {
+            Ok(ids) => ids,
+            Err(error) => return Ok(Err(error)),
+        };
+        if !self.is_session_in_channel(channel, session).await? {
+            return Ok(Err(ScreenStateError::NotInChannel));
+        }
+        self.screen_state
+            .set_watching(channel, session, user, streamer_ids);
+        self.notify_state_changed();
+        Ok(Ok(()))
+    }
+
     pub(crate) fn evict_session(&self, pool: SqlitePool, session: Uuid) {
+        if self.screen_state.remove_session(session) {
+            self.notify_state_changed();
+        }
         let livekit = self.livekit.clone();
         tokio::spawn(async move {
             let channels: Vec<_> = match channels::list(&pool).await {
@@ -152,15 +276,38 @@ impl Voice {
     pub(crate) fn observe(&self, pool: SqlitePool) -> watch::Receiver<VoiceSnapshot> {
         let (output, snapshots) = watch::channel(VoiceSnapshot::unavailable());
         let voice = self.clone();
+        let mut state_rx = voice.state_changed.subscribe();
         tokio::spawn(async move {
             let mut timer = interval(POLL_INTERVAL);
             timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
             let mut last_available = None;
             let mut orphaned_since = HashMap::new();
             loop {
-                tokio::select! {
+                let is_state_only = tokio::select! {
                     () = output.closed() => break,
-                    _ = timer.tick() => {}
+                    _ = timer.tick() => false,
+                    changed = state_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        true
+                    }
+                };
+                if is_state_only {
+                    let recomputed = voice.recompute_from_cache();
+                    if let Some(snapshot) = recomputed {
+                        output.send_if_modified(|previous| {
+                            if previous.stale {
+                                return false;
+                            }
+                            let changed = previous.rooms != snapshot.rooms;
+                            if changed {
+                                *previous = snapshot;
+                            }
+                            changed
+                        });
+                    }
+                    continue;
                 }
                 let result = timeout(
                     POLL_TIMEOUT,
@@ -191,6 +338,26 @@ impl Voice {
             }
         });
         snapshots
+    }
+
+    fn recompute_from_cache(&self) -> Option<VoiceSnapshot> {
+        let cache = self
+            .cached_presence
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let presence = cache.as_ref()?;
+        let rooms = build_rooms(
+            &presence.channels,
+            &presence.connected,
+            &presence.users,
+            &presence.valid_voice_sessions,
+            &self.screen_state,
+        );
+        Some(VoiceSnapshot {
+            rooms,
+            observed_at: Some(presence.observed_at.clone()),
+            stale: false,
+        })
     }
 
     #[cfg(test)]
@@ -224,72 +391,171 @@ impl Voice {
         let users = auth::session_users(pool, &identities).await?;
         let mut evictions = Vec::new();
         let mut current_orphans = HashSet::new();
-        let rooms = channels
-            .into_iter()
-            .map(|channel_id| {
-                let mut participants = BTreeMap::<_, VoiceParticipant>::new();
-                let sessions = connected
-                    .get(&channel_id)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                let voice_sessions: HashSet<_> = sessions
-                    .iter()
-                    .filter(|session| !session.screen_only)
-                    .map(|session| session.id)
-                    .collect();
-                let mut sharing_sessions = HashSet::new();
-                for screen in sessions.iter().filter(|session| session.screen_only) {
-                    if !users.contains_key(&screen.id) {
-                        // Revoked, expired, or deleted sessions are evicted immediately (0s grace).
+        let mut valid_voice_sessions = HashSet::new();
+        let mut active_sharing_sessions = HashSet::new();
+        for &channel_id in &channels {
+            let sessions = connected
+                .get(&channel_id)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let voice_sessions: HashSet<_> = sessions
+                .iter()
+                .filter(|session| !session.screen_only)
+                .map(|session| session.id)
+                .collect();
+            let mut sharing_sessions = HashSet::new();
+            for screen in sessions.iter().filter(|session| session.screen_only) {
+                if !users.contains_key(&screen.id) {
+                    // Revoked, expired, or deleted sessions are evicted immediately (0s grace).
+                    evictions.push((channel_id, screen_identity(screen.id)));
+                } else if voice_sessions.contains(&screen.id) {
+                    if screen.screen_sharing {
+                        sharing_sessions.insert(screen.id);
+                    }
+                } else {
+                    let key = (channel_id, screen.id);
+                    current_orphans.insert(key);
+                    let first_seen = *orphaned_since.entry(key).or_insert(now);
+                    if now.saturating_duration_since(first_seen) >= ORPHANED_SCREEN_GRACE {
                         evictions.push((channel_id, screen_identity(screen.id)));
-                    } else if voice_sessions.contains(&screen.id) {
-                        if screen.screen_sharing {
-                            sharing_sessions.insert(screen.id);
-                        }
-                    } else {
-                        let key = (channel_id, screen.id);
-                        current_orphans.insert(key);
-                        let first_seen = *orphaned_since.entry(key).or_insert(now);
-                        if now.saturating_duration_since(first_seen) >= ORPHANED_SCREEN_GRACE {
-                            evictions.push((channel_id, screen_identity(screen.id)));
-                        }
                     }
                 }
-                for session in sessions.iter().filter(|session| !session.screen_only) {
-                    if let Some(user) = users.get(&session.id) {
-                        let screen_sharing =
-                            session.screen_sharing || sharing_sessions.contains(&session.id);
-                        participants
-                            .entry(user.id)
-                            .and_modify(|participant| {
-                                participant.microphone_muted &= session.microphone_muted;
-                                participant.deafened &= session.deafened;
-                                participant.screen_sharing |= screen_sharing;
-                            })
-                            .or_insert_with(|| VoiceParticipant {
-                                user: user.clone(),
-                                microphone_muted: session.microphone_muted,
-                                deafened: session.deafened,
-                                screen_sharing,
-                            });
-                    } else {
-                        evictions.push((channel_id, session.id.to_string()));
+            }
+            for session in sessions.iter().filter(|session| !session.screen_only) {
+                if users.contains_key(&session.id) {
+                    valid_voice_sessions.insert((channel_id, session.id));
+                    if session.screen_sharing || sharing_sessions.contains(&session.id) {
+                        active_sharing_sessions.insert((channel_id, session.id));
                     }
+                } else {
+                    evictions.push((channel_id, session.id.to_string()));
                 }
-                VoiceRoom {
-                    channel_id,
-                    participants: participants.into_values().collect(),
-                }
-            })
-            .collect();
+            }
+        }
         orphaned_since.retain(|key, _| current_orphans.contains(key));
+        self.screen_state.reconcile(
+            &valid_voice_sessions,
+            &active_sharing_sessions,
+            &current_orphans,
+            now,
+        );
+        let observed_at = utc_iso(now_ms())?;
+        let rooms = build_rooms(
+            &channels,
+            &connected,
+            &users,
+            &valid_voice_sessions,
+            &self.screen_state,
+        );
+        *self
+            .cached_presence
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(CachedPresence {
+            channels,
+            connected,
+            users,
+            observed_at: observed_at.clone(),
+            valid_voice_sessions,
+        });
         for (channel_id, session_id) in evictions {
             self.evict_participant(channel_id, session_id);
         }
         Ok(VoiceSnapshot {
             rooms,
-            observed_at: Some(utc_iso(now_ms())?),
+            observed_at: Some(observed_at),
             stale: false,
         })
     }
+}
+
+struct ParticipantAccumulator {
+    participant: VoiceParticipant,
+    sharing_sessions: Vec<Uuid>,
+    screen_share_audio: bool,
+}
+
+fn build_rooms(
+    channels: &[Uuid],
+    connected: &HashMap<Uuid, Vec<VoiceSession>>,
+    users: &HashMap<Uuid, User>,
+    valid_voice_sessions: &HashSet<(Uuid, Uuid)>,
+    screen_state: &ScreenState,
+) -> Vec<VoiceRoom> {
+    channels
+        .iter()
+        .map(|&channel_id| {
+            let mut participants = BTreeMap::<Uuid, ParticipantAccumulator>::new();
+            let sessions = connected
+                .get(&channel_id)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let voice_sessions: HashSet<_> = sessions
+                .iter()
+                .filter(|session| !session.screen_only)
+                .map(|session| session.id)
+                .collect();
+            let mut sharing_sessions = HashSet::new();
+            let mut screen_audio_sessions = HashSet::new();
+            for screen in sessions.iter().filter(|session| session.screen_only) {
+                if users.contains_key(&screen.id) && voice_sessions.contains(&screen.id) {
+                    if screen.screen_sharing {
+                        sharing_sessions.insert(screen.id);
+                    }
+                    if screen.screen_share_audio {
+                        screen_audio_sessions.insert(screen.id);
+                    }
+                }
+            }
+            for session in sessions.iter().filter(|session| !session.screen_only) {
+                let Some(user) = users.get(&session.id) else {
+                    continue;
+                };
+                let screen_sharing =
+                    session.screen_sharing || sharing_sessions.contains(&session.id);
+                let has_screen_audio =
+                    session.screen_share_audio || screen_audio_sessions.contains(&session.id);
+                let acc = participants
+                    .entry(user.id)
+                    .and_modify(|acc| {
+                        acc.participant.microphone_muted &= session.microphone_muted;
+                        acc.participant.deafened &= session.deafened;
+                        acc.participant.screen_sharing |= screen_sharing;
+                        acc.screen_share_audio |= has_screen_audio;
+                    })
+                    .or_insert_with(|| ParticipantAccumulator {
+                        participant: VoiceParticipant {
+                            user: user.clone(),
+                            microphone_muted: session.microphone_muted,
+                            deafened: session.deafened,
+                            screen_sharing,
+                            screen_share: None,
+                        },
+                        sharing_sessions: Vec::new(),
+                        screen_share_audio: has_screen_audio,
+                    });
+                if screen_sharing {
+                    acc.sharing_sessions.push(session.id);
+                }
+            }
+            let participants = participants
+                .into_values()
+                .map(|mut acc| {
+                    if acc.participant.screen_sharing {
+                        acc.participant.screen_share = Some(screen_state.build_screen_share(
+                            channel_id,
+                            acc.participant.user.id,
+                            &acc.sharing_sessions,
+                            acc.screen_share_audio,
+                            valid_voice_sessions,
+                        ));
+                    }
+                    acc.participant
+                })
+                .collect();
+            VoiceRoom {
+                channel_id,
+                participants,
+            }
+        })
+        .collect()
 }

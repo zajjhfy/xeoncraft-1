@@ -5,10 +5,17 @@ import type {
   LocalAudioTrack, LocalVideoTrack, Participant, RemoteParticipant, RemoteTrackPublication, RemoteVideoTrack,
   ScreenShareCaptureOptions, TrackPublication, TrackPublishOptions,
 } from "livekit-client";
-import { HttpError, publishVoiceDeafened, screenShareToken, voiceToken } from "../../api/client";
-import type { ServerProfile } from "../../generated/protocol";
 import {
-  onScreenShareNotice, pickScreenShare, startScreenShare, stopScreenShare, supportsNativeScreenShare,
+  HttpError, publishScreenShareMeta, publishScreenSharePreview, publishScreenShareWatching, publishVoiceDeafened,
+  screenPreviewTypes, screenShareToken, voiceToken,
+} from "../../api/client";
+import {
+  MAX_SCREEN_SHARE_PREVIEW_BYTES, MAX_SCREEN_SHARE_QUALITY_LENGTH, MAX_SCREEN_SHARE_TITLE_LENGTH,
+} from "../../generated/protocol";
+import type { ServerProfile, VoiceScreenMetaRequest } from "../../generated/protocol";
+import {
+  onScreenShareNotice, onScreenSharePreview, pickScreenShare, startScreenShare, stopScreenShare,
+  supportsNativeScreenShare,
 } from "../../native/desktop";
 import type { SoundPlayer } from "../sound-effects";
 import {
@@ -47,6 +54,12 @@ export type ScreenShareStream = {
   audio: StreamAudioSettings;
 };
 
+export type LocalScreenShareMeta = {
+  title?: string;
+  quality?: string;
+  hasAudio: boolean;
+};
+
 type CallView = {
   phase: Phase;
   channelId?: string;
@@ -63,6 +76,7 @@ type CallView = {
   screenShareNotice?: string;
   screenSharingUserIds: ReadonlySet<string>;
   screenShares: readonly ScreenShareStream[];
+  localScreenShareMeta?: LocalScreenShareMeta;
 };
 
 type Call = {
@@ -76,6 +90,8 @@ type Call = {
   stats?: ReturnType<typeof setInterval>;
   deafenedOnServer?: boolean;
   deafenSync?: Promise<void>;
+  watchingOnServer?: string;
+  watchingSync?: Promise<void>;
   speakingMonitor?: LocalVoiceActivityMonitor;
   localAudioSpeaking: boolean;
   activeSpeakers: Set<string>;
@@ -90,8 +106,54 @@ type Call = {
   screenShareBusy: boolean;
   screenShareError?: string;
   screenShareNotice?: string;
-  nativeScreenShare?: { id: string; publishing: boolean };
+  localScreenShareMeta?: LocalScreenShareMeta;
+  nativeScreenShare?: { id: string; publishing: boolean; meta: VoiceScreenMetaRequest };
+  browserPreviewStop?: () => void;
+  previewUpload?: { inFlight: boolean; pending?: Blob };
 };
+
+const SCREEN_PREVIEW_INTERVAL_MS = 12_000;
+const SCREEN_PREVIEW_MAX_WIDTH = 320;
+const SCREEN_PREVIEW_MAX_HEIGHT = 180;
+const SCREEN_PREVIEW_MAX_BYTES = Math.min(64 * 1024, MAX_SCREEN_SHARE_PREVIEW_BYTES);
+
+export function sanitizeScreenTitle(raw?: string): string {
+  if (!raw) return "Экран";
+  const cleaned = Array.from(raw, (ch) => {
+    const code = ch.charCodeAt(0);
+    return code < 32 || code === 127 ? " " : ch;
+  }).join("").replace(/\s+/g, " ").trim();
+  if (!cleaned) return "Экран";
+  return Array.from(cleaned).slice(0, MAX_SCREEN_SHARE_TITLE_LENGTH).join("");
+}
+
+export function formatDisplayMediaQuality(track?: MediaStreamTrack): string | undefined {
+  const settings = track?.getSettings?.();
+  if (!settings) return undefined;
+  const parts: string[] = [];
+  if (typeof settings.height === "number" && Number.isFinite(settings.height) && settings.height > 0) {
+    parts.push(`${Math.round(settings.height)}p`);
+  }
+  if (typeof settings.frameRate === "number" && Number.isFinite(settings.frameRate) && settings.frameRate > 0) {
+    parts.push(`${Math.round(settings.frameRate)} fps`);
+  }
+  if (parts.length === 0) return undefined;
+  return parts.join(" · ").slice(0, MAX_SCREEN_SHARE_QUALITY_LENGTH);
+}
+
+function decodeBase64Blob(base64: string, mime: string): Blob | undefined {
+  const normalized = mime.split(";", 1)[0].trim().toLowerCase();
+  if (!screenPreviewTypes.includes(normalized)) return undefined;
+  try {
+    const binary = atob(base64);
+    if (binary.length === 0 || binary.length > MAX_SCREEN_SHARE_PREVIEW_BYTES) return undefined;
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: normalized });
+  } catch {
+    return undefined;
+  }
+}
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const EMPTY_PARTICIPANTS: readonly RoomParticipantState[] = [];
@@ -664,6 +726,19 @@ export class VoiceCall {
             call.deafenedOnServer = undefined;
             this.syncDeafened(call);
           });
+          void Promise.resolve(call.watchingSync).then(() => {
+            call.watchingOnServer = undefined;
+            this.syncWatching(call);
+          });
+          if (call.nativeScreenShare?.publishing) {
+            this.sendScreenShareMeta(call, call.nativeScreenShare.meta);
+          } else if (call.localScreenShareMeta) {
+            this.sendScreenShareMeta(call, {
+              title: call.localScreenShareMeta.title,
+              quality: call.localScreenShareMeta.quality,
+              has_audio: call.localScreenShareMeta.hasAudio,
+            });
+          }
         }
       })
       .on(RoomEvent.Disconnected, () => {
@@ -723,8 +798,10 @@ export class VoiceCall {
       this.syncRoomState(call, true);
       void this.sounds?.play("user_join");
       this.syncDeafened(call);
+      this.syncWatching(call);
       call.stats = setInterval(() => {
         this.syncDeafened(call);
+        this.syncWatching(call);
         void this.refreshStats(call);
       }, 2000);
       void this.refreshStats(call);
@@ -773,6 +850,7 @@ export class VoiceCall {
     else call.watchedStreams.delete(id);
     this.syncRemoteSubscriptions(call);
     this.syncRoomState(call);
+    this.syncWatching(call);
   }
 
   setStreamVolume(id: string, volume: number) {
@@ -842,6 +920,9 @@ export class VoiceCall {
             SCREEN_SHARE_PUBLISH_OPTIONS,
           );
         }
+        if (!call.scope.signal.aborted && this.current === call) {
+          this.startBrowserScreenSharePreview(call);
+        }
       } else {
         await this.stopLocalScreenShare(call);
       }
@@ -859,15 +940,31 @@ export class VoiceCall {
 
   private async startNativeScreenShare(call: Call) {
     if (call.nativeScreenShare) return;
-    const share = { id: crypto.randomUUID(), publishing: false };
+    const share: { id: string; publishing: boolean; meta: VoiceScreenMetaRequest } = {
+      id: crypto.randomUUID(),
+      publishing: false,
+      meta: { has_audio: false },
+    };
     call.nativeScreenShare = share;
     call.screenShareBusy = true;
     call.screenShareError = undefined;
     call.screenShareNotice = undefined;
     this.syncRoomState(call);
     let unlistenNotice: (() => void) | undefined;
+    let unlistenPreview: (() => void) | undefined;
     try {
-      if (!await pickScreenShare(share.id)) return;
+      const selection = await pickScreenShare(share.id);
+      if (!selection) return;
+      share.meta = {
+        title: selection.title,
+        quality: selection.quality,
+        has_audio: selection.has_audio,
+      };
+      call.localScreenShareMeta = {
+        title: selection.title,
+        quality: selection.quality,
+        hasAudio: selection.has_audio,
+      };
       const { signal } = call.scope;
       signal.throwIfAborted();
       const grant = await screenShareToken(this.profile, this.token, call.channelId, signal);
@@ -875,13 +972,28 @@ export class VoiceCall {
       unlistenNotice = await onScreenShareNotice((notice) => {
         if (notice.id !== share.id || call.scope.signal.aborted || this.current !== call) return;
         call.screenShareNotice = notice.message;
+        if (notice.audio_stopped && share.meta.has_audio) {
+          share.meta = { ...share.meta, has_audio: false };
+          call.localScreenShareMeta = {
+            title: share.meta.title,
+            quality: share.meta.quality,
+            hasAudio: false,
+          };
+          this.sendScreenShareMeta(call, share.meta);
+        }
         this.syncRoomState(call);
+      }).catch(() => undefined);
+      unlistenPreview = await onScreenSharePreview((preview) => {
+        if (preview.id !== share.id || call.scope.signal.aborted || this.current !== call) return;
+        const blob = decodeBase64Blob(preview.data_base64, preview.mime);
+        if (blob) this.enqueuePreviewUpload(call, blob);
       }).catch(() => undefined);
       signal.throwIfAborted();
       share.publishing = true;
       call.screenShareBusy = false;
       this.syncRemoteSubscriptions(call);
       this.syncRoomState(call);
+      this.sendScreenShareMeta(call, share.meta);
       await startScreenShare(share.id, grant.token);
     } catch (error) {
       if (!call.scope.signal.aborted) {
@@ -890,16 +1002,128 @@ export class VoiceCall {
       }
     } finally {
       unlistenNotice?.();
+      unlistenPreview?.();
       await stopScreenShare(share.id).catch(() => undefined);
       call.nativeScreenShare = undefined;
+      call.localScreenShareMeta = undefined;
+      call.previewUpload = undefined;
       call.screenShareBusy = false;
       call.screenShareNotice = undefined;
       if (!call.scope.signal.aborted) {
         if (this.view.phase === "connected") this.pruneEndedStreams(call);
         this.syncRemoteSubscriptions(call);
         this.syncRoomState(call);
+        this.syncWatching(call);
       }
     }
+  }
+
+  private sendScreenShareMeta(call: Call, meta: VoiceScreenMetaRequest) {
+    const { signal } = call.scope;
+    if (signal.aborted || this.current !== call) return;
+    void publishScreenShareMeta(this.profile, this.token, call.channelId, meta, signal).catch((error: unknown) => {
+      if (signal.aborted) return;
+      if (error instanceof HttpError && error.status === 401) void this.expire(this.token);
+    });
+  }
+
+  private enqueuePreviewUpload(call: Call, blob: Blob) {
+    const { signal } = call.scope;
+    if (signal.aborted || this.current !== call || blob.size === 0 || blob.size > MAX_SCREEN_SHARE_PREVIEW_BYTES) {
+      return;
+    }
+    const state = call.previewUpload ?? { inFlight: false };
+    call.previewUpload = state;
+    if (state.inFlight) {
+      state.pending = blob;
+      return;
+    }
+    state.inFlight = true;
+    void publishScreenSharePreview(this.profile, this.token, call.channelId, blob, signal)
+      .catch((error: unknown) => {
+        if (signal.aborted) return;
+        if (error instanceof HttpError && error.status === 401) void this.expire(this.token);
+      })
+      .finally(() => {
+        if (call.previewUpload !== state) return;
+        state.inFlight = false;
+        const next = state.pending;
+        state.pending = undefined;
+        if (next && !signal.aborted && this.current === call) {
+          this.enqueuePreviewUpload(call, next);
+        }
+      });
+  }
+
+  private startBrowserScreenSharePreview(call: Call) {
+    call.browserPreviewStop?.();
+    const localPubs = participantPublications(call.room.localParticipant);
+    const videoPub = localPubs.find((pub) => pub.source === Track.Source.ScreenShare && !call.endedPublications.has(pub));
+    const mediaTrack = videoPub?.track?.mediaStreamTrack;
+    const hasAudio = localPubs.some(
+      (pub) => pub.source === Track.Source.ScreenShareAudio && !pub.isMuted && !call.endedPublications.has(pub),
+    );
+    const title = sanitizeScreenTitle(mediaTrack?.label);
+    const quality = formatDisplayMediaQuality(mediaTrack);
+    call.localScreenShareMeta = { title, quality, hasAudio };
+    this.sendScreenShareMeta(call, { title, quality, has_audio: hasAudio });
+    this.syncRoomState(call);
+
+    if (!mediaTrack || typeof document === "undefined" || typeof MediaStream === "undefined") {
+      return;
+    }
+    let stopped = false;
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    try {
+      video.srcObject = new MediaStream([mediaTrack]);
+      void video.play?.()?.catch?.(() => undefined);
+    } catch {
+      return;
+    }
+    const capture = () => {
+      if (stopped || call.scope.signal.aborted || this.current !== call || mediaTrack.readyState === "ended") return;
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (!vw || !vh) return;
+      const scale = Math.min(1, SCREEN_PREVIEW_MAX_WIDTH / vw, SCREEN_PREVIEW_MAX_HEIGHT / vh);
+      const width = Math.max(1, Math.round(vw * scale));
+      const height = Math.max(1, Math.round(vh * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext?.("2d");
+      if (!ctx) return;
+      try {
+        ctx.drawImage(video, 0, 0, width, height);
+        const encode = (mime: string, q: number) =>
+          new Promise<Blob | null>((resolve) => {
+            try { canvas.toBlob((blob) => resolve(blob), mime, q); } catch { resolve(null); }
+          });
+        void encode("image/webp", 0.75)
+          .then((blob) => (blob && blob.type === "image/webp" ? blob : encode("image/jpeg", 0.75)))
+          .then((blob) => {
+            if (!stopped && blob && blob.size > 0 && blob.size <= SCREEN_PREVIEW_MAX_BYTES) {
+              this.enqueuePreviewUpload(call, blob);
+            }
+          });
+      } catch {
+        // Ignore transient canvas capture errors.
+      }
+    };
+    const onLoaded = () => { if (!stopped) capture(); };
+    video.addEventListener?.("loadeddata", onLoaded, { once: true });
+    const timer = setInterval(capture, SCREEN_PREVIEW_INTERVAL_MS);
+    capture();
+    call.browserPreviewStop = () => {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(timer);
+      video.removeEventListener?.("loadeddata", onLoaded);
+      try { video.pause?.(); } catch { /* ignore */ }
+      video.srcObject = null;
+    };
   }
 
   toggleMute = () => {
@@ -942,6 +1166,48 @@ export class VoiceCall {
     if (call) this.syncDeafened(call);
     return call?.audio.setMuteDeafen(this.selfMuted, this.deafened);
   };
+
+  private watchedRemoteUserIds(call: Call): string[] {
+    const ids = new Set<string>();
+    for (const stream of this.view.screenShares) {
+      if (!stream.isLocal && call.watchedStreams.has(stream.id) && stream.userId) {
+        ids.add(stream.userId);
+      }
+    }
+    return [...ids].sort();
+  }
+
+  private syncWatching(call: Call) {
+    const { signal } = call.scope;
+    if (signal.aborted || this.view.phase !== "connected" || call.watchingSync) return;
+    const streamerUserIds = this.watchedRemoteUserIds(call);
+    const key = streamerUserIds.join(",");
+    if (call.watchingOnServer === key) return;
+    call.watchingSync = publishScreenShareWatching(
+      this.profile,
+      this.token,
+      call.channelId,
+      { streamer_user_ids: streamerUserIds },
+      signal,
+    )
+      .then(() => { call.watchingOnServer = key; })
+      .catch((error: unknown) => {
+        if (signal.aborted) return;
+        if (error instanceof HttpError && error.status === 401) {
+          void this.expire(this.token);
+          call.watchingOnServer = key;
+          return;
+        }
+        call.watchingOnServer = error instanceof HttpError && error.status < 500 ? key : undefined;
+      })
+      .finally(() => {
+        call.watchingSync = undefined;
+        if (!signal.aborted && this.current === call) {
+          const nextKey = this.watchedRemoteUserIds(call).join(",");
+          if (nextKey !== key) this.syncWatching(call);
+        }
+      });
+  }
 
   private syncDeafened(call: Call) {
     const { signal } = call.scope;
@@ -1145,12 +1411,17 @@ export class VoiceCall {
       const publication = remoteScreenPublication(call, participant);
       if (publication) active.add(screenStreamId(participant, publication));
     }
+    let changed = false;
     for (const id of call.watchedStreams) {
-      if (!active.has(id)) call.watchedStreams.delete(id);
+      if (!active.has(id)) {
+        call.watchedStreams.delete(id);
+        changed = true;
+      }
     }
     for (const id of call.streamAudio.keys()) {
       if (!active.has(id)) call.streamAudio.delete(id);
     }
+    if (changed) this.syncWatching(call);
   }
 
   private cleanupScreenTrackWatcher(call: Call, track: object) {
@@ -1237,6 +1508,12 @@ export class VoiceCall {
   }
 
   private markLocalScreenShareStopped(call: Call) {
+    call.browserPreviewStop?.();
+    call.browserPreviewStop = undefined;
+    if (!call.nativeScreenShare) {
+      call.localScreenShareMeta = undefined;
+      call.previewUpload = undefined;
+    }
     for (const publication of participantPublications(call.room.localParticipant)) {
       if (publication.source === Track.Source.ScreenShare || publication.source === Track.Source.ScreenShareAudio) {
         call.endedPublications.add(publication);
@@ -1312,6 +1589,10 @@ export class VoiceCall {
   }
 
   private stopAllScreenShareTracks(call: Call) {
+    call.browserPreviewStop?.();
+    call.browserPreviewStop = undefined;
+    call.localScreenShareMeta = undefined;
+    call.previewUpload = undefined;
     for (const cleanup of call.screenTrackCleanups.values()) cleanup();
     call.screenTrackCleanups.clear();
     for (const publication of participantPublications(call.room.localParticipant)) {
@@ -1502,6 +1783,7 @@ export class VoiceCall {
       || this.view.screenShareBusy !== call.screenShareBusy
       || this.view.screenShareError !== call.screenShareError
       || this.view.screenShareNotice !== call.screenShareNotice
+      || this.view.localScreenShareMeta !== call.localScreenShareMeta
       || !sameStringSet(this.view.speakingUserIds, speakingUserIds)
       || !sameStringSet(this.view.screenSharingUserIds, screenSharingUserIds)
       || !sameRoomParticipants(this.view.roomParticipants, roomParticipants)
@@ -1518,6 +1800,7 @@ export class VoiceCall {
         screenShareNotice: call.screenShareNotice,
         screenSharingUserIds,
         screenShares,
+        localScreenShareMeta: call.localScreenShareMeta,
       });
     }
   }

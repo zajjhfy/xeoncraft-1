@@ -64,6 +64,7 @@ pub(super) struct VoiceSession {
     pub microphone_muted: bool,
     pub deafened: bool,
     pub screen_sharing: bool,
+    pub screen_share_audio: bool,
 }
 
 const DEAFENED_ATTRIBUTE: &str = "xeoncraft.deafened";
@@ -191,6 +192,10 @@ impl LiveKit {
                                 .tracks
                                 .iter()
                                 .any(|track| track.source == "SCREEN_SHARE" && !track.muted);
+                            let screen_share_audio = participant
+                                .tracks
+                                .iter()
+                                .any(|track| track.source == "SCREEN_SHARE_AUDIO" && !track.muted);
                             Some(VoiceSession {
                                 id,
                                 screen_only: screen.is_some(),
@@ -201,6 +206,7 @@ impl LiveKit {
                                     .get(DEAFENED_ATTRIBUTE)
                                     .is_some_and(|value| value == "true"),
                                 screen_sharing,
+                                screen_share_audio,
                             })
                         })
                         .collect::<Vec<_>>();

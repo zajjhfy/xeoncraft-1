@@ -7688,6 +7688,8 @@ dependencies = [
 name = "xeoncraft-desktop"
 version = "0.9.5"
 dependencies = [
+ "base64 0.22.1",
+ "image",
  "keyring",
  "livekit",
  "protocol",

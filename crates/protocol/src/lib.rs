@@ -28,6 +28,7 @@ pub enum ErrorCode {
     InvalidAvatar,
     ProfileNotFound,
     AvatarNotFound,
+    PreviewNotFound,
     SessionInvalid,
     AdminRequired,
     FounderRequired,

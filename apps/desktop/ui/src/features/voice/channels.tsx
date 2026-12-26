@@ -5,7 +5,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatConnection } from "../../api/realtime";
 import { Button } from "../../components/ui/button";
-import type { Channel, MemberSummary, ServerProfile, VoiceSnapshot } from "../../generated/protocol";
+import type { Channel, MemberSummary, ServerProfile, VoiceScreenShare, VoiceSnapshot } from "../../generated/protocol";
 import { onLeaveVoice, onToggleDeafen, onToggleMicrophone, setTrayVoice } from "../../native/desktop";
 import type { OpenProfile } from "../profile-dialog";
 import { ServerAvatar } from "../server-avatar";
@@ -14,6 +14,8 @@ import type { SoundPlayer } from "../sound-effects";
 import { VoiceCall } from "./call";
 import { noiseSuppressionModes } from "./noise-suppression";
 import type { NoiseSuppressionMode } from "./noise-suppression";
+import { StreamHoverCard, StreamHoverController } from "./stream-hover-card";
+import type { StreamHoverActionKind, StreamHoverTarget } from "./stream-hover-card";
 
 export function useVoiceRooms(
   connection: ChatConnection,
@@ -74,15 +76,22 @@ export type VoiceRooms = ReturnType<typeof useVoiceRooms>;
 export type VolumeMenuAnchor = { userId: string; channelId: string; trigger: HTMLButtonElement; x: number; y: number };
 
 export function VoiceChannels({
-  channels, voice, members, selfId, viewingCall, onOpenCallScreen,
+  channels, voice, profile, token, members, selfId, viewingCall, onOpenCallScreen,
+  focusedStreamId, setFocusedStreamId, onJoinAndWatch, hoverSuppressed = false,
   openProfile, closeProfile, profileAnchor, disabled, onCreate, onEdit,
 }: {
   channels: Channel[];
   voice: VoiceRooms;
+  profile: ServerProfile;
+  token: string;
   members?: ReadonlyMap<string, MemberSummary>;
   selfId: string;
   viewingCall: boolean;
   onOpenCallScreen: () => void;
+  focusedStreamId: string | null;
+  setFocusedStreamId: (id: string | null) => void;
+  onJoinAndWatch: (channelId: string, userId: string) => void;
+  hoverSuppressed?: boolean;
   openProfile: OpenProfile;
   closeProfile: () => void;
   profileAnchor?: HTMLButtonElement;
@@ -93,6 +102,36 @@ export function VoiceChannels({
   const { call, callView, snapshot, stale } = voice;
   const [volumeMenu, setVolumeMenu] = useState<VolumeMenuAnchor | null>(null);
   const closeVolume = useCallback(() => setVolumeMenu(null), []);
+  const [hoveredStream, setHoveredStream] = useState<StreamHoverTarget | null>(null);
+  const [hoverController] = useState(() => new StreamHoverController<StreamHoverTarget>(setHoveredStream));
+  const isSuppressed = hoverSuppressed || volumeMenu !== null;
+  useEffect(() => {
+    hoverController.setSuppressed(isSuppressed);
+  }, [hoverController, isSuppressed]);
+  useEffect(() => () => hoverController.dispose(), [hoverController]);
+  useEffect(() => {
+    if (!hoveredStream) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.isComposing) return;
+      hoverController.closeImmediately();
+    }
+    function onScroll(event: Event) {
+      if (!hoveredStream) return;
+      if (
+        !hoveredStream.anchor.isConnected
+        || (event.target instanceof Element && event.target.closest(".channel-navigation"))
+      ) {
+        hoverController.closeImmediately();
+      }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("scroll", onScroll, true);
+    };
+  }, [hoverController, hoveredStream]);
+  const liveTargets = new Map<string, { screenSharing: boolean; screenShare?: VoiceScreenShare }>();
   const activeMenuSnapshot = volumeMenu && channels.some(({ id }) => id === volumeMenu.channelId)
     ? snapshot?.rooms.find(({ channel_id }) => channel_id === volumeMenu.channelId)
       ?.participants.find(({ id }) => id === volumeMenu.userId)
@@ -172,6 +211,7 @@ export function VoiceChannels({
                       aria-label={isCurrent ? `Открыть экран звонка ${name}` : `Войти в голосовой канал ${name}`}
                       disabled={disabled || callView.phase === "leaving"}
                       onClick={() => {
+                        hoverController.closeImmediately();
                         closeProfile();
                         closeVolume();
                         if (!isCurrent) void call.join(id);
@@ -220,6 +260,10 @@ export function VoiceChannels({
                             : isConnectedRoom
                               ? (callView.screenSharingUserIds.has(entry.id) || Boolean(entry.screen_sharing))
                               : Boolean(entry.screen_sharing);
+                        liveTargets.set(`${id}:${participant.id}`, {
+                          screenSharing,
+                          screenShare: entry.screen_share,
+                        });
                         return (
                           <li key={participant.id}>
                             <button
@@ -227,12 +271,27 @@ export function VoiceChannels({
                               type="button" className="member-card voice-participant" aria-haspopup="dialog"
                               aria-expanded={profileAnchor?.id === buttonId}
                               data-speaking={speaking ? "true" : undefined}
+                              onPointerEnter={(event) => {
+                                if (!screenSharing) return;
+                                if (typeof document !== "undefined" && document.querySelector("dialog[open]")) return;
+                                hoverController.enterRow({
+                                  channelId: id,
+                                  user: participant,
+                                  anchor: event.currentTarget,
+                                  screenShare: entry.screen_share,
+                                });
+                              }}
+                              onPointerLeave={() => {
+                                if (screenSharing) hoverController.leaveRow();
+                              }}
                               onClick={(event) => {
+                                hoverController.closeImmediately();
                                 closeVolume();
                                 openProfile(participant.id, event.currentTarget);
                               }}
                               onContextMenu={(event) => {
                                 event.preventDefault();
+                                hoverController.closeImmediately();
                                 if (participant.id === selfId) return;
                                 const trigger = event.currentTarget;
                                 const bounds = trigger.getBoundingClientRect();
@@ -290,6 +349,75 @@ export function VoiceChannels({
           voice={voice} anchor={volumeMenu} participant={members?.get(activeMenuParticipant.id) ?? activeMenuParticipant} close={closeVolume}
         />
       )}
+      {(() => {
+        if (!hoveredStream || isSuppressed) return null;
+        const liveInfo = liveTargets.get(`${hoveredStream.channelId}:${hoveredStream.user.id}`);
+        if (!liveInfo?.screenSharing) return null;
+        const target: StreamHoverTarget = {
+          ...hoveredStream,
+          user: members?.get(hoveredStream.user.id) ?? hoveredStream.user,
+          screenShare: liveInfo.screenShare,
+        };
+        const isInChannel = callView.channelId === target.channelId
+          && (callView.phase === "connected" || callView.phase === "reconnecting");
+        const isOwnStream = target.user.id === selfId;
+        const liveStream = isInChannel
+          ? callView.screenShares.find((stream) => stream.userId === target.user.id && stream.isLocal === isOwnStream)
+          : undefined;
+        const handleAction = (kind: StreamHoverActionKind) => {
+          hoverController.closeImmediately();
+          switch (kind) {
+            case "join-and-watch":
+              closeProfile();
+              closeVolume();
+              onJoinAndWatch(target.channelId, target.user.id);
+              break;
+            case "watch":
+            case "show-preview":
+              if (liveStream) {
+                call.setStreamViewing(liveStream.id, true);
+                setFocusedStreamId(liveStream.id);
+              }
+              onOpenCallScreen();
+              break;
+            case "focus":
+              if (liveStream && !liveStream.viewing && (!liveStream.isLocal || liveStream.isNativePreview)) {
+                call.setStreamViewing(liveStream.id, true);
+              }
+              if (liveStream) setFocusedStreamId(liveStream.id);
+              onOpenCallScreen();
+              break;
+            case "stop-watching":
+              if (liveStream) {
+                call.setStreamViewing(liveStream.id, false);
+                if (focusedStreamId === liveStream.id) setFocusedStreamId(null);
+              }
+              break;
+            case "stop-share":
+              void call.setScreenShareEnabled(false);
+              break;
+          }
+        };
+        return (
+          <StreamHoverCard
+            key={`${target.channelId}:${target.user.id}`}
+            target={target}
+            profile={profile}
+            token={token}
+            members={members}
+            isInChannel={isInChannel}
+            isOwnStream={isOwnStream}
+            liveStream={liveStream}
+            localTitle={isOwnStream ? callView.localScreenShareMeta?.title : undefined}
+            localQuality={isOwnStream ? callView.localScreenShareMeta?.quality : undefined}
+            localHasAudio={isOwnStream ? callView.localScreenShareMeta?.hasAudio : undefined}
+            disabled={disabled}
+            onEnterCard={() => hoverController.enterCard()}
+            onLeaveCard={() => hoverController.leaveCard()}
+            onAction={handleAction}
+          />
+        );
+      })()}
     </section>
   );
 }

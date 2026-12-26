@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HttpError, publishVoiceDeafened, screenShareToken, voiceToken } from "../../api/client";
 import {
-  onScreenShareNotice, pickScreenShare, startScreenShare, stopScreenShare, supportsNativeScreenShare,
+  HttpError, publishScreenShareMeta, publishScreenSharePreview, publishScreenShareWatching, publishVoiceDeafened,
+  screenShareToken, voiceToken,
+} from "../../api/client";
+import {
+  onScreenShareNotice, onScreenSharePreview, pickScreenShare, startScreenShare, stopScreenShare,
+  supportsNativeScreenShare,
 } from "../../native/desktop";
 import type { SoundEffect } from "../sound-effects";
 import { VoiceCall, connectionPingMs, selectedIcePair } from "./call";
@@ -223,11 +227,20 @@ vi.mock("livekit-client", () => ({
 
 vi.mock("../../api/client", async (original) => {
   const actual = await original<typeof import("../../api/client")>();
-  return { ...actual, voiceToken: vi.fn(), screenShareToken: vi.fn(), publishVoiceDeafened: vi.fn() };
+  return {
+    ...actual,
+    voiceToken: vi.fn(),
+    screenShareToken: vi.fn(),
+    publishVoiceDeafened: vi.fn(),
+    publishScreenShareMeta: vi.fn(),
+    publishScreenSharePreview: vi.fn(),
+    publishScreenShareWatching: vi.fn(),
+  };
 });
 
 vi.mock("../../native/desktop", () => ({
   onScreenShareNotice: vi.fn(),
+  onScreenSharePreview: vi.fn(),
   pickScreenShare: vi.fn(), startScreenShare: vi.fn(), stopScreenShare: vi.fn(),
   supportsNativeScreenShare: vi.fn(() => false),
 }));
@@ -238,6 +251,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   fake.roomOptions = undefined;
   vi.mocked(onScreenShareNotice).mockResolvedValue(() => undefined);
+  vi.mocked(onScreenSharePreview).mockResolvedValue(() => undefined);
   fake.microphone.isMuted = false;
   fake.microphone.mute.mockImplementation(async () => { fake.microphone.isMuted = true; });
   fake.microphone.unmute.mockImplementation(async () => { fake.microphone.isMuted = false; });
@@ -260,6 +274,9 @@ beforeEach(() => {
   fake.handlers.clear();
   vi.mocked(voiceToken).mockResolvedValue({ token: "voice-token", expires_at: "2030-01-01T00:00:00Z" });
   vi.mocked(publishVoiceDeafened).mockResolvedValue(undefined);
+  vi.mocked(publishScreenShareMeta).mockResolvedValue(undefined);
+  vi.mocked(publishScreenSharePreview).mockResolvedValue(undefined);
+  vi.mocked(publishScreenShareWatching).mockResolvedValue(undefined);
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -789,7 +806,7 @@ describe("voice call", () => {
 
   it("requires opt-in and visibility for native self-preview and never subscribes to its audio", async () => {
     vi.mocked(supportsNativeScreenShare).mockReturnValue(true);
-    vi.mocked(pickScreenShare).mockResolvedValue(true);
+    vi.mocked(pickScreenShare).mockResolvedValue({ title: "Экран 1", quality: "1080p · 30 fps", has_audio: true });
     vi.mocked(screenShareToken).mockResolvedValue({ token: "screen-token", expires_at: "2030-01-01T00:00:00Z" });
     let finish!: () => void;
     vi.mocked(startScreenShare).mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
@@ -838,15 +855,21 @@ describe("voice call", () => {
 
   it("subscribes to native screen share notices before start, filters by share id, and clears on stop", async () => {
     vi.mocked(supportsNativeScreenShare).mockReturnValue(true);
-    vi.mocked(pickScreenShare).mockResolvedValue(true);
+    vi.mocked(pickScreenShare).mockResolvedValue({ title: "VS Code", quality: "1080p · 30 fps", has_audio: true });
     vi.mocked(screenShareToken).mockResolvedValue({ token: "screen-token", expires_at: "2030-01-01T00:00:00Z" });
     const order: string[] = [];
-    let emitNotice!: (notice: { id: string; message: string }) => void;
+    let emitNotice!: (notice: { id: string; message: string; audio_stopped?: boolean }) => void;
+    let emitPreview!: (preview: { id: string; mime: string; data_base64: string }) => void;
     const unlisten = vi.fn();
+    const unlistenPreview = vi.fn();
     vi.mocked(onScreenShareNotice).mockImplementation(async (listener) => {
       order.push("listen");
       emitNotice = listener;
       return unlisten;
+    });
+    vi.mocked(onScreenSharePreview).mockImplementation(async (listener) => {
+      emitPreview = listener;
+      return unlistenPreview;
     });
     let finish!: () => void;
     vi.mocked(startScreenShare).mockImplementation(() => {
@@ -861,19 +884,70 @@ describe("voice call", () => {
     const sharing = call.toggleScreenShare();
     await vi.waitFor(() => expect(startScreenShare).toHaveBeenCalledTimes(1));
     expect(order).toEqual(["listen", "start"]);
+    expect(publishScreenShareMeta).toHaveBeenCalledWith(
+      profile, "session", "room",
+      { title: "VS Code", quality: "1080p · 30 fps", has_audio: true },
+      expect.any(AbortSignal),
+    );
 
     const activeId = vi.mocked(startScreenShare).mock.calls[0][0];
     emitNotice({ id: "other-share", message: "Чужое уведомление" });
     expect(call.getView().screenShareNotice).toBeUndefined();
 
-    emitNotice({ id: activeId, message: "Захват звука не поддерживается." });
+    emitNotice({ id: activeId, message: "Захват звука не поддерживается.", audio_stopped: true });
     expect(call.getView().screenShareNotice).toBe("Захват звука не поддерживается.");
+    expect(call.getView().localScreenShareMeta).toMatchObject({ title: "VS Code", hasAudio: false });
+    expect(publishScreenShareMeta).toHaveBeenLastCalledWith(
+      profile, "session", "room",
+      { title: "VS Code", quality: "1080p · 30 fps", has_audio: false },
+      expect.any(AbortSignal),
+    );
+
+    emitPreview({ id: "other-share", mime: "image/jpeg", data_base64: btoa("fake") });
+    expect(publishScreenSharePreview).not.toHaveBeenCalled();
+
+    emitPreview({ id: activeId, mime: "image/jpeg", data_base64: btoa("jpegdata") });
+    await vi.waitFor(() => expect(publishScreenSharePreview).toHaveBeenCalledTimes(1));
 
     await call.setScreenShareEnabled(false);
     await sharing;
     expect(unlisten).toHaveBeenCalledTimes(1);
+    expect(unlistenPreview).toHaveBeenCalledTimes(1);
     expect(call.getView().screenShareNotice).toBeUndefined();
+    expect(call.getView().localScreenShareMeta).toBeUndefined();
 
+    await call.leave();
+  });
+
+  it("syncs watching streamer IDs on view changes, reconnect, and stream end without breaking the call on errors", async () => {
+    const watching = vi.mocked(publishScreenShareWatching);
+    watching.mockRejectedValueOnce(new Error("transient network error"));
+    const video = remotePublication("screen_share", "s1");
+    const peer = createEmitterParticipant({
+      identity: "peer-1", metadata: "u-streamer",
+      trackPublications: new Map([["s1", video]]),
+    });
+    fake.remoteParticipants.set(peer.identity, peer);
+    const call = new VoiceCall(profile, "session", vi.fn(), undefined, "self-user");
+    await call.join("room");
+    await vi.waitFor(() => expect(watching).toHaveBeenCalledWith(
+      profile, "session", "room", { streamer_user_ids: [] }, expect.any(AbortSignal),
+    ));
+    expect(call.getView().phase).toBe("connected");
+
+    const streamId = call.getView().screenShares[0].id;
+    call.setStreamViewing(streamId, true);
+    await vi.waitFor(() => expect(watching).toHaveBeenLastCalledWith(
+      profile, "session", "room", { streamer_user_ids: ["u-streamer"] }, expect.any(AbortSignal),
+    ));
+
+    fake.handlers.get("reconnected")?.();
+    await vi.waitFor(() => expect(watching.mock.calls.length).toBeGreaterThanOrEqual(3));
+
+    call.setStreamViewing(streamId, false);
+    await vi.waitFor(() => expect(watching).toHaveBeenLastCalledWith(
+      profile, "session", "room", { streamer_user_ids: [] }, expect.any(AbortSignal),
+    ));
     await call.leave();
   });
 

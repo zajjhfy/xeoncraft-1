@@ -102,6 +102,34 @@ describe("application WebSocket", () => {
     expect(() => parseServerFrame(JSON.stringify({
       type: "voice.snapshot", snapshot: { ...snapshot, stale: false },
     }))).toThrow();
+    const withScreen = {
+      rooms: [{
+        channel_id: "voice-1",
+        participants: [{
+          id: "u-1", display_name: "Лена", microphone_muted: false, deafened: false, screen_sharing: true,
+          screen_share: {
+            title: "VS Code", quality: "1080p · 30 fps", has_audio: true, preview_version: 2, viewer_ids: ["u-2"],
+          },
+        }],
+      }],
+      stale: false,
+      observed_at: "2026-12-26T12:00:00Z",
+    };
+    expect(parseServerFrame(JSON.stringify({ type: "voice.snapshot", snapshot: withScreen })))
+      .toEqual({ type: "voice.snapshot", snapshot: withScreen });
+    expect(() => parseServerFrame(JSON.stringify({
+      type: "voice.snapshot",
+      snapshot: {
+        ...withScreen,
+        rooms: [{
+          channel_id: "voice-1",
+          participants: [{
+            id: "u-1", display_name: "Лена", microphone_muted: false, deafened: false, screen_sharing: true,
+            screen_share: { has_audio: true, preview_version: -1, viewer_ids: [] },
+          }],
+        }],
+      },
+    }))).toThrow();
   });
 
   it("replaces the online roster with each snapshot and clears it on disconnect", () => {

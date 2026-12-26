@@ -1,5 +1,7 @@
 import { HEARTBEAT_SECONDS, PROTOCOL_CLOSED, SESSION_CLOSED } from "../generated/protocol";
-import type { ActivityMode, ClientFrame, PublicActivity, ServerFrame, ServerProfile, VoiceSnapshot } from "../generated/protocol";
+import type {
+  ActivityMode, ClientFrame, PublicActivity, ServerFrame, ServerProfile, VoiceScreenShare, VoiceSnapshot,
+} from "../generated/protocol";
 import { systemIdle } from "../native/desktop";
 import { isAccountProfile, isChannel, isChannelReadState, isMemberSummary, isMessage, isUser } from "./client";
 
@@ -26,6 +28,25 @@ function isActivityMode(value: unknown): value is ActivityMode {
   return value === "online" || value === "invisible" || value === "do_not_disturb";
 }
 
+function isVoiceScreenShare(value: unknown): value is VoiceScreenShare {
+  if (!value || typeof value !== "object") return false;
+  const share = value as Partial<VoiceScreenShare>;
+  return (share.title === undefined || typeof share.title === "string")
+    && (share.quality === undefined || typeof share.quality === "string")
+    && typeof share.has_audio === "boolean"
+    && typeof share.preview_version === "number"
+    && Number.isSafeInteger(share.preview_version)
+    && share.preview_version >= 0
+    && Array.isArray(share.viewer_ids)
+    && share.viewer_ids.every((id) => typeof id === "string" && id.length > 0);
+}
+
+function isVoiceParticipant(value: unknown): boolean {
+  if (!isUser(value)) return false;
+  const participant = value as { screen_share?: unknown };
+  return participant.screen_share === undefined || isVoiceScreenShare(participant.screen_share);
+}
+
 function isVoiceSnapshot(value: unknown): value is VoiceSnapshot {
   if (!value || typeof value !== "object") return false;
   const snapshot = value as Partial<VoiceSnapshot>;
@@ -35,7 +56,7 @@ function isVoiceSnapshot(value: unknown): value is VoiceSnapshot {
       : typeof snapshot.observed_at === "string" && Number.isFinite(Date.parse(snapshot.observed_at)))
     && Array.isArray(snapshot.rooms) && snapshot.rooms.every((room) => room
       && typeof room.channel_id === "string" && Array.isArray(room.participants)
-      && room.participants.every(isUser));
+      && room.participants.every(isVoiceParticipant));
 }
 
 export function parseServerFrame(data: unknown): ServerFrame | undefined {

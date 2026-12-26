@@ -1,12 +1,12 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  CHECK_UPDATES_EVENT, LEAVE_VOICE_EVENT, SCREEN_SHARE_NOTICE_EVENT, TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT,
-  UPDATE_PROGRESS_EVENT,
+  CHECK_UPDATES_EVENT, LEAVE_VOICE_EVENT, SCREEN_SHARE_NOTICE_EVENT, SCREEN_SHARE_PREVIEW_EVENT,
+  TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT, UPDATE_PROGRESS_EVENT,
 } from "../generated/protocol";
 import type {
-  BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, ScreenShareNotice, SetupInfo, TrayVoice,
-  UpdateCheckResult, UpdateProgress, VoiceShortcuts,
+  BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, ScreenShareNotice, ScreenSharePreview,
+  ScreenShareSelectionInfo, SetupInfo, TrayVoice, UpdateCheckResult, UpdateProgress, VoiceShortcuts,
 } from "../generated/protocol";
 
 export const setupInfo = () => invoke<SetupInfo>("setup_info");
@@ -32,7 +32,8 @@ export const systemIdle = () => invoke<boolean | null>("system_idle");
 export const setCloseToTray = (enabled: boolean) => invoke<void>("set_close_to_tray", { enabled });
 export const setTrayVoice = (state: TrayVoice | null) => invoke<void>("set_tray_voice", { state });
 export const supportsNativeScreenShare = () => isTauri() && /Windows/i.test(navigator.userAgent);
-export const pickScreenShare = (id: string) => invoke<boolean>("pick_screen_share", { id });
+export const pickScreenShare = (id: string) =>
+  invoke<ScreenShareSelectionInfo | null>("pick_screen_share", { id });
 export const startScreenShare = (id: string, token: string) => invoke<void>("start_screen_share", { id, token });
 export const stopScreenShare = (id: string) => invoke<void>("stop_screen_share", { id });
 export const notifyChatMessage = (channel: string, mention: boolean) => invoke<void>("notify_chat_message", { channel, mention });
@@ -59,6 +60,12 @@ export const onUpdateProgress = (
 export const onScreenShareNotice = (listener: (notice: ScreenShareNotice) => void) =>
   listen<ScreenShareNotice>(
     SCREEN_SHARE_NOTICE_EVENT,
+    (event) => listener(event.payload),
+    { target: { kind: "Webview", label: "main" } },
+  );
+export const onScreenSharePreview = (listener: (preview: ScreenSharePreview) => void) =>
+  listen<ScreenSharePreview>(
+    SCREEN_SHARE_PREVIEW_EVENT,
     (event) => listener(event.payload),
     { target: { kind: "Webview", label: "main" } },
   );

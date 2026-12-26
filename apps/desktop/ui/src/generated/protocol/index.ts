@@ -2,7 +2,7 @@
 
 export type ServerInfo = { server_id: string, protocol_version: number, };
 
-export type ErrorCode = "INVALID_REQUEST" | "CODE_INVALID" | "NICKNAME_TAKEN" | "INVALID_AVATAR" | "PROFILE_NOT_FOUND" | "AVATAR_NOT_FOUND" | "SESSION_INVALID" | "ADMIN_REQUIRED" | "FOUNDER_REQUIRED" | "PROTECTED_ACCOUNT" | "TOKEN_NOT_FOUND" | "ORIGIN_FORBIDDEN" | "CHANNEL_NOT_FOUND" | "CHANNEL_NOT_TEXT" | "CHANNEL_NOT_VOICE" | "MESSAGE_NOT_FOUND" | "MESSAGE_FORBIDDEN" | "MESSAGE_CONFLICT" | "RATE_LIMITED" | "UNAVAILABLE";
+export type ErrorCode = "INVALID_REQUEST" | "CODE_INVALID" | "NICKNAME_TAKEN" | "INVALID_AVATAR" | "PROFILE_NOT_FOUND" | "AVATAR_NOT_FOUND" | "PREVIEW_NOT_FOUND" | "SESSION_INVALID" | "ADMIN_REQUIRED" | "FOUNDER_REQUIRED" | "PROTECTED_ACCOUNT" | "TOKEN_NOT_FOUND" | "ORIGIN_FORBIDDEN" | "CHANNEL_NOT_FOUND" | "CHANNEL_NOT_TEXT" | "CHANNEL_NOT_VOICE" | "MESSAGE_NOT_FOUND" | "MESSAGE_FORBIDDEN" | "MESSAGE_CONFLICT" | "RATE_LIMITED" | "UNAVAILABLE";
 
 export type ApiError = { code: ErrorCode, retry_after?: number, };
 
@@ -94,11 +94,25 @@ export type Message = { id: string, channel_id: string, author: User, client_mes
 
 export type MessagePage = { messages: Array<Message>, snapshot_seq: string, next_before: string | null, next_after: string | null, };
 
+export const MAX_SCREEN_SHARE_TITLE_LENGTH = 120;
+
+export const MAX_SCREEN_SHARE_QUALITY_LENGTH = 32;
+
+export const MAX_SCREEN_SHARE_PREVIEW_BYTES = 98304;
+
+export const MAX_SCREEN_SHARE_WATCHING = 64;
+
 export type VoiceToken = { token: string, expires_at: string, };
 
 export type VoiceDeafenRequest = { deafened: boolean, };
 
-export type VoiceParticipant = { microphone_muted: boolean, deafened: boolean, screen_sharing: boolean, id: string, display_name: string, avatar_id?: string, };
+export type VoiceScreenShare = { title?: string, quality?: string, has_audio: boolean, preview_version: number, viewer_ids: Array<string>, };
+
+export type VoiceScreenMetaRequest = { title?: string, quality?: string, has_audio: boolean, };
+
+export type VoiceScreenWatchingRequest = { streamer_user_ids: Array<string>, };
+
+export type VoiceParticipant = { microphone_muted: boolean, deafened: boolean, screen_sharing: boolean, screen_share?: VoiceScreenShare, id: string, display_name: string, avatar_id?: string, };
 
 export type VoiceRoom = { channel_id: string, participants: Array<VoiceParticipant>, };
 
@@ -154,4 +168,10 @@ export type UpdateProgress = { stage: UpdateStage, downloaded_bytes: number, tot
 
 export const SCREEN_SHARE_NOTICE_EVENT = "xeoncraft://screen-share-notice";
 
-export type ScreenShareNotice = { id: string, message: string, };
+export const SCREEN_SHARE_PREVIEW_EVENT = "xeoncraft://screen-share-preview";
+
+export type ScreenShareNotice = { id: string, message: string, audio_stopped?: boolean, };
+
+export type ScreenShareSelectionInfo = { title: string, quality: string, has_audio: boolean, };
+
+export type ScreenSharePreview = { id: string, mime: string, data_base64: string, };
