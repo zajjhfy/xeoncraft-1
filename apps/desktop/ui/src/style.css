@@ -4087,7 +4087,7 @@ button.chat-reply:hover { color: var(--server-text); }
   content: "";
   position: fixed;
   inset: 0;
-  z-index: -1;
+  z-index: -2;
   pointer-events: none;
 }
 :root[data-bg-type="gradient"][data-bg-scope="app"] .server-page::before,
@@ -4116,15 +4116,34 @@ button.chat-reply:hover { color: var(--server-text); }
 :root[data-bg-type]:not([data-bg-type="theme"])[data-bg-scope="app"] .dialog-page::after {
   background: color-mix(in srgb, var(--server-bg) var(--appearance-bg-dim, 40%), transparent);
 }
-:root[data-bg-type]:not([data-bg-type="theme"])[data-bg-scope="app"] :is(.server-brand, .chat-header) {
-  background: color-mix(in srgb, var(--server-bar) var(--appearance-glass-opacity, 80%), transparent);
+/* Apply glass blur on ::before so position: fixed popovers aren't trapped or offset */
+:root[data-bg-type]:not([data-bg-type="theme"])[data-bg-scope="app"] :is(.server-brand, .chat-header, .channel-sidebar, .chat-composer-field) {
+  position: relative;
+  background: transparent;
+}
+:root[data-bg-type]:not([data-bg-type="theme"])[data-bg-scope="app"] :is(.server-brand, .chat-header, .channel-sidebar, .chat-composer-field)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
   backdrop-filter: blur(14px);
 }
-:root[data-bg-type]:not([data-bg-type="theme"])[data-bg-scope="app"] :is(.channel-sidebar, .members-panel) {
+:root[data-bg-type]:not([data-bg-type="theme"])[data-bg-scope="app"] :is(.server-brand, .chat-header)::before {
+  background: color-mix(in srgb, var(--server-bar) var(--appearance-glass-opacity, 80%), transparent);
+}
+:root[data-bg-type]:not([data-bg-type="theme"])[data-bg-scope="app"] .channel-sidebar::before {
+  background: color-mix(in srgb, var(--server-sidebar) var(--appearance-glass-opacity, 80%), transparent);
+}
+:root[data-bg-type]:not([data-bg-type="theme"])[data-bg-scope="app"] .chat-composer-field::before {
+  background: color-mix(in srgb, var(--server-surface) var(--appearance-glass-opacity, 80%), transparent);
+}
+:root[data-bg-type]:not([data-bg-type="theme"])[data-bg-scope="app"] .members-panel {
   background: color-mix(in srgb, var(--server-sidebar) var(--appearance-glass-opacity, 80%), transparent);
   backdrop-filter: blur(14px);
 }
-:root[data-bg-type]:not([data-bg-type="theme"])[data-bg-scope="app"] :is(.chat-composer-field, .dialog-card) {
+:root[data-bg-type]:not([data-bg-type="theme"])[data-bg-scope="app"] .dialog-card {
   background: color-mix(in srgb, var(--server-surface) var(--appearance-glass-opacity, 80%), transparent);
   backdrop-filter: blur(14px);
 }
