@@ -4,8 +4,8 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { TrackEvent } from "livekit-client";
-import type { LocalVideoTrack, RemoteVideoTrack } from "livekit-client";
+import { RemoteVideoTrack, TrackEvent } from "livekit-client";
+import type { LocalVideoTrack } from "livekit-client";
 import { Button } from "../../components/ui/button";
 import type { Channel, MemberSummary, User, VoiceParticipant, VoiceSnapshot } from "../../generated/protocol";
 import type { OpenProfile } from "../profile-dialog";
@@ -108,6 +108,7 @@ export function buildCallParticipants({
 
 type AttachableVideoTrack = {
   mediaStreamTrack?: MediaStreamTrack;
+  isAdaptiveStream?: boolean;
   attach?: (element: HTMLVideoElement) => HTMLMediaElement;
   detach?: (element: HTMLVideoElement) => HTMLMediaElement;
   on?: (event: TrackEvent.Ended, listener: () => void) => unknown;
@@ -173,7 +174,9 @@ export function attachSingleScreenTrack(
   element.muted = true;
   element.playsInline = true;
 
-  if (isLocal && mediaTrack && typeof MediaStream !== "undefined") {
+  const isRemoteVideo = (typeof RemoteVideoTrack === "function" && track instanceof RemoteVideoTrack)
+    || Boolean(track.isAdaptiveStream);
+  if (isLocal && !isRemoteVideo && mediaTrack && typeof MediaStream !== "undefined") {
     try {
       element.srcObject = new MediaStream([mediaTrack]);
       usedDirectLocal = true;

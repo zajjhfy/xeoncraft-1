@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RemoteVideoTrack } from "livekit-client";
+import { RemoteVideoTrack } from "livekit-client";
 import type { MemberSummary, VoiceSnapshot } from "../../generated/protocol";
 import { VoiceCall } from "./call";
 import type { RoomParticipantState, ScreenShareStream } from "./call";
@@ -305,5 +305,61 @@ describe("attachSingleScreenTrack", () => {
     releaseSecond();
     expect(remoteTrack.detach).toHaveBeenCalledWith(second);
     expect(second.srcObject).toBeNull();
+  });
+
+  it("always calls attach/detach for RemoteVideoTrack and adaptiveStream tracks even when isLocal is true", () => {
+    class FakeMediaStream {
+      readonly tracks: MediaStreamTrack[];
+      constructor(tracks: MediaStreamTrack[]) {
+        this.tracks = tracks;
+      }
+    }
+    vi.stubGlobal("MediaStream", FakeMediaStream);
+
+    const mediaTrack = {
+      readyState: "live",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as MediaStreamTrack;
+
+    const remoteInstance = Object.create(RemoteVideoTrack.prototype) as RemoteVideoTrack;
+    Object.defineProperty(remoteInstance, "mediaStreamTrack", { value: mediaTrack });
+    Object.assign(remoteInstance, {
+      attach: vi.fn((element: HTMLVideoElement) => {
+        element.srcObject = { remote: true } as unknown as MediaStream;
+        return element;
+      }),
+      detach: vi.fn((element: HTMLVideoElement) => {
+        element.srcObject = null;
+        return element;
+      }),
+    });
+    const el1 = fakeVideo();
+    const release1 = attachSingleScreenTrack(remoteInstance, el1, true);
+    expect(remoteInstance.attach).toHaveBeenCalledWith(el1);
+    expect(el1.srcObject).toEqual({ remote: true });
+    release1();
+    expect(remoteInstance.detach).toHaveBeenCalledWith(el1);
+    expect(el1.srcObject).toBeNull();
+
+    const adaptiveTrack = {
+      isAdaptiveStream: true,
+      mediaStreamTrack: mediaTrack,
+      attach: vi.fn((element: HTMLVideoElement) => {
+        element.srcObject = { adaptive: true } as unknown as MediaStream;
+        return element;
+      }),
+      detach: vi.fn((element: HTMLVideoElement) => {
+        element.srcObject = null;
+        return element;
+      }),
+    };
+    const el2 = fakeVideo();
+    const release2 = attachSingleScreenTrack(adaptiveTrack, el2, true);
+    expect(adaptiveTrack.attach).toHaveBeenCalledWith(el2);
+    expect(el2.srcObject).toEqual({ adaptive: true });
+    release2();
+    expect(adaptiveTrack.detach).toHaveBeenCalledWith(el2);
+    expect(el2.srcObject).toBeNull();
   });
 });

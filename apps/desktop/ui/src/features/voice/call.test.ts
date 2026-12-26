@@ -116,6 +116,7 @@ const fake = vi.hoisted(() => ({
     constraints: { noiseSuppression: true }, getProcessor: vi.fn(), applyConstraints: vi.fn(),
     getSourceTrackSettings: () => ({}),
   },
+  roomOptions: undefined as unknown,
   getLocalDevices: vi.fn(async () => [] as MediaDeviceInfo[]),
   outputSelectable: false,
   capture: vi.fn(),
@@ -135,8 +136,21 @@ vi.mock("livekit-client", () => ({
   createLocalAudioTrack: fake.capture,
   setLogLevel: vi.fn(),
   supportsAudioOutputSelection: () => fake.outputSelectable,
+  VideoPreset: class {
+    width: number;
+    height: number;
+    encoding: { maxBitrate: number; maxFramerate?: number; priority?: RTCPriorityType };
+    constructor(width: number, height: number, maxBitrate: number, maxFramerate?: number, priority?: RTCPriorityType) {
+      this.width = width;
+      this.height = height;
+      this.encoding = { maxBitrate, maxFramerate, priority };
+    }
+  },
   Room: class {
     static getLocalDevices = (...args: unknown[]) => fake.getLocalDevices(...args as []);
+    constructor(options?: unknown) {
+      fake.roomOptions = options;
+    }
     readonly canPlaybackAudio = true;
     readonly localParticipant = {
       identity: "local-session",
@@ -222,6 +236,7 @@ const profile = { origin: "https://server.example", server_id: "fixture" };
 
 beforeEach(() => {
   vi.resetAllMocks();
+  fake.roomOptions = undefined;
   vi.mocked(onScreenShareNotice).mockResolvedValue(() => undefined);
   fake.microphone.isMuted = false;
   fake.microphone.mute.mockImplementation(async () => { fake.microphone.isMuted = true; });
@@ -341,6 +356,12 @@ describe("voice call", () => {
     // Repeated join to the same active channel does not disconnect or reconnect.
     await call.join("room-a");
     expect(fake.connect).toHaveBeenCalledExactlyOnceWith("wss://server.example/", "voice-token", { autoSubscribe: false });
+    expect(fake.roomOptions).toEqual({
+      disconnectOnPageLeave: true,
+      webAudioMix: expect.any(Boolean),
+      adaptiveStream: { pixelDensity: "screen" },
+      dynacast: true,
+    });
     expect(fake.publish).toHaveBeenCalledExactlyOnceWith(fake.microphone, { source: "microphone" });
     expect(fake.disconnect).not.toHaveBeenCalled();
 
@@ -493,10 +514,13 @@ describe("voice call", () => {
 
     call.setStreamViewing(preview.id, true);
     expect(video.setSubscribed).toHaveBeenLastCalledWith(true);
+    // Initial subscribe must not force setEnabled(true) before adaptiveStream attaches the element.
+    expect(video.setEnabled).not.toHaveBeenCalled();
     const videoTrack: FakeTrack = { kind: "video", stop: vi.fn() };
     video.track = videoTrack;
     fake.handlers.get("trackSubscribed")?.(videoTrack, video, publisher);
     expect(call.getView().screenShares[0].track).toBe(videoTrack);
+    expect(video.setEnabled).not.toHaveBeenCalled();
 
     call.setScreenVideoVisible(false);
     expect(video.setEnabled).toHaveBeenLastCalledWith(false);
@@ -562,6 +586,30 @@ describe("voice call", () => {
     expect(audio.setSubscribed).toHaveBeenCalledExactlyOnceWith(true);
     call.setScreenVideoVisible(true);
     expect(video.setSubscribed.mock.calls).toEqual([[true], [false], [true]]);
+    await call.leave();
+  });
+
+  it("does not override adaptiveStream when a publication is already paused before leaving the call screen", async () => {
+    const video = remotePublication("screen_share", "video");
+    let enabled = false;
+    Object.defineProperty(video, "isEnabled", { get: () => enabled });
+    video.setEnabled?.mockImplementation((value: boolean) => { enabled = value; });
+    const peer = createEmitterParticipant({
+      identity: "peer",
+      trackPublications: new Map([["video", video]]),
+    });
+    fake.remoteParticipants.set(peer.identity, peer);
+    const call = new VoiceCall(profile, "session", vi.fn());
+    call.setScreenVideoVisible(true);
+    await call.join("room");
+
+    call.setStreamViewing(call.getView().screenShares[0].id, true);
+    expect(video.setSubscribed).toHaveBeenLastCalledWith(true);
+    expect(video.setEnabled).not.toHaveBeenCalled();
+
+    call.setScreenVideoVisible(false);
+    call.setScreenVideoVisible(true);
+    expect(video.setEnabled).not.toHaveBeenCalled();
     await call.leave();
   });
 
@@ -659,10 +707,17 @@ describe("voice call", () => {
         resolution: { width: 1920, height: 1080, frameRate: 30 },
       },
       {
-        simulcast: false,
+        simulcast: true,
         videoCodec: "vp8",
-        degradationPreference: "maintain-resolution",
+        degradationPreference: "balanced",
         screenShareEncoding: { maxBitrate: 3_500_000, maxFramerate: 30 },
+        screenShareSimulcastLayers: [
+          expect.objectContaining({
+            width: 1280,
+            height: 720,
+            encoding: { maxBitrate: 800_000, maxFramerate: 15, priority: undefined },
+          }),
+        ],
       },
     );
     expect(call.getView().screenSharing).toBe(true);

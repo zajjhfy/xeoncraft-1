@@ -1,5 +1,5 @@
 import {
-  isAudioTrack, isVideoTrack, ParticipantEvent, Room, RoomEvent, setLogLevel, Track, TrackEvent,
+  isAudioTrack, isVideoTrack, ParticipantEvent, Room, RoomEvent, setLogLevel, Track, TrackEvent, VideoPreset,
 } from "livekit-client";
 import type {
   LocalAudioTrack, LocalVideoTrack, Participant, RemoteParticipant, RemoteTrackPublication, RemoteVideoTrack,
@@ -85,6 +85,7 @@ type Call = {
   endedPublications: WeakSet<object>;
   disconnectedIdentities: Set<string>;
   watchedStreams: Set<string>;
+  pausedVideoPublications: WeakSet<RemoteTrackPublication>;
   streamAudio: Map<string, StreamAudioSettings>;
   screenShareBusy: boolean;
   screenShareError?: string;
@@ -135,13 +136,16 @@ const SCREEN_SHARE_CAPTURE_VIDEO_ONLY: ScreenShareCaptureOptions = {
   resolution: SCREEN_SHARE_RESOLUTION,
 };
 const SCREEN_SHARE_PUBLISH_OPTIONS: TrackPublishOptions = {
-  simulcast: false,
+  simulcast: true,
   videoCodec: "vp8",
-  degradationPreference: "maintain-resolution",
+  degradationPreference: "balanced",
   screenShareEncoding: {
     maxBitrate: 3_500_000,
     maxFramerate: 30,
   },
+  screenShareSimulcastLayers: [
+    new VideoPreset(1280, 720, 800_000, 15),
+  ],
 };
 
 type VideoTrackLike = {
@@ -424,7 +428,12 @@ export class VoiceCall {
     setLogLevel("silent");
     let room: Room;
     try {
-      room = new Room({ disconnectOnPageLeave: true, webAudioMix: this.webAudioMix });
+      room = new Room({
+        disconnectOnPageLeave: true,
+        webAudioMix: this.webAudioMix,
+        adaptiveStream: { pixelDensity: "screen" },
+        dynacast: true,
+      });
     } catch (error) {
       this.update({ ...IDLE, channelId, error: callError(error) });
       return;
@@ -478,6 +487,7 @@ export class VoiceCall {
       endedPublications: new WeakSet(),
       disconnectedIdentities: new Set(),
       watchedStreams: new Set(),
+      pausedVideoPublications: new WeakSet(),
       streamAudio,
       screenShareBusy: false,
     };
@@ -1094,8 +1104,17 @@ export class VoiceCall {
       );
       const subscribe = microphone || (screenAudio && viewing) || videoWanted;
       if (publication.isDesired !== subscribe) publication.setSubscribed(subscribe);
-      if (videoWanted && canPauseVideo && publication.isEnabled !== this.videoVisible) {
-        publication.setEnabled(this.videoVisible);
+      if (!subscribe) {
+        call.pausedVideoPublications.delete(publication);
+      } else if (videoWanted && canPauseVideo) {
+        if (!this.videoVisible) {
+          if (publication.isEnabled) {
+            publication.setEnabled(false);
+            call.pausedVideoPublications.add(publication);
+          }
+        } else if (call.pausedVideoPublications.delete(publication) && !publication.isEnabled) {
+          publication.setEnabled(true);
+        }
       }
 
       const track = publication.track;

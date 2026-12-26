@@ -1,4 +1,4 @@
-use super::{CAPTURE_ERROR, Selection, Source};
+use super::{CAPTURE_ERROR, ScreenSharePreset, Selection, Source};
 use std::{cell::Cell, mem::size_of, ptr::null_mut, sync::OnceLock};
 use tokio::sync::watch;
 use windows_capture::{monitor::Monitor, window::Window};
@@ -37,6 +37,76 @@ const SOURCES: u16 = 103;
 const START: u16 = 104;
 const CANCEL: u16 = 105;
 const SOUND: u16 = 106;
+const FPS_15: u16 = 107;
+const FPS_30: u16 = 108;
+const FPS_60: u16 = 109;
+const FPS_OPTIONS: [(u16, ScreenSharePreset, &str); 3] = [
+    (FPS_15, ScreenSharePreset::Fps15, "1080p · 15 fps"),
+    (FPS_30, ScreenSharePreset::Fps30, "1080p · 30 fps"),
+    (FPS_60, ScreenSharePreset::Fps60, "1080p · 60 fps"),
+];
+
+const fn scale_px(n: i32, dpi: i32) -> i32 {
+    (n * dpi + 48) / 96
+}
+
+const fn scaled_rect(dpi: i32, left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+    RECT {
+        left: scale_px(left, dpi),
+        top: scale_px(top, dpi),
+        right: scale_px(right, dpi),
+        bottom: scale_px(bottom, dpi),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PickerLayout {
+    client: RECT,
+    heading: RECT,
+    windows_tab: RECT,
+    monitors_tab: RECT,
+    sources_list: RECT,
+    preview: RECT,
+    source_name: RECT,
+    quality_label: RECT,
+    fps_15: RECT,
+    fps_30: RECT,
+    fps_60: RECT,
+    sound: RECT,
+    cancel: RECT,
+    start: RECT,
+}
+
+const fn picker_layout(dpi: i32) -> PickerLayout {
+    PickerLayout {
+        client: scaled_rect(dpi, 0, 0, 726, 444),
+        heading: scaled_rect(dpi, 20, 16, 705, 51),
+        windows_tab: scaled_rect(dpi, 20, 65, 110, 97),
+        monitors_tab: scaled_rect(dpi, 118, 65, 218, 97),
+        sources_list: scaled_rect(dpi, 20, 115, 332, 332),
+        preview: scaled_rect(dpi, 350, 115, 705, 307),
+        source_name: scaled_rect(dpi, 350, 309, 705, 332),
+        quality_label: scaled_rect(dpi, 20, 344, 110, 376),
+        fps_15: scaled_rect(dpi, 118, 344, 246, 376),
+        fps_30: scaled_rect(dpi, 254, 344, 382, 376),
+        fps_60: scaled_rect(dpi, 390, 344, 518, 376),
+        sound: scaled_rect(dpi, 20, 392, 214, 424),
+        cancel: scaled_rect(dpi, 425, 392, 520, 424),
+        start: scaled_rect(dpi, 530, 392, 705, 424),
+    }
+}
+
+fn fps_for_control(id: u16) -> Option<ScreenSharePreset> {
+    FPS_OPTIONS
+        .iter()
+        .find_map(|&(control_id, preset, _)| (control_id == id).then_some(preset))
+}
+
+fn fps_label(id: u16) -> Option<&'static str> {
+    FPS_OPTIONS
+        .iter()
+        .find_map(|&(control_id, _, title)| (control_id == id).then_some(title))
+}
 
 const fn rgb(r: u32, g: u32, b: u32) -> u32 {
     r | (g << 8) | (b << 16)
@@ -74,21 +144,17 @@ struct Dialog {
     result: Cell<Option<Selection>>,
     closing: Cell<bool>,
     sound: Cell<bool>,
+    fps: Cell<ScreenSharePreset>,
     dpi: i32,
 }
 
 impl Dialog {
     fn px(&self, n: i32) -> i32 {
-        (n * self.dpi + 48) / 96
+        scale_px(n, self.dpi)
     }
 
-    fn rect(&self, left: i32, top: i32, right: i32, bottom: i32) -> RECT {
-        RECT {
-            left: self.px(left),
-            top: self.px(top),
-            right: self.px(right),
-            bottom: self.px(bottom),
-        }
+    fn layout(&self) -> PickerLayout {
+        picker_layout(self.dpi)
     }
 
     unsafe fn control(
@@ -166,7 +232,7 @@ impl Dialog {
                 if DwmRegisterThumbnail(hwnd, window.as_raw_hwnd(), &mut thumbnail) >= 0 {
                     let mut size = Default::default();
                     DwmQueryThumbnailSourceSize(thumbnail, &mut size);
-                    let area = self.rect(350, 115, 705, 307);
+                    let area = self.layout().preview;
                     let properties = DWM_THUMBNAIL_PROPERTIES {
                         dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE,
                         rcDestination: fit(area, size.cx, size.cy),
@@ -439,6 +505,7 @@ pub(super) fn pick(
             result: Cell::new(None),
             closing: Cell::new(false),
             sound: Cell::new(false),
+            fps: Cell::new(ScreenSharePreset::default()),
             bg: CreateSolidBrush(BG),
             surface: CreateSolidBrush(SURFACE),
             dpi: GetDpiForWindow(owner).max(96) as i32,
@@ -446,7 +513,7 @@ pub(super) fn pick(
         dialog.font = font(dialog.px(15), 400, family);
         dialog.heading_font = font(dialog.px(23), 600, family);
         let style = WS_CAPTION | WS_SYSMENU;
-        let mut rect = dialog.rect(0, 0, 726, 396);
+        let mut rect = dialog.layout().client;
         AdjustWindowRectExForDpi(
             &mut rect,
             style,
@@ -640,12 +707,13 @@ unsafe extern "system" fn window_proc(
         // USER32 can re-enter while changing controls. Dialog mutation uses Cell.
         match msg {
             WM_CREATE => {
+                let layout = dialog.layout();
                 dialog.control(
                     hwnd,
                     "BUTTON",
                     "Окна",
                     WINDOWS,
-                    dialog.rect(20, 65, 110, 97),
+                    layout.windows_tab,
                     BS_OWNERDRAW as _,
                 );
                 dialog.control(
@@ -653,7 +721,7 @@ unsafe extern "system" fn window_proc(
                     "BUTTON",
                     "Экраны",
                     MONITORS,
-                    dialog.rect(118, 65, 218, 97),
+                    layout.monitors_tab,
                     BS_OWNERDRAW as _,
                 );
                 dialog.list.set(dialog.control(
@@ -661,18 +729,34 @@ unsafe extern "system" fn window_proc(
                     "LISTBOX",
                     "",
                     SOURCES,
-                    dialog.rect(20, 115, 332, 332),
+                    layout.sources_list,
                     WS_VSCROLL
                         | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS)
                             as u32,
                 ));
                 SendMessageW(dialog.list.get(), LB_SETITEMHEIGHT, 0, dialog.px(32) as _);
+                for (id, _, title) in FPS_OPTIONS {
+                    let area = match id {
+                        FPS_15 => layout.fps_15,
+                        FPS_30 => layout.fps_30,
+                        _ => layout.fps_60,
+                    };
+                    dialog.control(hwnd, "BUTTON", title, id, area, BS_OWNERDRAW as _);
+                }
+                dialog.control(
+                    hwnd,
+                    "BUTTON",
+                    "Передавать звук",
+                    SOUND,
+                    layout.sound,
+                    BS_OWNERDRAW as _,
+                );
                 dialog.control(
                     hwnd,
                     "BUTTON",
                     "Отмена",
                     CANCEL,
-                    dialog.rect(425, 346, 520, 378),
+                    layout.cancel,
                     BS_OWNERDRAW as _,
                 );
                 dialog.start.set(dialog.control(
@@ -680,22 +764,15 @@ unsafe extern "system" fn window_proc(
                     "BUTTON",
                     "Начать демонстрацию",
                     START,
-                    dialog.rect(530, 346, 705, 378),
+                    layout.start,
                     BS_OWNERDRAW as _,
                 ));
-                dialog.control(
-                    hwnd,
-                    "BUTTON",
-                    "Передавать звук",
-                    SOUND,
-                    dialog.rect(20, 346, 214, 378),
-                    BS_OWNERDRAW as _,
-                );
                 dialog.reload(hwnd, 0);
                 0
             }
             WM_COMMAND => {
-                match wparam as u16 {
+                let id = wparam as u16;
+                match id {
                     WINDOWS => dialog.reload(hwnd, 0),
                     MONITORS => dialog.reload(hwnd, 1),
                     SOURCES if (wparam >> 16) as u16 == LBN_SELCHANGE as u16 => {
@@ -705,6 +782,7 @@ unsafe extern "system" fn window_proc(
                         dialog.result.set(dialog.selected().map(|entry| Selection {
                             source: entry.source,
                             sound: dialog.sound.get(),
+                            preset: dialog.fps.get(),
                         }));
                         if dialog.result.get().is_some() {
                             dialog.closing.set(true);
@@ -715,7 +793,18 @@ unsafe extern "system" fn window_proc(
                         dialog.sound.set(!dialog.sound.get());
                         InvalidateRect(GetDlgItem(hwnd, SOUND.into()), std::ptr::null(), 0);
                     }
-                    _ => {}
+                    _ => {
+                        if let Some(preset) = fps_for_control(id) {
+                            dialog.fps.set(preset);
+                            for (fps_id, _, _) in FPS_OPTIONS {
+                                InvalidateRect(
+                                    GetDlgItem(hwnd, fps_id.into()),
+                                    std::ptr::null(),
+                                    0,
+                                );
+                            }
+                        }
+                    }
                 }
                 0
             }
@@ -725,7 +814,8 @@ unsafe extern "system" fn window_proc(
             }
             WM_DRAWITEM => {
                 let draw = &*(lparam as *const DRAWITEMSTRUCT);
-                let (title, selected) = match draw.CtlID as u16 {
+                let control_id = draw.CtlID as u16;
+                let (title, selected) = match control_id {
                     WINDOWS => ("Окна", dialog.current.get() == 0),
                     MONITORS => ("Экраны", dialog.current.get() == 1),
                     START => ("Начать демонстрацию", false),
@@ -759,7 +849,14 @@ unsafe extern "system" fn window_proc(
                         }
                         return 1;
                     }
-                    _ => return 0,
+                    _ => {
+                        let (Some(title), Some(preset)) =
+                            (fps_label(control_id), fps_for_control(control_id))
+                        else {
+                            return 0;
+                        };
+                        (title, dialog.fps.get() == preset)
+                    }
                 };
                 let primary = draw.CtlID as u16 == START && draw.itemState & ODS_DISABLED == 0;
                 let brush = CreateSolidBrush(if selected { ACCENT } else { EDGE });
@@ -806,18 +903,14 @@ unsafe extern "system" fn window_proc(
             WM_PAINT => {
                 let mut paint = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut paint);
+                let layout = dialog.layout();
                 FillRect(dc, &paint.rcPaint, dialog.bg);
                 SelectObject(dc, dialog.heading_font);
-                label(
-                    dc,
-                    "Демонстрация экрана",
-                    dialog.rect(20, 16, 705, 51),
-                    TEXT,
-                    DT_LEFT,
-                );
-                let area = dialog.rect(350, 115, 705, 307);
+                label(dc, "Демонстрация экрана", layout.heading, TEXT, DT_LEFT);
+                let area = layout.preview;
                 fill(dc, &area, SURFACE);
                 SelectObject(dc, dialog.font);
+                label(dc, "Качество", layout.quality_label, MUTED, DT_LEFT);
                 if let Some(entry) = dialog.selected() {
                     if !entry.bitmap.is_null() {
                         let memory = CreateCompatibleDC(dc);
@@ -848,13 +941,7 @@ unsafe extern "system" fn window_proc(
                     } else if dialog.thumbnail.get() == 0 {
                         label(dc, "Предпросмотр недоступен", area, MUTED, DT_CENTER);
                     }
-                    label(
-                        dc,
-                        &entry.name,
-                        dialog.rect(350, 309, 705, 332),
-                        MUTED,
-                        DT_LEFT,
-                    );
+                    label(dc, &entry.name, layout.source_name, MUTED, DT_LEFT);
                 } else {
                     label(dc, "Нет доступных источников", area, MUTED, DT_CENTER);
                 }
@@ -1047,5 +1134,68 @@ mod tests {
             is_root_owner_popup: false,
             ..base_window()
         }));
+    }
+
+    #[test]
+    fn picker_fps_layout_scales_without_overlaps_and_defaults_to_30_fps() {
+        assert_eq!(ScreenSharePreset::default(), ScreenSharePreset::Fps30);
+        assert_eq!(fps_for_control(FPS_15), Some(ScreenSharePreset::Fps15));
+        assert_eq!(fps_for_control(FPS_30), Some(ScreenSharePreset::Fps30));
+        assert_eq!(fps_for_control(FPS_60), Some(ScreenSharePreset::Fps60));
+        assert_eq!(fps_label(FPS_15), Some("1080p · 15 fps"));
+        assert_eq!(fps_label(FPS_30), Some("1080p · 30 fps"));
+        assert_eq!(fps_label(FPS_60), Some("1080p · 60 fps"));
+
+        let overlaps = |a: RECT, b: RECT| {
+            a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+        };
+
+        for dpi in [96, 120, 144, 192] {
+            let layout = picker_layout(dpi);
+            let boxes = [
+                ("heading", layout.heading),
+                ("windows_tab", layout.windows_tab),
+                ("monitors_tab", layout.monitors_tab),
+                ("sources_list", layout.sources_list),
+                ("preview", layout.preview),
+                ("source_name", layout.source_name),
+                ("quality_label", layout.quality_label),
+                ("fps_15", layout.fps_15),
+                ("fps_30", layout.fps_30),
+                ("fps_60", layout.fps_60),
+                ("sound", layout.sound),
+                ("cancel", layout.cancel),
+                ("start", layout.start),
+            ];
+            for (name, rect) in boxes {
+                assert!(rect.right > rect.left, "{name} width invalid at dpi {dpi}");
+                assert!(rect.bottom > rect.top, "{name} height invalid at dpi {dpi}");
+                assert!(
+                    rect.left >= layout.client.left
+                        && rect.top >= layout.client.top
+                        && rect.right <= layout.client.right
+                        && rect.bottom <= layout.client.bottom,
+                    "{name} out of bounds at dpi {dpi}: ({}, {}, {}, {}) vs ({}, {}, {}, {})",
+                    rect.left,
+                    rect.top,
+                    rect.right,
+                    rect.bottom,
+                    layout.client.left,
+                    layout.client.top,
+                    layout.client.right,
+                    layout.client.bottom,
+                );
+            }
+            for i in 0..boxes.len() {
+                for j in (i + 1)..boxes.len() {
+                    assert!(
+                        !overlaps(boxes[i].1, boxes[j].1),
+                        "{} overlaps {} at dpi {dpi}",
+                        boxes[i].0,
+                        boxes[j].0
+                    );
+                }
+            }
+        }
     }
 }

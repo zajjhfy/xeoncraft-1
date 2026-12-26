@@ -1,17 +1,21 @@
 mod audio;
 mod picker;
+mod video;
 
 use livekit::{
     RoomOptions,
-    options::{DegradationPreference, TrackPublishOptions, VideoCodec, VideoEncoding},
+    options::{
+        DegradationPreference, FecProtection, TrackPublishOptions, VideoCodec, VideoEncoding,
+        VideoPreset,
+    },
     prelude::{
         LocalAudioTrack, LocalTrack, LocalVideoTrack, Room, RoomEvent, TrackSid, TrackSource,
     },
     webrtc::{
         audio_source::native::NativeAudioSource,
-        native::yuv_helper::argb_to_i420,
         prelude::{
-            I420Buffer, RtcAudioSource, RtcVideoSource, VideoFrame, VideoResolution, VideoRotation,
+            I420Buffer, RtcAudioSource, RtcVideoSource, VideoBuffer, VideoFrame, VideoResolution,
+            VideoRotation,
         },
         video_source::native::NativeVideoSource,
     },
@@ -51,7 +55,6 @@ const AUDIO_UNSUPPORTED_NOTICE: &str =
     "Захват звука не поддерживается в этой версии Windows — демонстрация идёт без звука.";
 const AUDIO_START_FAILED_NOTICE: &str = "Не удалось захватить звук — демонстрация идёт без звука.";
 const AUDIO_STOPPED_NOTICE: &str = "Захват звука прервался — демонстрация продолжается без звука.";
-const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
 // Capture callbacks near a frame boundary can arrive a little early.
 const CAPTURE_JITTER: Duration = Duration::from_millis(2);
 const RESTORE_WAIT: Duration = Duration::from_millis(300);
@@ -92,6 +95,73 @@ fn first_frame_error(still_minimized: bool) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum ScreenSharePreset {
+    Fps15,
+    #[default]
+    Fps30,
+    Fps60,
+}
+
+impl ScreenSharePreset {
+    const fn fps(self) -> u32 {
+        match self {
+            Self::Fps15 => 15,
+            Self::Fps30 => 30,
+            Self::Fps60 => 60,
+        }
+    }
+
+    const fn frame_interval(self) -> Duration {
+        Duration::from_nanos(1_000_000_000 / self.fps() as u64)
+    }
+
+    const fn max_bitrate(self) -> u64 {
+        match self {
+            Self::Fps15 => 2_000_000,
+            Self::Fps30 => 3_500_000,
+            Self::Fps60 => 5_500_000,
+        }
+    }
+
+    const fn degradation_preference(self) -> DegradationPreference {
+        match self {
+            Self::Fps15 => DegradationPreference::MaintainResolution,
+            Self::Fps30 | Self::Fps60 => DegradationPreference::Balanced,
+        }
+    }
+
+    fn lower_simulcast_layer(self, width: u32, height: u32) -> Option<VideoPreset> {
+        if width.max(height) < 960 || width.min(height) < 480 {
+            return None;
+        }
+        let low_w = ((width * 2 / 3) & !3).max(video::MIN_DIMENSION);
+        let low_h = ((height * 2 / 3) & !3).max(video::MIN_DIMENSION);
+        let bitrate = match self {
+            Self::Fps15 => 700_000,
+            Self::Fps30 | Self::Fps60 => 800_000,
+        };
+        Some(VideoPreset::new(low_w, low_h, bitrate, 15.0))
+    }
+
+    fn publish_options(self, width: u32, height: u32) -> TrackPublishOptions {
+        let lower = self.lower_simulcast_layer(width, height);
+        TrackPublishOptions {
+            source: TrackSource::Screenshare,
+            simulcast: lower.is_some(),
+            simulcast_layers: lower.map(|layer| vec![layer]),
+            video_codec: VideoCodec::VP8,
+            fec: FecProtection::DISABLED,
+            degradation_preference: Some(self.degradation_preference()),
+            video_encoding: Some(VideoEncoding {
+                max_bitrate: self.max_bitrate(),
+                max_framerate: f64::from(self.fps()),
+            }),
+            ..Default::default()
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Source {
     Window { window: Window, pid: u32 },
@@ -102,6 +172,7 @@ enum Source {
 struct Selection {
     source: Source,
     sound: bool,
+    preset: ScreenSharePreset,
 }
 
 #[derive(Default)]
@@ -326,23 +397,21 @@ async fn publish(
             }
         }
     }
-    let video_source = NativeVideoSource::new(
-        VideoResolution {
-            width: 1920,
-            height: 1080,
-        },
-        true,
-    );
-    let video =
-        LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(video_source.clone()));
     let (screen, mut frames) = watch::channel(None);
     let source = selection.source;
-    let capture = tauri::async_runtime::spawn_blocking(move || match source {
-        Source::Window { window, pid } if window.process_id().ok() == Some(pid) => {
-            begin_capture(window, border, screen)
+    let frame_interval = selection.preset.frame_interval();
+    let capture = tauri::async_runtime::spawn_blocking(move || {
+        let flags = CaptureFlags {
+            output: screen,
+            frame_interval,
+        };
+        match source {
+            Source::Window { window, pid } if window.process_id().ok() == Some(pid) => {
+                begin_capture(window, border, flags)
+            }
+            Source::Window { .. } => Err(CAPTURE_ERROR),
+            Source::Monitor(monitor) => begin_capture(monitor, border, flags),
         }
-        Source::Window { .. } => Err(CAPTURE_ERROR),
-        Source::Monitor(monitor) => begin_capture(monitor, border, screen),
     })
     .await
     .map_err(|_| CAPTURE_ERROR)?
@@ -353,35 +422,49 @@ async fn publish(
 
     let mut options = RoomOptions::default();
     options.auto_subscribe = false;
+    options.dynacast = true;
     options.single_peer_connection = false;
     options.join_retries = 0;
     options.flex_fec = false;
     options.connect_timeout = Duration::from_secs(8);
     let endpoint = format!("{origin}/rtc-native");
     let result = async {
-        tokio::select! {
+        let first_buffer = tokio::select! {
             biased;
             () = stopped(&mut cancel) => return Ok(()),
             first = tokio::time::timeout(Duration::from_secs(4), wait_for_first_frame(&mut frames)) => {
-                if !matches!(first, Ok(true)) {
-                    let still_minimized = window_hwnd.is_some_and(is_minimized_hwnd);
-                    return Err(first_frame_error(still_minimized));
+                match first {
+                    Ok(Some(buffer)) => buffer,
+                    _ => {
+                        let still_minimized = window_hwnd.is_some_and(is_minimized_hwnd);
+                        return Err(first_frame_error(still_minimized));
+                    }
                 }
             }
-        }
+        };
+        let (first_w, first_h) = (first_buffer.width(), first_buffer.height());
+        let video_source = NativeVideoSource::new(
+            VideoResolution {
+                width: first_w,
+                height: first_h,
+            },
+            true,
+        );
+        // Push the first real frame immediately so the SDK's initial black keepalive exits unused.
+        video_source.capture_frame(&VideoFrame::new(
+            VideoRotation::VideoRotation0,
+            first_buffer.as_ref(),
+        ));
+        let video = LocalVideoTrack::create_video_track(
+            "screen",
+            RtcVideoSource::Native(video_source.clone()),
+        );
         let (room, mut events) = tokio::select! {
             biased;
             () = stopped(&mut cancel) => return Ok(()),
             result = Room::connect(&endpoint, &token, options) => result.map_err(|_| CONNECTION_ERROR)?,
         };
-        let opts = TrackPublishOptions {
-            source: TrackSource::Screenshare,
-            simulcast: false,
-            video_codec: VideoCodec::VP8,
-            degradation_preference: Some(DegradationPreference::MaintainResolution),
-            video_encoding: Some(VideoEncoding { max_bitrate: 3_500_000, max_framerate: 30.0 }),
-            ..Default::default()
-        };
+        let opts = selection.preset.publish_options(first_w, first_h);
         let local = room.local_participant();
         let result = tokio::select! {
             biased;
@@ -622,8 +705,12 @@ async fn run_audio_supervisor<B: AudioBackend>(
     }
 }
 
-async fn wait_for_first_frame(frames: &mut watch::Receiver<ScreenFrame>) -> bool {
-    frames.wait_for(Option::is_some).await.is_ok()
+async fn wait_for_first_frame(frames: &mut watch::Receiver<ScreenFrame>) -> ScreenFrame {
+    frames
+        .wait_for(Option::is_some)
+        .await
+        .ok()
+        .and_then(|buffer| buffer.clone())
 }
 
 async fn forward_frames(
@@ -634,6 +721,13 @@ async fn forward_frames(
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<(), &'static str> {
     let mut keepalive = tokio::time::interval(Duration::from_millis(500));
+    if let Some(buffer) = frames.borrow_and_update().clone() {
+        output.capture_frame(&VideoFrame::new(
+            VideoRotation::VideoRotation0,
+            buffer.as_ref(),
+        ));
+        keepalive.reset();
+    }
     loop {
         tokio::select! {
             biased;
@@ -654,7 +748,7 @@ async fn forward_frames(
         if capture.is_finished() {
             return Ok(());
         }
-        // Forward new frames as they arrive. A second 30 Hz timer here can miss
+        // Forward new frames as they arrive. A second frame timer here can miss
         // a frame when the capture callback and timer drift out of phase.
         // Repeat the cached image only when the source becomes static.
         let buffer = frames.borrow_and_update().clone();
@@ -668,36 +762,49 @@ async fn forward_frames(
     }
 }
 
+struct CaptureFlags {
+    output: watch::Sender<ScreenFrame>,
+    frame_interval: Duration,
+}
+
 fn begin_capture(
     source: impl TryIntoCaptureItemWithType + Send + 'static,
     border: DrawBorderSettings,
-    output: watch::Sender<ScreenFrame>,
+    flags: CaptureFlags,
 ) -> Result<CaptureControl<Capture, &'static str>, &'static str> {
     Capture::start_free_threaded(Settings::new(
         source,
         CursorCaptureSettings::Default,
         border,
         SecondaryWindowSettings::Default,
+        // Keep Default so WGC delivers at native compositor cadence (60+ Hz) without
+        // MinimumUpdateIntervalUnsupported on older Windows 10 builds.
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,
         ColorFormat::Bgra8,
-        output,
+        flags,
     ))
     .map_err(|_| CAPTURE_ERROR)
 }
 
 struct Capture {
+    processor: video::FrameProcessor,
     output: watch::Sender<ScreenFrame>,
+    frame_interval: Duration,
     next_frame: Instant,
 }
 
 impl GraphicsCaptureApiHandler for Capture {
-    type Flags = watch::Sender<ScreenFrame>;
+    type Flags = CaptureFlags;
     type Error = &'static str;
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
+        let processor =
+            video::FrameProcessor::from_capture_context(&ctx.device, &ctx.device_context)?;
         Ok(Self {
-            output: ctx.flags,
+            processor,
+            output: ctx.flags.output,
+            frame_interval: ctx.flags.frame_interval,
             next_frame: Instant::now(),
         })
     }
@@ -711,37 +818,13 @@ impl GraphicsCaptureApiHandler for Capture {
         if now + CAPTURE_JITTER < self.next_frame {
             return Ok(());
         }
-        self.next_frame = (self.next_frame + FRAME_INTERVAL).max(now);
-        let (width, height) = (frame.width(), frame.height());
-        if width < 2 || height < 2 {
+        self.next_frame = (self.next_frame + self.frame_interval).max(now);
+        if frame.width() < video::MIN_DIMENSION || frame.height() < video::MIN_DIMENSION {
             return Ok(());
         }
-        let mut pixels = frame.buffer().map_err(|_| CAPTURE_ERROR)?;
-        let pitch = pixels.row_pitch();
-        let mut yuv = I420Buffer::new(width, height);
-        let (stride_y, stride_u, stride_v) = yuv.strides();
-        let (y, u, v) = yuv.data_mut();
-        // libyuv's ARGB naming refers to register order. BGRA bytes are ARGB on Windows.
-        argb_to_i420(
-            pixels.as_raw_buffer(),
-            pitch,
-            y,
-            stride_y,
-            u,
-            stride_u,
-            v,
-            stride_v,
-            width as i32,
-            height as i32,
-        );
-        if width > 1920 || height > 1080 {
-            let scale = (1920.0 / f64::from(width)).min(1080.0 / f64::from(height));
-            yuv = yuv.scale(
-                ((f64::from(width) * scale) as i32 & !1).max(2),
-                ((f64::from(height) * scale) as i32 & !1).max(2),
-            );
+        if let Some(yuv) = self.processor.process_frame(frame)? {
+            self.output.send_replace(Some(Arc::new(yuv)));
         }
-        self.output.send_replace(Some(Arc::new(yuv)));
         Ok(())
     }
 }
@@ -790,6 +873,117 @@ mod tests {
     fn first_frame_error_distinguishes_minimized_windows() {
         assert_eq!(first_frame_error(true), MINIMIZED_CAPTURE_ERROR);
         assert_eq!(first_frame_error(false), CAPTURE_ERROR);
+    }
+
+    #[test]
+    fn screen_share_presets_configure_fps_bitrate_degradation_and_simulcast_layers() {
+        use livekit::options::compute_video_encodings;
+
+        assert_eq!(ScreenSharePreset::default(), ScreenSharePreset::Fps30);
+        assert_eq!(
+            ScreenSharePreset::Fps15.frame_interval(),
+            Duration::from_nanos(1_000_000_000 / 15)
+        );
+        assert_eq!(
+            ScreenSharePreset::Fps30.frame_interval(),
+            Duration::from_nanos(1_000_000_000 / 30)
+        );
+        assert_eq!(
+            ScreenSharePreset::Fps60.frame_interval(),
+            Duration::from_nanos(1_000_000_000 / 60)
+        );
+
+        let p15 = ScreenSharePreset::Fps15.publish_options(1920, 1080);
+        assert_eq!(p15.video_codec, VideoCodec::VP8);
+        assert_eq!(p15.fec, FecProtection::DISABLED);
+        assert_eq!(
+            p15.degradation_preference,
+            Some(DegradationPreference::MaintainResolution)
+        );
+        assert_eq!(p15.video_encoding.as_ref().unwrap().max_bitrate, 2_000_000);
+        assert_eq!(p15.video_encoding.as_ref().unwrap().max_framerate, 15.0);
+        assert!(p15.simulcast);
+        let enc15 = compute_video_encodings(1920, 1080, &p15);
+        assert_eq!(enc15.len(), 2);
+        assert_eq!(enc15[0].rid, "h");
+        assert_eq!(enc15[0].max_bitrate, Some(2_000_000));
+        assert_eq!(enc15[0].max_framerate, Some(15.0));
+        assert_eq!(enc15[1].rid, "q");
+        assert_eq!(enc15[1].max_bitrate, Some(700_000));
+        assert_eq!(enc15[1].max_framerate, Some(15.0));
+
+        let p30 = ScreenSharePreset::Fps30.publish_options(1920, 1080);
+        assert_eq!(
+            p30.degradation_preference,
+            Some(DegradationPreference::Balanced)
+        );
+        assert_eq!(p30.video_encoding.as_ref().unwrap().max_bitrate, 3_500_000);
+        assert_eq!(p30.video_encoding.as_ref().unwrap().max_framerate, 30.0);
+        let enc30 = compute_video_encodings(1920, 1080, &p30);
+        assert_eq!(enc30.len(), 2);
+        assert_eq!(enc30[0].max_bitrate, Some(3_500_000));
+        assert_eq!(enc30[0].max_framerate, Some(30.0));
+        assert_eq!(enc30[1].max_bitrate, Some(800_000));
+        assert_eq!(enc30[1].max_framerate, Some(15.0));
+        assert_eq!(enc30[1].scale_resolution_down_by, Some(1.5));
+
+        let p60 = ScreenSharePreset::Fps60.publish_options(1920, 1080);
+        assert_eq!(
+            p60.degradation_preference,
+            Some(DegradationPreference::Balanced)
+        );
+        assert_eq!(p60.video_encoding.as_ref().unwrap().max_bitrate, 5_500_000);
+        assert_eq!(p60.video_encoding.as_ref().unwrap().max_framerate, 60.0);
+        let enc60 = compute_video_encodings(1920, 1080, &p60);
+        assert_eq!(enc60.len(), 2);
+        assert_eq!(enc60[0].max_bitrate, Some(5_500_000));
+        assert_eq!(enc60[0].max_framerate, Some(60.0));
+        assert_eq!(enc60[1].max_bitrate, Some(800_000));
+        assert_eq!(enc60[1].max_framerate, Some(15.0));
+
+        // Non-16:9 sources keep proportional 4-px aligned lower layers.
+        for (w, h, exp_low_w, exp_low_h) in [
+            (1920, 804, 1280, 536),
+            (1440, 1080, 960, 720),
+            (608, 1080, 404, 720),
+        ] {
+            let layer = ScreenSharePreset::Fps30
+                .lower_simulcast_layer(w, h)
+                .expect("expected simulcast layer");
+            assert_eq!((layer.width, layer.height), (exp_low_w, exp_low_h));
+            assert_eq!(layer.width % 4, 0);
+            assert_eq!(layer.height % 4, 0);
+            let opts = ScreenSharePreset::Fps30.publish_options(w, h);
+            let enc = compute_video_encodings(w, h, &opts);
+            assert_eq!(enc.len(), 2);
+        }
+
+        // Small windows publish a single layer with simulcast disabled.
+        for (w, h) in [(800, 600), (640, 360), (476, 1080)] {
+            let opts = ScreenSharePreset::Fps30.publish_options(w, h);
+            assert!(!opts.simulcast);
+            assert!(opts.simulcast_layers.is_none());
+            let enc = compute_video_encodings(w, h, &opts);
+            assert_eq!(enc.len(), 1);
+        }
+    }
+
+    #[test]
+    #[ignore = "inspects livekit encoder factory codecs on Windows"]
+    fn report_windows_video_encoder_codecs() {
+        use livekit::options::VideoEncoderBackend;
+        use livekit::webrtc::peer_connection_factory::PeerConnectionFactory;
+        let factory = PeerConnectionFactory::default();
+        for (name, backend) in [
+            ("auto", VideoEncoderBackend::Auto),
+            ("hardware", VideoEncoderBackend::Hardware),
+            ("software", VideoEncoderBackend::Software),
+            ("nvenc", VideoEncoderBackend::Nvenc),
+            ("pre_encoded", VideoEncoderBackend::PreEncoded),
+        ] {
+            let codecs = factory.video_encoder_codecs(backend);
+            println!("ENCODERS {name}: {codecs:?}");
+        }
     }
 
     struct FakeAudioState {
