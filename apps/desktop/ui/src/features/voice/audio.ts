@@ -26,7 +26,7 @@ export type AudioView = {
 export type VolumeLevels = { output: number; microphone: number };
 export const defaultVolumes: VolumeLevels = { output: 100, microphone: 100 };
 export const MAX_PARTICIPANT_VOLUME = 200;
-export type StreamAudioSettings = { volume: number; muted: boolean };
+export type StreamAudioSettings = { volume: number; muted: boolean; previousVolume?: number };
 export const defaultStreamAudio: StreamAudioSettings = { volume: 100, muted: false };
 
 type PlaybackKind = "voice" | "screen";

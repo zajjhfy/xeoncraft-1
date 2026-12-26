@@ -853,13 +853,42 @@ export class VoiceCall {
     this.syncWatching(call);
   }
 
-  setStreamVolume(id: string, volume: number) {
+  setStreamVolume(id: string, volume: number, previousVolume?: number) {
     if (!validParticipantVolume(volume) || volume > this.participantVolumeMax) return;
-    this.updateStreamAudio(id, { volume });
+    const stream = this.view.screenShares.find((entry) => entry.id === id);
+    if (!stream?.viewing || stream.isLocal) return;
+    if (volume === 0) {
+      const saved = previousVolume !== undefined && validParticipantVolume(previousVolume) && previousVolume > 0
+        ? Math.min(previousVolume, this.participantVolumeMax)
+        : stream.audio.volume > 0
+          ? stream.audio.volume
+          : stream.audio.previousVolume;
+      this.updateStreamAudio(id, { volume: 0, muted: true, previousVolume: saved });
+    } else {
+      this.updateStreamAudio(id, { volume, muted: false, previousVolume: undefined });
+    }
   }
 
   setStreamMuted(id: string, muted: boolean) {
-    this.updateStreamAudio(id, { muted });
+    const stream = this.view.screenShares.find((entry) => entry.id === id);
+    if (!stream?.viewing || stream.isLocal) return;
+    if (muted) {
+      const saved = stream.audio.volume > 0
+        ? stream.audio.volume
+        : stream.audio.previousVolume;
+      this.updateStreamAudio(id, { volume: 0, muted: true, previousVolume: saved });
+    } else {
+      const restored = stream.audio.previousVolume && stream.audio.previousVolume > 0
+        ? stream.audio.previousVolume
+        : stream.audio.volume > 0
+          ? stream.audio.volume
+          : 100;
+      this.updateStreamAudio(id, {
+        volume: Math.min(restored, this.participantVolumeMax),
+        muted: false,
+        previousVolume: undefined,
+      });
+    }
   }
 
   private updateStreamAudio(id: string, patch: Partial<StreamAudioSettings>) {

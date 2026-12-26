@@ -204,6 +204,9 @@ describe("VoiceCallScreen stream viewing", () => {
     expect(stage).toContain('class="voice-stage-video"');
     expect(stage).toContain('aria-label="Открыть на весь экран"');
     expect(stage.match(/<video\b/g)).toHaveLength(1);
+    const zeroVolume = render({ ...stream, viewing: true, track, audio: { volume: 0, muted: false } });
+    expect(zeroVolume).toContain('aria-label="Включить звук стрима"');
+    expect(zeroVolume).toContain('aria-valuetext="0%"');
   });
 
   it("gates native self-preview while displaying local WebView capture immediately and hides fullscreen for own streams", () => {

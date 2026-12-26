@@ -307,15 +307,6 @@ export function VoiceChannels({
                               <span className="truncate" title={participant.display_name}>{participant.display_name}</span>
                               {(screenSharing || microphoneMuted || deafened) && (
                                 <span className="voice-participant-indicators">
-                                  {screenSharing && (
-                                    <span
-                                      className="voice-live-badge"
-                                      aria-label="Идёт демонстрация экрана"
-                                      title="Идёт демонстрация экрана"
-                                    >
-                                      LIVE
-                                    </span>
-                                  )}
                                   {(microphoneMuted || deafened) && (
                                     <span className="voice-participant-audio">
                                       {microphoneMuted && (
@@ -328,6 +319,15 @@ export function VoiceChannels({
                                           <HeadphoneOff size={13} aria-hidden="true" />
                                         </span>
                                       )}
+                                    </span>
+                                  )}
+                                  {screenSharing && (
+                                    <span
+                                      className="voice-live-badge"
+                                      aria-label="Идёт демонстрация экрана"
+                                      title="Идёт демонстрация экрана"
+                                    >
+                                      LIVE
                                     </span>
                                   )}
                                 </span>

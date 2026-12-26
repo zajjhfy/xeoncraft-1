@@ -557,7 +557,8 @@ describe("voice call", () => {
     expect(screenAudio.element.volume).toBe(1);
     call.setStreamVolume(preview.id, 65);
     call.setStreamMuted(preview.id, true);
-    expect(screenAudio.element).toMatchObject({ volume: 0.65, muted: true });
+    expect(screenAudio.element).toMatchObject({ volume: 0, muted: true });
+    expect(call.getView().screenShares[0].audio).toMatchObject({ volume: 0, muted: true, previousVolume: 65 });
     expect(voice.element).toMatchObject({ volume: 0.4, muted: false });
     const deafened = call.toggleDeafen();
     expect(voice.element.muted).toBe(true);
@@ -565,8 +566,36 @@ describe("voice call", () => {
     await deafened;
     await call.toggleDeafen();
     expect(voice.element).toMatchObject({ volume: 0.4, muted: false });
-    expect(screenAudio.element).toMatchObject({ volume: 0.65, muted: true });
+    expect(screenAudio.element).toMatchObject({ volume: 0, muted: true });
     call.setStreamMuted(preview.id, false);
+    expect(call.getView().screenShares[0].audio).toMatchObject({ volume: 65, muted: false });
+
+    // Dragging volume to 0 from 30% mutes and remembers 30%; unmuting restores 30%.
+    call.setStreamVolume(preview.id, 30);
+    call.setStreamVolume(preview.id, 0);
+    expect(call.getView().screenShares[0].audio).toMatchObject({ volume: 0, muted: true, previousVolume: 30 });
+    expect(screenAudio.element).toMatchObject({ volume: 0, muted: true });
+    call.setStreamMuted(preview.id, false);
+    expect(call.getView().screenShares[0].audio).toMatchObject({ volume: 30, muted: false });
+    expect(screenAudio.element).toMatchObject({ volume: 0.3, muted: false });
+
+    // Smooth drag from 30% through intermediate values down to 0% still restores 30%.
+    call.setStreamVolume(preview.id, 1);
+    call.setStreamVolume(preview.id, 0, 30);
+    call.setStreamMuted(preview.id, false);
+    expect(call.getView().screenShares[0].audio).toMatchObject({ volume: 30, muted: false });
+
+    // Dropping from 1% to 0% restores 1%.
+    call.setStreamVolume(preview.id, 1);
+    call.setStreamVolume(preview.id, 0);
+    expect(call.getView().screenShares[0].audio).toMatchObject({ volume: 0, muted: true, previousVolume: 1 });
+    call.setStreamMuted(preview.id, false);
+    expect(call.getView().screenShares[0].audio).toMatchObject({ volume: 1, muted: false });
+
+    // Raising volume above 0 while muted unmutes immediately.
+    call.setStreamMuted(preview.id, true);
+    call.setStreamVolume(preview.id, 65);
+    expect(call.getView().screenShares[0].audio).toMatchObject({ volume: 65, muted: false });
 
     call.setScreenVideoVisible(true);
     expect(video.setEnabled).toHaveBeenLastCalledWith(true);

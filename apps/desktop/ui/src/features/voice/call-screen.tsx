@@ -244,21 +244,40 @@ function StreamControls({ stream, call, disabled, onStop }: {
   disabled: boolean;
   onStop: () => void;
 }) {
+  const dragStartVolumeRef = useRef<number | null>(null);
+  useEffect(() => {
+    dragStartVolumeRef.current = null;
+  }, [stream.id]);
   if (!stream.viewing) return null;
   const stopLabel = stream.isNativePreview ? "Скрыть предпросмотр" : "Отключиться от просмотра";
   const { volume, muted } = stream.audio;
-  const muteLabel = muted ? "Включить звук стрима" : "Выключить звук стрима";
+  const isMuted = muted || volume === 0;
+  const muteLabel = isMuted ? "Включить звук стрима" : "Выключить звук стрима";
   return (
     <>
       {!stream.isLocal && stream.hasAudio && (
         <div className="voice-stream-volume" role="group" aria-label="Звук стрима">
           <button type="button" className="voice-stream-action" aria-label={muteLabel} title={muteLabel}
-            disabled={disabled} onClick={() => call.setStreamMuted(stream.id, !muted)}>
-            {muted ? <VolumeX size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
+            disabled={disabled} onClick={() => call.setStreamMuted(stream.id, !isMuted)}>
+            {isMuted ? <VolumeX size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
           </button>
           <input type="range" min={0} max={call.participantVolumeMax} value={volume} disabled={disabled}
             aria-label="Громкость стрима" aria-valuetext={`${volume}%`} title={`${volume}%`}
-            onChange={(event) => call.setStreamVolume(stream.id, event.currentTarget.valueAsNumber)} />
+            onPointerDown={() => {
+              dragStartVolumeRef.current = volume > 0 ? volume : null;
+            }}
+            onPointerUp={() => { dragStartVolumeRef.current = null; }}
+            onPointerCancel={() => { dragStartVolumeRef.current = null; }}
+            onBlur={() => { dragStartVolumeRef.current = null; }}
+            onChange={(event) => {
+              const next = event.currentTarget.valueAsNumber;
+              if (next === 0) {
+                const restore = dragStartVolumeRef.current ?? (volume > 0 ? volume : undefined);
+                call.setStreamVolume(stream.id, 0, restore);
+              } else {
+                call.setStreamVolume(stream.id, next);
+              }
+            }} />
         </div>
       )}
       {(!stream.isLocal || stream.isNativePreview) && (
