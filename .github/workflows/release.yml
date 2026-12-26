@@ -70,6 +70,8 @@ jobs:
           }
           "version=$cargoVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "tag=$expectedTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Test release notes
+        run: python -m unittest discover -s deploy -p test_release.py
       - name: Detect server changes since previous release tag
         id: server_changes
         shell: pwsh
@@ -382,15 +384,13 @@ jobs:
             throw "Updater signature file ($sigPath) was not generated. Verify TAURI_SIGNING_PRIVATE_KEY."
           }
           $signature = (Get-Content -Raw $sigPath).Trim()
-          $notes = if ([string]::IsNullOrWhiteSpace($env:RELEASE_NOTES)) {
-            "Xeoncraft $env:RELEASE_TAG для Windows."
-          } else {
-            $env:RELEASE_NOTES.Trim()
-          }
+          $notesFile = "$env:RUNNER_TEMP/release-notes.md"
+          python deploy/release.py $env:RELEASE_VERSION --write-notes $notesFile
+          if ($LASTEXITCODE -ne 0) { throw "Could not prepare release notes" }
           $encodedName = [System.Uri]::EscapeDataString($installer.Name)
           $manifest = [ordered]@{
             version = $env:RELEASE_VERSION
-            notes = $notes
+            notes = [System.IO.File]::ReadAllText($notesFile)
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = [ordered]@{
               "windows-x86_64" = [ordered]@{
@@ -405,7 +405,6 @@ jobs:
           Copy-Item $sigPath -Destination $outDir
           $json = $manifest | ConvertTo-Json -Depth 4
           [System.IO.File]::WriteAllText((Join-Path $outDir "latest.json"), "$json`n", [System.Text.UTF8Encoding]::new($false))
-          "RELEASE_NOTES_TEXT=$notes" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Publish release to public releases repository
         shell: pwsh
         env:
@@ -416,7 +415,7 @@ jobs:
           $outDir = "$env:RUNNER_TEMP/release-assets"
           $assets = Get-ChildItem -Path $outDir -File | ForEach-Object { $_.FullName }
           $title = "Xeoncraft $env:RELEASE_TAG"
-          $notes = $env:RELEASE_NOTES_TEXT
+          $notesFile = "$env:RUNNER_TEMP/release-notes.md"
 
           $ErrorActionPreference = "Continue"
           gh release view $env:RELEASE_TAG --repo $env:RELEASES_REPO *> $null
@@ -426,9 +425,9 @@ jobs:
           if ($exists) {
             gh release upload $env:RELEASE_TAG @assets --repo $env:RELEASES_REPO --clobber
             if ($env:IS_DRAFT -ne "true") {
-              gh release edit $env:RELEASE_TAG --repo $env:RELEASES_REPO --title $title --notes $notes --draft=false
+              gh release edit $env:RELEASE_TAG --repo $env:RELEASES_REPO --title $title --notes-file $notesFile --draft=false
             } else {
-              gh release edit $env:RELEASE_TAG --repo $env:RELEASES_REPO --title $title --notes $notes
+              gh release edit $env:RELEASE_TAG --repo $env:RELEASES_REPO --title $title --notes-file $notesFile
             }
           } else {
             $args = @(
@@ -436,7 +435,7 @@ jobs:
               "--repo", $env:RELEASES_REPO
               "--target", "main"
               "--title", $title
-              "--notes", $notes
+              "--notes-file", $notesFile
             )
             if ($env:IS_DRAFT -eq "true") {
               $args += "--draft"

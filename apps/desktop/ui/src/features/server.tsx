@@ -42,6 +42,7 @@ import { useVoiceRooms, VoiceCallStatus, VoiceChannels, VoiceQuickControls } fro
 import { matchesShortcut, readVoiceShortcuts, saveVoiceShortcuts } from "./voice/shortcuts";
 import { resolvePendingWatch } from "./voice/stream-hover-card";
 import type { PendingWatch } from "./voice/stream-hover-card";
+import { WhatsNewDialog } from "./whats-new-dialog";
 
 const informationSlugs = new Set(["rules", "announcements"]);
 
@@ -813,6 +814,9 @@ function ChannelWorkspace({
       {adminOpen && isAdmin && (
         <AdminDialog key={data.user.role} profile={profile} token={token} self={data.user}
           close={closeAdmin} />
+      )}
+      {!settingsModal && !updateState.menuOpen && (
+        <WhatsNewDialog currentVersion={updateState.currentVersion} />
       )}
       {settingsModal && (
         <SettingsDialog

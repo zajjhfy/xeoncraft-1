@@ -5,6 +5,8 @@ import { showToast } from "../components/ui/toast";
 import { onCheckUpdates } from "../native/desktop";
 import { formatUpdateBytes } from "./app-updater";
 import type { AppUpdater } from "./app-updater";
+import { parseReleaseNotesBody } from "./changelog";
+import { ChangelogContent } from "./changelog-content";
 
 function status(updater: AppUpdater) {
   const { phase, progress } = updater.getState();
@@ -163,7 +165,7 @@ export function UpdateControls({ updater }: { updater: AppUpdater }) {
         {state.available?.notes && !installing && (
           <div className="update-notes">
             <p className="update-notes-label">Что нового</p>
-            <p className="update-notes-body">{state.available.notes}</p>
+            <ChangelogContent sections={parseReleaseNotesBody(state.available.notes)} />
           </div>
         )}
 
