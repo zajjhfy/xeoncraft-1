@@ -687,7 +687,7 @@ async fn native_screen_share_requires_voice_and_keeps_one_muted_participant() {
     assert_eq!(
         snapshot.rooms[0].participants,
         vec![VoiceParticipant {
-            user,
+            user: user.clone(),
             microphone_muted: true,
             deafened: true,
             screen_sharing: true,
@@ -696,11 +696,89 @@ async fn native_screen_share_requires_voice_and_keeps_one_muted_participant() {
 
     service.scenario.store(5, Ordering::Relaxed);
     assert_eq!(request().await.unwrap().status(), StatusCode::CONFLICT);
+    let mut orphaned_since = HashMap::new();
+    let t0 = Instant::now();
     assert!(
-        voice.snapshot(&pool).await.unwrap().rooms[0]
+        voice
+            .snapshot_at(&pool, &mut orphaned_since, t0)
+            .await
+            .unwrap()
+            .rooms[0]
             .participants
             .is_empty()
     );
+    assert!(orphaned_since.contains_key(&(channel, session)));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !service
+            .removed
+            .lock()
+            .unwrap()
+            .contains(&(channel, screen_identity(session))),
+        "valid session screen publisher must stay during grace period"
+    );
+
+    // Still within grace period at t0 + 6s.
+    voice
+        .snapshot_at(&pool, &mut orphaned_since, t0 + Duration::from_secs(6))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !service
+            .removed
+            .lock()
+            .unwrap()
+            .contains(&(channel, screen_identity(session))),
+        "valid session screen publisher must stay before grace period expires"
+    );
+
+    // Main voice session returns at t0 + 8s: grace timer resets and participant stays sharing.
+    service.scenario.store(4, Ordering::Relaxed);
+    let reconnected = voice
+        .snapshot_at(&pool, &mut orphaned_since, t0 + Duration::from_secs(8))
+        .await
+        .unwrap();
+    assert!(orphaned_since.is_empty());
+    assert_eq!(
+        reconnected.rooms[0].participants,
+        vec![VoiceParticipant {
+            user: user.clone(),
+            microphone_muted: true,
+            deafened: true,
+            screen_sharing: true,
+        }]
+    );
+
+    // Voice drops again: fresh grace window starts at t0 + 9s.
+    service.scenario.store(5, Ordering::Relaxed);
+    voice
+        .snapshot_at(&pool, &mut orphaned_since, t0 + Duration::from_secs(9))
+        .await
+        .unwrap();
+    voice
+        .snapshot_at(&pool, &mut orphaned_since, t0 + Duration::from_secs(20))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !service
+            .removed
+            .lock()
+            .unwrap()
+            .contains(&(channel, screen_identity(session))),
+        "reconnected session must get a fresh grace window"
+    );
+
+    // After full grace period elapses, orphaned screen publisher is evicted.
+    voice
+        .snapshot_at(
+            &pool,
+            &mut orphaned_since,
+            t0 + Duration::from_secs(9) + ORPHANED_SCREEN_GRACE,
+        )
+        .await
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             if service
@@ -715,6 +793,102 @@ async fn native_screen_share_requires_voice_and_keeps_one_muted_participant() {
         }
     })
     .await
-    .expect("screen publisher must leave when its voice session leaves");
+    .expect("screen publisher must leave after grace period expires");
+    listener.abort();
+}
+
+#[tokio::test]
+async fn revoked_and_expired_orphaned_screen_publishers_evict_immediately() {
+    let directory = TempDir::new().unwrap();
+    let (_config, database) = database(&directory).await;
+    let pool = database.pool.clone();
+    let read_pool = database.read_pool.clone();
+    let (_token, session, _user) = user(&pool).await;
+    let channel = channels::list(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.kind == ChannelKind::Voice)
+        .unwrap()
+        .id;
+    let service = Arc::new(FakeRoomService {
+        channel,
+        sessions: [session, Uuid::nil()],
+        scenario: AtomicU8::new(5),
+        deafened: AtomicBool::new(false),
+        removed: Mutex::default(),
+    });
+    let fake = Router::new()
+        .route("/twirp/livekit.RoomService/{method}", post(room_service))
+        .with_state(service.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let listener = tokio::spawn(async { axum::serve(listener, fake).await.unwrap() });
+    let voice = Voice::new(&url, KEY.into(), SECRET.into()).unwrap();
+
+    // Valid orphaned screen enters grace period without eviction.
+    let mut orphaned_since = HashMap::new();
+    let t0 = Instant::now();
+    voice
+        .snapshot_at(&read_pool, &mut orphaned_since, t0)
+        .await
+        .unwrap();
+    assert!(orphaned_since.contains_key(&(channel, session)));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(service.removed.lock().unwrap().is_empty());
+
+    // Revoking the session in SQLite must evict screen:<session> on the very next tick (0s grace).
+    assert!(auth::revoke_session(&pool, session).await.unwrap());
+    voice
+        .snapshot_at(&read_pool, &mut orphaned_since, t0 + Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert!(!orphaned_since.contains_key(&(channel, session)));
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if service
+                .removed
+                .lock()
+                .unwrap()
+                .contains(&(channel, screen_identity(session)))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("revoked session screen publisher must be evicted immediately");
+
+    // Restore session and expire it: fresh map must also evict on the first tick (0s grace).
+    service.removed.lock().unwrap().clear();
+    sqlx::query(
+        "UPDATE sessions SET revoked_at = NULL, created_at = 0, expires_at = 1 WHERE id = ?",
+    )
+    .bind(session.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut fresh_orphans = HashMap::new();
+    voice
+        .snapshot_at(&read_pool, &mut fresh_orphans, t0)
+        .await
+        .unwrap();
+    assert!(fresh_orphans.is_empty());
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if service
+                .removed
+                .lock()
+                .unwrap()
+                .contains(&(channel, screen_identity(session)))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("expired session screen publisher must be evicted immediately");
     listener.abort();
 }

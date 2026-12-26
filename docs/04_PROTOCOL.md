@@ -107,7 +107,7 @@ JSON с полем `type`. Без query-параметров. Лимиты се�
 - WebView `main`: `desktop_bootstrap`, `set_devtools`, `open_devtools`, `open_chat_link`, `remember_session`, `forget_session`, `switch_server`, `background_info`, `set_voice_shortcuts`, `set_close_to_tray`, `set_tray_voice`, `notify_chat_message`, `system_idle`, `save_chat_image`, `app_version`, `check_update`, `download_update`, `install_update`.
 - WebView `main`, Windows: `pick_screen_share({ id })` открывает нативную панель и возвращает признак выбора. `start_screen_share({ id, token })` использует сохранённый в Rust выбор и JWT экрана, ожидание завершается вместе с публикацией. `stop_screen_share({ id })` отменяет выбор или закрывает публикацию. Идентификатор относится к одной попытке запуска. Пиксели, системные дескрипторы и PCM не проходят через IPC.
 
-- События Tauri → WebView: `xeoncraft://toggle-microphone`, `xeoncraft://toggle-deafen`, `xeoncraft://leave-voice`, `xeoncraft://check-updates`, `xeoncraft://update-progress`.
+- События Tauri → WebView: `xeoncraft://toggle-microphone`, `xeoncraft://toggle-deafen`, `xeoncraft://leave-voice`, `xeoncraft://check-updates`, `xeoncraft://update-progress`, `xeoncraft://screen-share-notice` (`ScreenShareNotice { id, message }`).
 
 Команда `open_chat_link({ url })` передаёт системному браузеру адрес HTTP(S) с хостом и без логина или пароля. Навигация WebView остаётся локальной.
 

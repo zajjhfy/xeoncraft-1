@@ -52,10 +52,18 @@ impl Runtime {
 }
 
 #[cfg(windows)]
+pub(crate) fn stop_screen_share_all(app: &AppHandle) {
+    if let Some(sharing) = app.try_state::<crate::screen_share::Sharing>() {
+        sharing.stop_all();
+    }
+}
+
+#[cfg(windows)]
 #[tauri::command]
 async fn start_screen_share(
     id: String,
     token: String,
+    app: AppHandle,
     runtime: State<'_, Runtime>,
     sharing: State<'_, crate::screen_share::Sharing>,
 ) -> Result<(), &'static str> {
@@ -69,7 +77,7 @@ async fn start_screen_share(
                 .map(|settings| settings.server.origin.clone())
         })
         .ok_or("Сервер для демонстрации недоступен.")?;
-    sharing.start(id, origin, token).await
+    sharing.start(id, origin, token, app).await
 }
 
 #[tauri::command]
@@ -248,6 +256,8 @@ fn replace_inspected_view(
         .clone();
     webview.close().map_err(|_| NativeError::Window)?;
     background::clear_tray_voice(app);
+    #[cfg(windows)]
+    stop_screen_share_all(app);
     state.devtools_enabled = enabled;
     state.resumed_session = Some(ResumedSession { token });
     drop(state);
@@ -469,6 +479,8 @@ fn transition(
     }
     if previous == Some(MAIN) {
         background::clear_tray_voice(app);
+        #[cfg(windows)]
+        stop_screen_share_all(app);
     }
     window.show().map_err(|_| NativeError::Window)?;
     let _ = view.set_focus();
@@ -578,8 +590,14 @@ pub fn run() {
             #[cfg(windows)]
             crate::screen_share::stop_screen_share,
         ])
-        .run(tauri::generate_context!())
-        .expect("run Xeoncraft desktop");
+        .build(tauri::generate_context!())
+        .expect("build Xeoncraft desktop")
+        .run(|_app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                #[cfg(windows)]
+                stop_screen_share_all(_app);
+            }
+        });
 }
 
 #[cfg(test)]

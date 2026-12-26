@@ -21,6 +21,16 @@ const EDGE: u32 = rgb(43, 53, 45);
 const TEXT: u32 = rgb(242, 245, 239);
 const MUTED: u32 = rgb(165, 176, 165);
 const ACCENT: u32 = rgb(208, 247, 137);
+const EXCLUDED_WINDOW_CLASSES: &[&str] = &[
+    "Windows.UI.Core.CoreWindow",
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "DummyDWMListenerWindow",
+    "EdgeUiInputTopWndClass",
+    "Button",
+];
 const WINDOWS: u16 = 101;
 const MONITORS: u16 = 102;
 const SOURCES: u16 = 103;
@@ -209,6 +219,149 @@ fn fit(area: RECT, width: i32, height: i32) -> RECT {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WindowCandidate {
+    title: String,
+    class_name: String,
+    visible: bool,
+    cloaked: bool,
+    is_child: bool,
+    is_tool_window: bool,
+    is_app_window: bool,
+    has_owner: bool,
+    root_owner_visible: bool,
+    is_root_owner_popup: bool,
+    is_iconic: bool,
+    width: i32,
+    height: i32,
+    is_picker: bool,
+}
+
+fn is_capturable_window(window: &WindowCandidate) -> bool {
+    if window.title.trim().is_empty()
+        || window.is_picker
+        || !window.visible
+        || window.cloaked
+        || window.is_child
+        || EXCLUDED_WINDOW_CLASSES.contains(&window.class_name.as_str())
+    {
+        return false;
+    }
+    if window.is_tool_window && !window.is_app_window {
+        return false;
+    }
+    if window.has_owner
+        && !window.is_app_window
+        && (window.root_owner_visible || !window.is_root_owner_popup)
+    {
+        return false;
+    }
+    window.is_iconic || (window.width > 0 && window.height > 0)
+}
+
+unsafe fn window_class_name(hwnd: HWND) -> String {
+    let mut buffer = [0u16; 256];
+    let len = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if len <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buffer[..len as usize])
+}
+
+unsafe fn last_active_visible_popup(root_owner: HWND) -> HWND {
+    let mut walk = root_owner;
+    for _ in 0..32 {
+        let next = unsafe { GetLastActivePopup(walk) };
+        if next.is_null() || next == walk {
+            return next;
+        }
+        walk = next;
+        if unsafe { IsWindowVisible(walk) } != 0 {
+            return walk;
+        }
+    }
+    walk
+}
+
+unsafe fn inspect_window(hwnd: HWND, title: String, picker_hwnd: Option<HWND>) -> WindowCandidate {
+    let class_name = unsafe { window_class_name(hwnd) };
+    let visible = unsafe { IsWindowVisible(hwnd) } != 0;
+    let mut cloaked_value: u32 = 0;
+    let cloaked_hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as _,
+            (&raw mut cloaked_value).cast(),
+            size_of::<u32>() as _,
+        )
+    };
+    let cloaked = cloaked_hr >= 0 && cloaked_value != 0;
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+    let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    let is_child = (style & WS_CHILD) != 0;
+    let is_tool_window = (ex_style & WS_EX_TOOLWINDOW) != 0;
+    let is_app_window = (ex_style & WS_EX_APPWINDOW) != 0;
+    let owner = unsafe { GetWindow(hwnd, GW_OWNER) };
+    let has_owner = !owner.is_null();
+    let (root_owner_visible, is_root_owner_popup) = if has_owner {
+        let root_owner = unsafe { GetAncestor(hwnd, GA_ROOTOWNER) };
+        let root_owner = if root_owner.is_null() {
+            owner
+        } else {
+            root_owner
+        };
+        let visible_root = !root_owner.is_null() && unsafe { IsWindowVisible(root_owner) } != 0;
+        let popup = if root_owner.is_null() {
+            null_mut()
+        } else {
+            unsafe { last_active_visible_popup(root_owner) }
+        };
+        (visible_root, popup == hwnd)
+    } else {
+        (false, false)
+    };
+    let is_iconic = unsafe { IsIconic(hwnd) } != 0;
+    let (width, height) = if is_iconic {
+        (0, 0)
+    } else {
+        let mut rect = RECT::default();
+        let hr = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as _,
+                (&raw mut rect).cast(),
+                size_of::<RECT>() as _,
+            )
+        };
+        let ok = if hr >= 0 {
+            true
+        } else {
+            unsafe { GetWindowRect(hwnd, &mut rect) != 0 }
+        };
+        if ok {
+            (rect.right - rect.left, rect.bottom - rect.top)
+        } else {
+            (0, 0)
+        }
+    };
+    WindowCandidate {
+        title,
+        class_name,
+        visible,
+        cloaked,
+        is_child,
+        is_tool_window,
+        is_app_window,
+        has_owner,
+        root_owner_visible,
+        is_root_owner_popup,
+        is_iconic,
+        width,
+        height,
+        is_picker: picker_hwnd == Some(hwnd),
+    }
+}
+
 pub(super) fn pick(
     owner: usize,
     cancel: watch::Receiver<bool>,
@@ -219,7 +372,9 @@ pub(super) fn pick(
         .into_iter()
         .filter_map(|window| {
             let name = window.title().ok()?;
-            (!name.trim().is_empty()).then_some(Entry {
+            let candidate = unsafe { inspect_window(window.as_raw_hwnd(), name.clone(), None) };
+            is_capturable_window(&candidate).then_some(())?;
+            Some(Entry {
                 source: Source::Window {
                     window,
                     pid: window.process_id().ok()?,
@@ -719,5 +874,178 @@ unsafe extern "system" fn window_proc(
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_window() -> WindowCandidate {
+        WindowCandidate {
+            title: "Firefox".to_owned(),
+            class_name: "MozillaWindowClass".to_owned(),
+            visible: true,
+            cloaked: false,
+            is_child: false,
+            is_tool_window: false,
+            is_app_window: false,
+            has_owner: false,
+            root_owner_visible: false,
+            is_root_owner_popup: false,
+            is_iconic: false,
+            width: 1280,
+            height: 720,
+            is_picker: false,
+        }
+    }
+
+    #[test]
+    fn filters_cloaked_and_core_window_uwp_duplicates() {
+        let cloaked_settings = WindowCandidate {
+            title: "Настройки".to_owned(),
+            class_name: "ApplicationFrameWindow".to_owned(),
+            cloaked: true,
+            ..base_window()
+        };
+        assert!(!is_capturable_window(&cloaked_settings));
+
+        let cloaked_text_input = WindowCandidate {
+            title: "Интерфейс ввода Windows".to_owned(),
+            class_name: "Windows.UI.Core.CoreWindow".to_owned(),
+            cloaked: true,
+            ..base_window()
+        };
+        assert!(!is_capturable_window(&cloaked_text_input));
+
+        let open_uwp_frame = WindowCandidate {
+            title: "Настройки".to_owned(),
+            class_name: "ApplicationFrameWindow".to_owned(),
+            ..base_window()
+        };
+        assert!(is_capturable_window(&open_uwp_frame));
+
+        let open_uwp_core = WindowCandidate {
+            title: "Настройки".to_owned(),
+            class_name: "Windows.UI.Core.CoreWindow".to_owned(),
+            ..base_window()
+        };
+        assert!(!is_capturable_window(&open_uwp_core));
+
+        let open_calc = WindowCandidate {
+            title: "Калькулятор".to_owned(),
+            class_name: "ApplicationFrameWindow".to_owned(),
+            ..base_window()
+        };
+        assert!(is_capturable_window(&open_calc));
+    }
+
+    #[test]
+    fn keeps_regular_and_minimized_user_windows_and_rejects_shell_and_picker() {
+        for (title, class_name) in [
+            ("Google Chrome", "Chrome_WidgetWin_1"),
+            ("Visual Studio Code", "Chrome_WidgetWin_1"),
+            ("Counter-Strike 2", "SDL_app"),
+            ("VLC", "Qt5QWindowIcon"),
+        ] {
+            let candidate = WindowCandidate {
+                title: title.to_owned(),
+                class_name: class_name.to_owned(),
+                ..base_window()
+            };
+            assert!(is_capturable_window(&candidate), "expected {title} kept");
+        }
+
+        let minimized = WindowCandidate {
+            title: "Discord".to_owned(),
+            is_iconic: true,
+            width: 0,
+            height: 0,
+            ..base_window()
+        };
+        assert!(is_capturable_window(&minimized));
+
+        for shell_class in [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "DummyDWMListenerWindow",
+            "EdgeUiInputTopWndClass",
+            "Button",
+        ] {
+            let candidate = WindowCandidate {
+                class_name: shell_class.to_owned(),
+                ..base_window()
+            };
+            assert!(
+                !is_capturable_window(&candidate),
+                "expected {shell_class} rejected"
+            );
+        }
+
+        assert!(!is_capturable_window(&WindowCandidate {
+            is_picker: true,
+            ..base_window()
+        }));
+        assert!(!is_capturable_window(&WindowCandidate {
+            title: "   ".to_owned(),
+            ..base_window()
+        }));
+        assert!(!is_capturable_window(&WindowCandidate {
+            visible: false,
+            ..base_window()
+        }));
+        assert!(!is_capturable_window(&WindowCandidate {
+            is_child: true,
+            ..base_window()
+        }));
+        assert!(!is_capturable_window(&WindowCandidate {
+            width: 0,
+            height: 0,
+            ..base_window()
+        }));
+    }
+
+    #[test]
+    fn enforces_alt_tab_tool_and_owner_rules() {
+        assert!(!is_capturable_window(&WindowCandidate {
+            is_tool_window: true,
+            ..base_window()
+        }));
+        assert!(is_capturable_window(&WindowCandidate {
+            is_tool_window: true,
+            is_app_window: true,
+            ..base_window()
+        }));
+
+        // Owned dialog of a visible parent window is excluded unless WS_EX_APPWINDOW is set.
+        assert!(!is_capturable_window(&WindowCandidate {
+            has_owner: true,
+            root_owner_visible: true,
+            is_root_owner_popup: true,
+            ..base_window()
+        }));
+        assert!(is_capturable_window(&WindowCandidate {
+            has_owner: true,
+            root_owner_visible: true,
+            is_root_owner_popup: false,
+            is_app_window: true,
+            ..base_window()
+        }));
+
+        // Owned main window whose root owner is hidden is kept if it is the active visible popup.
+        assert!(is_capturable_window(&WindowCandidate {
+            has_owner: true,
+            root_owner_visible: false,
+            is_root_owner_popup: true,
+            ..base_window()
+        }));
+        assert!(!is_capturable_window(&WindowCandidate {
+            has_owner: true,
+            root_owner_visible: false,
+            is_root_owner_popup: false,
+            ..base_window()
+        }));
     }
 }

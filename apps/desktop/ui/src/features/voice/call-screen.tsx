@@ -409,6 +409,7 @@ export function VoiceCallScreen({
     screenSharing,
     screenShareBusy,
     screenShareError,
+    screenShareNotice,
     screenSharingUserIds,
     screenShares,
   } = callView;
@@ -603,7 +604,7 @@ export function VoiceCallScreen({
       </header>
 
       <div className="chat-panel-body voice-call-body">
-        {(playbackBlocked || screenShareError) && (
+        {(playbackBlocked || screenShareError || screenShareNotice) && (
           <div className="voice-call-banners">
             {connected && playbackBlocked && (
               <div className="notice voice-call-banner" role="status">
@@ -612,6 +613,9 @@ export function VoiceCallScreen({
                   Разрешить звук
                 </Button>
               </div>
+            )}
+            {screenShareNotice && (
+              <p className="notice voice-call-banner" role="status">{screenShareNotice}</p>
             )}
             {screenShareError && (
               <p className="error voice-call-banner" role="alert">{screenShareError}</p>

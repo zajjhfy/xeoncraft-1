@@ -480,7 +480,7 @@ export function VoiceCallStatus({ voice, channels, disabled, viewingCall, onOpen
   const { call, callView } = voice;
   const {
     phase, pingMs, playbackBlocked, noiseSuppression, audio,
-    screenSharing, screenShareBusy, screenShareError,
+    screenSharing, screenShareBusy, screenShareError, screenShareNotice,
   } = callView;
   const [noiseMenu, setNoiseMenu] = useState<{ anchor: HTMLElement; trigger: HTMLButtonElement } | null>(null);
   const closeNoiseMenu = useCallback(() => setNoiseMenu(null), []);
@@ -567,6 +567,9 @@ export function VoiceCallStatus({ voice, channels, disabled, viewingCall, onOpen
       )}
       {connected && playbackBlocked && (
         <Button variant="ghost" className="voice-play" onClick={call.play}>Разрешить звук</Button>
+      )}
+      {screenShareNotice && !viewingCall && (
+        <p className="notice voice-call-inline-error" role="status">{screenShareNotice}</p>
       )}
       {screenShareError && !viewingCall && (
         <p className="error voice-call-inline-error" role="alert">{screenShareError}</p>

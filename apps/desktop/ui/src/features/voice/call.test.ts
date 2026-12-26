@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpError, publishVoiceDeafened, screenShareToken, voiceToken } from "../../api/client";
-import { pickScreenShare, startScreenShare, stopScreenShare, supportsNativeScreenShare } from "../../native/desktop";
+import {
+  onScreenShareNotice, pickScreenShare, startScreenShare, stopScreenShare, supportsNativeScreenShare,
+} from "../../native/desktop";
 import type { SoundEffect } from "../sound-effects";
 import { VoiceCall, connectionPingMs, selectedIcePair } from "./call";
 
@@ -211,6 +213,7 @@ vi.mock("../../api/client", async (original) => {
 });
 
 vi.mock("../../native/desktop", () => ({
+  onScreenShareNotice: vi.fn(),
   pickScreenShare: vi.fn(), startScreenShare: vi.fn(), stopScreenShare: vi.fn(),
   supportsNativeScreenShare: vi.fn(() => false),
 }));
@@ -219,6 +222,7 @@ const profile = { origin: "https://server.example", server_id: "fixture" };
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(onScreenShareNotice).mockResolvedValue(() => undefined);
   fake.microphone.isMuted = false;
   fake.microphone.mute.mockImplementation(async () => { fake.microphone.isMuted = true; });
   fake.microphone.unmute.mockImplementation(async () => { fake.microphone.isMuted = false; });
@@ -775,6 +779,47 @@ describe("voice call", () => {
     await sharing;
     expect(stopScreenShare).toHaveBeenCalledWith(vi.mocked(startScreenShare).mock.calls[0][0]);
     expect(call.getView().screenShares).toHaveLength(0);
+  });
+
+  it("subscribes to native screen share notices before start, filters by share id, and clears on stop", async () => {
+    vi.mocked(supportsNativeScreenShare).mockReturnValue(true);
+    vi.mocked(pickScreenShare).mockResolvedValue(true);
+    vi.mocked(screenShareToken).mockResolvedValue({ token: "screen-token", expires_at: "2030-01-01T00:00:00Z" });
+    const order: string[] = [];
+    let emitNotice!: (notice: { id: string; message: string }) => void;
+    const unlisten = vi.fn();
+    vi.mocked(onScreenShareNotice).mockImplementation(async (listener) => {
+      order.push("listen");
+      emitNotice = listener;
+      return unlisten;
+    });
+    let finish!: () => void;
+    vi.mocked(startScreenShare).mockImplementation(() => {
+      order.push("start");
+      return new Promise<void>((resolve) => { finish = resolve; });
+    });
+    vi.mocked(stopScreenShare).mockImplementation(async () => { finish(); });
+
+    const call = new VoiceCall(profile, "session", vi.fn(), undefined, "self-user");
+    await call.join("room");
+
+    const sharing = call.toggleScreenShare();
+    await vi.waitFor(() => expect(startScreenShare).toHaveBeenCalledTimes(1));
+    expect(order).toEqual(["listen", "start"]);
+
+    const activeId = vi.mocked(startScreenShare).mock.calls[0][0];
+    emitNotice({ id: "other-share", message: "Чужое уведомление" });
+    expect(call.getView().screenShareNotice).toBeUndefined();
+
+    emitNotice({ id: activeId, message: "Захват звука не поддерживается." });
+    expect(call.getView().screenShareNotice).toBe("Захват звука не поддерживается.");
+
+    await call.setScreenShareEnabled(false);
+    await sharing;
+    expect(unlisten).toHaveBeenCalledTimes(1);
+    expect(call.getView().screenShareNotice).toBeUndefined();
+
+    await call.leave();
   });
 
   it("clears screen share state and detaches videos on UI stop failure, local unpublish, participant disconnect, and room disconnect", async () => {

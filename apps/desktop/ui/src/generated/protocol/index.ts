@@ -151,3 +151,7 @@ export type UpdateCheckResult = { current_version: string, available: UpdateInfo
 export type UpdateStage = "downloading" | "installing";
 
 export type UpdateProgress = { stage: UpdateStage, downloaded_bytes: number, total_bytes: number | null, percent: number | null, };
+
+export const SCREEN_SHARE_NOTICE_EVENT = "xeoncraft://screen-share-notice";
+
+export type ScreenShareNotice = { id: string, message: string, };

@@ -7,7 +7,9 @@ import type {
 } from "livekit-client";
 import { HttpError, publishVoiceDeafened, screenShareToken, voiceToken } from "../../api/client";
 import type { ServerProfile } from "../../generated/protocol";
-import { pickScreenShare, startScreenShare, stopScreenShare, supportsNativeScreenShare } from "../../native/desktop";
+import {
+  onScreenShareNotice, pickScreenShare, startScreenShare, stopScreenShare, supportsNativeScreenShare,
+} from "../../native/desktop";
 import type { SoundPlayer } from "../sound-effects";
 import {
   audioDeviceChoices, canMixRemoteAudio, canSelectAudioOutput, DEFAULT_AUDIO_DEVICE, defaultStreamAudio, defaultVolumes,
@@ -58,6 +60,7 @@ type CallView = {
   screenSharing: boolean;
   screenShareBusy: boolean;
   screenShareError?: string;
+  screenShareNotice?: string;
   screenSharingUserIds: ReadonlySet<string>;
   screenShares: readonly ScreenShareStream[];
 };
@@ -85,6 +88,7 @@ type Call = {
   streamAudio: Map<string, StreamAudioSettings>;
   screenShareBusy: boolean;
   screenShareError?: string;
+  screenShareNotice?: string;
   nativeScreenShare?: { id: string; publishing: boolean };
 };
 
@@ -562,6 +566,7 @@ export class VoiceCall {
         }
         if (publication?.source === Track.Source.ScreenShare) {
           call.screenShareError = undefined;
+          call.screenShareNotice = undefined;
           this.stopLocalScreenShareAudio(call);
         }
         if (call.connected) this.syncRoomState(call, true);
@@ -799,7 +804,13 @@ export class VoiceCall {
     }
     call.screenShareBusy = true;
     call.screenShareError = undefined;
-    this.update({ ...this.view, screenShareBusy: true, screenShareError: undefined });
+    call.screenShareNotice = undefined;
+    this.update({
+      ...this.view,
+      screenShareBusy: true,
+      screenShareError: undefined,
+      screenShareNotice: undefined,
+    });
     try {
       if (enabled) {
         if (!navigator.mediaDevices?.getDisplayMedia) {
@@ -842,12 +853,20 @@ export class VoiceCall {
     call.nativeScreenShare = share;
     call.screenShareBusy = true;
     call.screenShareError = undefined;
+    call.screenShareNotice = undefined;
     this.syncRoomState(call);
+    let unlistenNotice: (() => void) | undefined;
     try {
       if (!await pickScreenShare(share.id)) return;
       const { signal } = call.scope;
       signal.throwIfAborted();
       const grant = await screenShareToken(this.profile, this.token, call.channelId, signal);
+      signal.throwIfAborted();
+      unlistenNotice = await onScreenShareNotice((notice) => {
+        if (notice.id !== share.id || call.scope.signal.aborted || this.current !== call) return;
+        call.screenShareNotice = notice.message;
+        this.syncRoomState(call);
+      }).catch(() => undefined);
       signal.throwIfAborted();
       share.publishing = true;
       call.screenShareBusy = false;
@@ -860,9 +879,11 @@ export class VoiceCall {
         call.screenShareError = typeof error === "string" ? error : screenShareErrorMessage(error);
       }
     } finally {
+      unlistenNotice?.();
       await stopScreenShare(share.id).catch(() => undefined);
       call.nativeScreenShare = undefined;
       call.screenShareBusy = false;
+      call.screenShareNotice = undefined;
       if (!call.scope.signal.aborted) {
         if (this.view.phase === "connected") this.pruneEndedStreams(call);
         this.syncRemoteSubscriptions(call);
@@ -1132,6 +1153,7 @@ export class VoiceCall {
       detachVideoTrack(track);
       if (call.scope.signal.aborted || this.current !== call) return;
       call.screenShareError = undefined;
+      call.screenShareNotice = undefined;
       this.markLocalScreenShareStopped(call);
       this.syncRoomState(call, true);
       void this.stopLocalScreenShare(call).finally(() => {
@@ -1460,6 +1482,7 @@ export class VoiceCall {
       || this.view.screenSharing !== localScreenSharing
       || this.view.screenShareBusy !== call.screenShareBusy
       || this.view.screenShareError !== call.screenShareError
+      || this.view.screenShareNotice !== call.screenShareNotice
       || !sameStringSet(this.view.speakingUserIds, speakingUserIds)
       || !sameStringSet(this.view.screenSharingUserIds, screenSharingUserIds)
       || !sameRoomParticipants(this.view.roomParticipants, roomParticipants)
@@ -1473,6 +1496,7 @@ export class VoiceCall {
         screenSharing: localScreenSharing,
         screenShareBusy: call.screenShareBusy,
         screenShareError: call.screenShareError,
+        screenShareNotice: call.screenShareNotice,
         screenSharingUserIds,
         screenShares,
       });

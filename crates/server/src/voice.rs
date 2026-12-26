@@ -11,9 +11,9 @@ use protocol::{
 };
 use sqlx::SqlitePool;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     env,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     sync::watch,
@@ -24,6 +24,7 @@ use uuid::Uuid;
 const TOKEN_TTL: i64 = 120;
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const POLL_TIMEOUT: Duration = Duration::from_secs(5);
+const ORPHANED_SCREEN_GRACE: Duration = Duration::from_secs(12);
 
 #[derive(Clone)]
 pub struct Voice {
@@ -155,12 +156,17 @@ impl Voice {
             let mut timer = interval(POLL_INTERVAL);
             timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
             let mut last_available = None;
+            let mut orphaned_since = HashMap::new();
             loop {
                 tokio::select! {
                     () = output.closed() => break,
                     _ = timer.tick() => {}
                 }
-                let result = timeout(POLL_TIMEOUT, voice.snapshot(&pool)).await;
+                let result = timeout(
+                    POLL_TIMEOUT,
+                    voice.snapshot_at(&pool, &mut orphaned_since, Instant::now()),
+                )
+                .await;
                 let available = matches!(&result, Ok(Ok(_)));
                 if last_available != Some(available) {
                     if available {
@@ -187,7 +193,18 @@ impl Voice {
         snapshots
     }
 
+    #[cfg(test)]
     async fn snapshot(&self, pool: &SqlitePool) -> Result<VoiceSnapshot> {
+        self.snapshot_at(pool, &mut HashMap::new(), Instant::now())
+            .await
+    }
+
+    async fn snapshot_at(
+        &self,
+        pool: &SqlitePool,
+        orphaned_since: &mut HashMap<(Uuid, Uuid), Instant>,
+        now: Instant,
+    ) -> Result<VoiceSnapshot> {
         let channels: Vec<_> = channels::list(pool)
             .await?
             .into_iter()
@@ -206,6 +223,7 @@ impl Voice {
             .collect::<Vec<_>>();
         let users = auth::session_users(pool, &identities).await?;
         let mut evictions = Vec::new();
+        let mut current_orphans = HashSet::new();
         let rooms = channels
             .into_iter()
             .map(|channel_id| {
@@ -221,12 +239,20 @@ impl Voice {
                     .collect();
                 let mut sharing_sessions = HashSet::new();
                 for screen in sessions.iter().filter(|session| session.screen_only) {
-                    if voice_sessions.contains(&screen.id) && users.contains_key(&screen.id) {
+                    if !users.contains_key(&screen.id) {
+                        // Revoked, expired, or deleted sessions are evicted immediately (0s grace).
+                        evictions.push((channel_id, screen_identity(screen.id)));
+                    } else if voice_sessions.contains(&screen.id) {
                         if screen.screen_sharing {
                             sharing_sessions.insert(screen.id);
                         }
                     } else {
-                        evictions.push((channel_id, screen_identity(screen.id)));
+                        let key = (channel_id, screen.id);
+                        current_orphans.insert(key);
+                        let first_seen = *orphaned_since.entry(key).or_insert(now);
+                        if now.saturating_duration_since(first_seen) >= ORPHANED_SCREEN_GRACE {
+                            evictions.push((channel_id, screen_identity(screen.id)));
+                        }
                     }
                 }
                 for session in sessions.iter().filter(|session| !session.screen_only) {
@@ -256,6 +282,7 @@ impl Voice {
                 }
             })
             .collect();
+        orphaned_since.retain(|key, _| current_orphans.contains(key));
         for (channel_id, session_id) in evictions {
             self.evict_participant(channel_id, session_id);
         }

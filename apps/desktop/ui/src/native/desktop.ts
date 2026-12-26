@@ -1,10 +1,11 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  CHECK_UPDATES_EVENT, LEAVE_VOICE_EVENT, TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT, UPDATE_PROGRESS_EVENT,
+  CHECK_UPDATES_EVENT, LEAVE_VOICE_EVENT, SCREEN_SHARE_NOTICE_EVENT, TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT,
+  UPDATE_PROGRESS_EVENT,
 } from "../generated/protocol";
 import type {
-  BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, SetupInfo, TrayVoice,
+  BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, ScreenShareNotice, SetupInfo, TrayVoice,
   UpdateCheckResult, UpdateProgress, VoiceShortcuts,
 } from "../generated/protocol";
 
@@ -55,6 +56,12 @@ export const onUpdateProgress = (
   (event) => listener(event.payload),
   { target: { kind: "Webview", label } },
 );
+export const onScreenShareNotice = (listener: (notice: ScreenShareNotice) => void) =>
+  listen<ScreenShareNotice>(
+    SCREEN_SHARE_NOTICE_EVENT,
+    (event) => listener(event.payload),
+    { target: { kind: "Webview", label: "main" } },
+  );
 
 const messages: Record<NativeError, string> = {
   invalid_url: "Введите полный HTTPS-адрес сервера без пути и параметров.",

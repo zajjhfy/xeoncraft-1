@@ -10,7 +10,7 @@ use tokio::{
 };
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE},
+        Foundation::{CloseHandle, E_NOINTERFACE, E_NOTIMPL, ERROR_NOT_FOUND, HANDLE},
         Media::Audio::*,
         System::{
             Com::{
@@ -22,14 +22,62 @@ use windows::{
     },
     core::{HRESULT, IUnknown, Interface, PCWSTR, Ref, implement},
 };
+use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 
 const RATE: u32 = 48_000;
 const CHANNELS: u32 = 2;
 const FRAME_SAMPLES: usize = (RATE / 100 * CHANNELS) as usize;
+const MIN_PROCESS_LOOPBACK_BUILD: u32 = 20_348;
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    // GetVersionExW reports a compatibility-manifested version (9200 on Win10/11
+    // without a supportedOS manifest). RtlGetVersion returns the real OS build.
+    fn RtlGetVersion(version_information: *mut OSVERSIONINFOW) -> i32;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AudioError {
+    Unsupported,
+    DeviceInvalidated,
+    Failed,
+}
+
+fn os_build_number() -> Option<u32> {
+    let mut info = OSVERSIONINFOW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    let status = unsafe { RtlGetVersion(&raw mut info) };
+    (status == 0 && info.dwBuildNumber > 0).then_some(info.dwBuildNumber)
+}
+
+fn classify_activate_error(code: HRESULT, os_build: Option<u32>) -> AudioError {
+    if os_build.is_some_and(|build| build < MIN_PROCESS_LOOPBACK_BUILD) {
+        return AudioError::Unsupported;
+    }
+    if code == E_NOTIMPL || code == E_NOINTERFACE || code == HRESULT::from_win32(ERROR_NOT_FOUND.0)
+    {
+        return AudioError::Unsupported;
+    }
+    classify_runtime_error(code)
+}
+
+fn classify_runtime_error(code: HRESULT) -> AudioError {
+    if code == AUDCLNT_E_DEVICE_INVALIDATED || code == AUDCLNT_E_SERVICE_NOT_RUNNING {
+        AudioError::DeviceInvalidated
+    } else {
+        AudioError::Failed
+    }
+}
+
+pub(super) fn new_source() -> NativeAudioSource {
+    NativeAudioSource::new(AudioSourceOptions::default(), RATE, CHANNELS, 40)
+}
 
 pub(super) struct Capture {
-    pub output: NativeAudioSource,
     worker: JoinHandle<()>,
+    stopped: oneshot::Receiver<AudioError>,
 }
 
 impl Drop for Capture {
@@ -64,22 +112,27 @@ impl Target {
 }
 
 impl Capture {
-    pub async fn start(target: Target) -> Option<Self> {
+    pub async fn start(target: Target, source: NativeAudioSource) -> Result<Self, AudioError> {
+        if os_build_number().is_some_and(|build| build < MIN_PROCESS_LOOPBACK_BUILD) {
+            return Err(AudioError::Unsupported);
+        }
         let (tx, mut samples) = mpsc::channel(8);
         let (ready, is_ready) = oneshot::channel();
+        let (ended_tx, ended_rx) = oneshot::channel();
         std::thread::Builder::new()
             .name("screen-share-audio".into())
             .spawn(move || {
-                let _ = record(target.pid, target.mode, tx, ready);
+                record(target.pid, target.mode, tx, ready, ended_tx);
             })
-            .ok()?;
-        tokio::time::timeout(Duration::from_secs(2), is_ready)
-            .await
-            .ok()?
-            .ok()?;
-        let output = NativeAudioSource::new(AudioSourceOptions::default(), RATE, CHANNELS, 40);
-        let source = output.clone();
+            .map_err(|_| AudioError::Failed)?;
+        match tokio::time::timeout(Duration::from_secs(2), is_ready).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(error))) => return Err(error),
+            _ => return Err(AudioError::Failed),
+        }
+        let (stopped_tx, stopped) = oneshot::channel();
         let worker = tokio::spawn(async move {
+            let mut source_failed = false;
             while let Some(data) = samples.recv().await {
                 let frame = AudioFrame {
                     data: data.as_slice().into(),
@@ -88,11 +141,23 @@ impl Capture {
                     samples_per_channel: RATE / 100,
                 };
                 if source.capture_frame(&frame).await.is_err() {
+                    source_failed = true;
                     break;
                 }
             }
+            drop(samples);
+            let reason = if source_failed {
+                AudioError::Failed
+            } else {
+                ended_rx.await.unwrap_or(AudioError::Failed)
+            };
+            let _ = stopped_tx.send(reason);
         });
-        Some(Self { output, worker })
+        Ok(Self { worker, stopped })
+    }
+
+    pub async fn wait_stopped(&mut self) -> AudioError {
+        (&mut self.stopped).await.unwrap_or(AudioError::Failed)
     }
 }
 
@@ -177,11 +242,44 @@ fn record(
     pid: u32,
     mode: PROCESS_LOOPBACK_MODE,
     samples: mpsc::Sender<[i16; FRAME_SAMPLES]>,
-    ready: oneshot::Sender<()>,
-) -> windows::core::Result<()> {
+    ready: oneshot::Sender<Result<(), AudioError>>,
+    ended: oneshot::Sender<AudioError>,
+) {
+    let build = os_build_number();
+    let started = unsafe { start_client(pid, mode) };
+    let (_apartment, event, client, capture) = match started {
+        Ok(session) => session,
+        Err(error) => {
+            let _ = ready.send(Err(classify_activate_error(error.code(), build)));
+            return;
+        }
+    };
+    if ready.send(Ok(())).is_err() {
+        unsafe {
+            let _ = client.Stop();
+        }
+        return;
+    }
+    let packet_result = packets(&capture, &event, &samples);
+    unsafe {
+        let _ = client.Stop();
+    }
+    if !samples.is_closed() {
+        let reason = match packet_result {
+            Err(error) => classify_runtime_error(error.code()),
+            Ok(()) => AudioError::Failed,
+        };
+        let _ = ended.send(reason);
+    }
+}
+
+unsafe fn start_client(
+    pid: u32,
+    mode: PROCESS_LOOPBACK_MODE,
+) -> windows::core::Result<(Apartment, Event, IAudioClient, IAudioCaptureClient)> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let _apartment = Apartment;
+        let apartment = Apartment;
         let event = Event(CreateEventW(None, false, false, PCWSTR::null())?);
         let client = activate(pid, mode)?;
         let format = WAVEFORMATEX {
@@ -207,10 +305,7 @@ fn record(
         client.SetEventHandle(event.0)?;
         let capture: IAudioCaptureClient = client.GetService()?;
         client.Start()?;
-        if ready.send(()).is_ok() {
-            let _ = packets(&capture, &event, &samples);
-        }
-        client.Stop()
+        Ok((apartment, event, client, capture))
     }
 }
 
@@ -247,4 +342,65 @@ fn packets(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_activate_errors_by_build_and_hresult() {
+        assert_eq!(
+            classify_activate_error(HRESULT(0x80004005u32 as i32), Some(19_045)),
+            AudioError::Unsupported
+        );
+        assert_eq!(
+            classify_activate_error(E_NOTIMPL, Some(22_631)),
+            AudioError::Unsupported
+        );
+        assert_eq!(
+            classify_activate_error(E_NOINTERFACE, Some(22_631)),
+            AudioError::Unsupported
+        );
+        assert_eq!(
+            classify_activate_error(HRESULT::from_win32(ERROR_NOT_FOUND.0), Some(22_631)),
+            AudioError::Unsupported
+        );
+        assert_eq!(
+            classify_activate_error(AUDCLNT_E_DEVICE_INVALIDATED, Some(22_631)),
+            AudioError::DeviceInvalidated
+        );
+        assert_eq!(
+            classify_activate_error(AUDCLNT_E_SERVICE_NOT_RUNNING, Some(22_631)),
+            AudioError::DeviceInvalidated
+        );
+        assert_eq!(
+            classify_activate_error(HRESULT(0x80004005u32 as i32), Some(22_631)),
+            AudioError::Failed
+        );
+        assert_eq!(
+            classify_activate_error(HRESULT(0x80004005u32 as i32), None),
+            AudioError::Failed
+        );
+    }
+
+    #[test]
+    fn classifies_runtime_errors() {
+        assert_eq!(
+            classify_runtime_error(AUDCLNT_E_DEVICE_INVALIDATED),
+            AudioError::DeviceInvalidated
+        );
+        assert_eq!(
+            classify_runtime_error(AUDCLNT_E_SERVICE_NOT_RUNNING),
+            AudioError::DeviceInvalidated
+        );
+        assert_eq!(
+            classify_runtime_error(AUDCLNT_E_UNSUPPORTED_FORMAT),
+            AudioError::Failed
+        );
+        assert_eq!(
+            classify_runtime_error(HRESULT(0x80004005u32 as i32)),
+            AudioError::Failed
+        );
+    }
 }

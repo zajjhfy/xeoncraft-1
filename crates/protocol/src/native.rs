@@ -8,6 +8,7 @@ pub const TOGGLE_DEAFEN_EVENT: &str = "xeoncraft://toggle-deafen";
 pub const LEAVE_VOICE_EVENT: &str = "xeoncraft://leave-voice";
 pub const CHECK_UPDATES_EVENT: &str = "xeoncraft://check-updates";
 pub const UPDATE_PROGRESS_EVENT: &str = "xeoncraft://update-progress";
+pub const SCREEN_SHARE_NOTICE_EVENT: &str = "xeoncraft://screen-share-notice";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
@@ -115,4 +116,10 @@ pub struct UpdateProgress {
     #[ts(type = "number | null")]
     pub total_bytes: Option<u64>,
     pub percent: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ScreenShareNotice {
+    pub id: String,
+    pub message: String,
 }

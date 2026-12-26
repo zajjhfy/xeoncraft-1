@@ -392,19 +392,28 @@ fn emit_voice_action(app: &AppHandle, event: &str) {
 }
 
 pub(crate) fn window_event(window: &Window, event: &WindowEvent) {
-    if window.label() == SHELL
-        && let WindowEvent::CloseRequested { api, .. } = event
-        && let Some(background) = window.try_state::<Background>()
-        && background.tray.is_some()
-        && background
-            .close_to_tray
-            .lock()
-            .is_ok_and(|enabled| *enabled)
-        && window.hide().is_ok()
-    {
-        #[cfg(windows)]
-        set_webview_visibility(window, false);
-        api.prevent_close();
+    if window.label() != SHELL {
+        return;
+    }
+    match event {
+        WindowEvent::CloseRequested { api, .. }
+            if window.try_state::<Background>().is_some_and(|background| {
+                background.tray.is_some()
+                    && background
+                        .close_to_tray
+                        .lock()
+                        .is_ok_and(|enabled| *enabled)
+            }) && window.hide().is_ok() =>
+        {
+            #[cfg(windows)]
+            set_webview_visibility(window, false);
+            api.prevent_close();
+        }
+        WindowEvent::Destroyed => {
+            #[cfg(windows)]
+            crate::desktop::stop_screen_share_all(window.app_handle());
+        }
+        _ => {}
     }
 }
 
