@@ -301,14 +301,18 @@ jobs:
           if [[ "${COMPOSE_CHANGED}" == "true" ]]; then
             docker compose run --rm --no-deps -T caddy caddy validate --config /etc/xeoncraft-deploy/Caddyfile --adapter caddyfile
             docker compose up -d --no-deps caddy
-            docker compose up -d --no-deps livekit
           elif [[ "${CADDY_CHANGED}" == "true" ]]; then
             docker compose exec -T caddy caddy validate --config /etc/xeoncraft-deploy/Caddyfile --adapter caddyfile
+          fi
+          # Compose may reuse the running Caddy container with its old in-memory routes.
+          if [[ "${CADDY_CHANGED}" == "true" ]]; then
             docker compose exec -T caddy caddy reload --config /etc/xeoncraft-deploy/Caddyfile --adapter caddyfile
           fi
 
           if [[ "${LIVEKIT_CHANGED}" == "true" ]]; then
             docker compose up -d --no-deps --force-recreate livekit
+          elif [[ "${COMPOSE_CHANGED}" == "true" ]]; then
+            docker compose up -d --no-deps livekit
           fi
           EOF
       - name: Verify public server readiness
