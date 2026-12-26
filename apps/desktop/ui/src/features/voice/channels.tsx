@@ -1,6 +1,6 @@
 import {
   AudioLines, Check, ChevronDown, ChevronUp, Headphones, HeadphoneOff, Mic, MicOff,
-  PhoneOff, Plus, ScreenShare, ScreenShareOff, Settings, Signal, Volume2,
+  PhoneOff, Plus, Rss, ScreenShare, ScreenShareOff, Settings, Volume2,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatConnection } from "../../api/realtime";
@@ -498,6 +498,16 @@ const noiseShortLabels: Record<NoiseSuppressionMode, string> = {
   off: "Выкл",
 };
 
+export function voiceStatusText(phase: VoiceRooms["callView"]["phase"]): string {
+  switch (phase) {
+    case "connected": return "Голосовая связь подключена";
+    case "joining": return "Подключение…";
+    case "reconnecting": return "Переподключение…";
+    case "leaving": return "Отключение…";
+    case "idle": return "";
+  }
+}
+
 export function pingQuality(connected: boolean, pingMs: number | undefined): "good" | "fair" | "poor" | "pending" {
   if (!connected || pingMs === undefined) return "pending";
   if (pingMs < 80) return "good";
@@ -620,6 +630,11 @@ export function VoiceCallStatus({ voice, channels, disabled, viewingCall, onOpen
   const name = channels.find(({ id }) => id === callView.channelId)?.name;
   const connected = phase === "connected";
   const quality = pingQuality(connected, pingMs);
+  const statusQuality = connected
+    ? (pingMs === undefined ? "good" : quality)
+    : phase === "reconnecting"
+      ? "fair"
+      : "pending";
   const pingText = connected && pingMs !== undefined ? `${pingMs} мс` : "— мс";
   const pingLabel = connected && pingMs !== undefined
     ? `Пинг: ${pingMs} мс`
@@ -634,47 +649,37 @@ export function VoiceCallStatus({ voice, channels, disabled, viewingCall, onOpen
 
   return (
     <section className="voice-call" aria-label="Голос">
-      <div className="voice-call-heading">
-        <span className="presence-dot" data-active={connected} aria-hidden="true" />
-        <strong className="truncate" title={name}>{name}</strong>
-        <Button
-          variant="ghost" className="voice-leave" aria-label="Отключиться"
-          title="Отключиться"
-          disabled={disabled || phase === "leaving"} onClick={call.leave}
-        >
-          <PhoneOff size={13} aria-hidden="true" />
-        </Button>
-      </div>
-      <div className="voice-call-controls">
-        <span
-          className="voice-ping"
-          data-quality={quality}
-          role="status"
-          title={pingLabel}
-          aria-label={pingLabel}
-        >
-          <Signal size={13} aria-hidden="true" />
-          <span>{pingText}</span>
-        </span>
-        <div className="voice-call-quick-actions">
-          <button
-            type="button"
-            className="voice-screen-trigger"
-            data-active={screenSharing ? "true" : undefined}
-            aria-pressed={screenSharing}
-            aria-label={screenShareLabel}
-            title={screenShareLabel}
-            disabled={disabled || !connected || screenShareBusy}
-            onClick={() => { void call.toggleScreenShare(); }}
+      <div className="voice-call-top">
+        <div className="voice-call-status-block">
+          <div
+            className="voice-call-state"
+            data-quality={statusQuality}
+            role="status"
+            title={pingLabel}
+            aria-label={pingLabel}
           >
-            {screenSharing
-              ? <ScreenShareOff size={13} aria-hidden="true" />
-              : <ScreenShare size={13} aria-hidden="true" />}
-          </button>
+            <Rss size={15} className="voice-call-signal" aria-hidden="true" />
+            <span className="voice-call-state-text">{voiceStatusText(phase)}</span>
+          </div>
           <button
             type="button"
-            className="voice-noise-trigger"
+            className="voice-call-channel"
+            disabled={disabled}
+            onClick={onOpenCallScreen}
+            title={name}
+          >
+            <span className="truncate">{name}</span>
+            {connected && pingMs !== undefined && (
+              <span className="voice-call-ping-inline">· {pingText}</span>
+            )}
+          </button>
+        </div>
+        <div className="voice-call-top-actions">
+          <button
+            type="button"
+            className="voice-call-icon-btn voice-noise-trigger"
             data-active={noiseSuppression !== "off" ? "true" : undefined}
+            data-open={connected && noiseMenu !== null ? "true" : undefined}
             aria-label={`Шумоподавление: ${currentNoiseLabel}`}
             title={`Шумоподавление: ${currentNoiseLabel}`}
             aria-haspopup="dialog"
@@ -685,19 +690,50 @@ export function VoiceCallStatus({ voice, channels, disabled, viewingCall, onOpen
               setNoiseMenu((current) => (current ? null : { anchor: trigger, trigger }));
             }}
           >
-            <AudioLines size={13} aria-hidden="true" />
-            <span>{noiseShortLabels[noiseSuppression]}</span>
-            <ChevronUp size={11} aria-hidden="true" />
+            <span
+              className="voice-noise-icon"
+              data-off={noiseSuppression === "off" ? "true" : undefined}
+              aria-hidden="true"
+            >
+              <AudioLines size={16} />
+            </span>
           </button>
+          <Button
+            variant="ghost"
+            className="voice-call-icon-btn voice-leave"
+            aria-label="Отключиться"
+            title="Отключиться"
+            disabled={disabled || phase === "leaving"}
+            onClick={call.leave}
+          >
+            <PhoneOff size={16} aria-hidden="true" />
+          </Button>
         </div>
       </div>
+      <div className="voice-call-actions">
+        <button
+          type="button"
+          className="voice-call-tile-btn voice-screen-trigger"
+          data-active={screenSharing ? "true" : undefined}
+          aria-pressed={screenSharing}
+          aria-label={screenShareLabel}
+          title={screenShareLabel}
+          disabled={disabled || !connected || screenShareBusy}
+          onClick={() => { void call.toggleScreenShare(); }}
+        >
+          {screenSharing
+            ? <ScreenShareOff size={16} aria-hidden="true" />
+            : <ScreenShare size={16} aria-hidden="true" />}
+          <span className="truncate">{screenSharing ? "Остановить экран" : "Демонстрация экрана"}</span>
+        </button>
+      </div>
       {watchingInBackground && (
-        <Button variant="ghost" className="voice-play" disabled={disabled} onClick={onOpenCallScreen}>
+        <Button variant="ghost" className="voice-play voice-call-banner-btn" disabled={disabled} onClick={onOpenCallScreen}>
           К просмотру стрима
         </Button>
       )}
       {connected && playbackBlocked && (
-        <Button variant="ghost" className="voice-play" onClick={call.play}>Разрешить звук</Button>
+        <Button variant="ghost" className="voice-play voice-call-banner-btn" onClick={call.play}>Разрешить звук</Button>
       )}
       {screenShareNotice && !viewingCall && (
         <p className="notice voice-call-inline-error" role="status">{screenShareNotice}</p>

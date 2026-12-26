@@ -127,7 +127,8 @@ export function AudioControls({
             onChange={(event) => call.setVolume(kind, event.currentTarget.valueAsNumber)} />
         </label>
       ))}
-      <fieldset className="settings-options" aria-label="Шумоподавление микрофона">
+      <fieldset className="field settings-options" aria-labelledby="voice-noise-suppression-heading">
+        <span id="voice-noise-suppression-heading">Шумоподавление</span>
         <div className="settings-option-row">
           {[...noiseSuppressionModes].reverse().map(({ value, label }) => (
             <Button key={value} variant="ghost" title={label} aria-pressed={noiseSuppression === value}

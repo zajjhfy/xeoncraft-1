@@ -1,6 +1,6 @@
 import {
-  HeadphoneOff, Headphones, LayoutGrid, Maximize2, Mic, MicOff, Minimize2,
-  PhoneOff, ScreenShare, ScreenShareOff, Volume2, VolumeX, X,
+  EyeOff, HeadphoneOff, Headphones, LayoutGrid, Maximize2, Mic, MicOff, Minimize2,
+  PhoneOff, ScreenShare, ScreenShareOff, Volume2, VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -283,7 +283,7 @@ function StreamControls({ stream, call, disabled, onStop }: {
       {(!stream.isLocal || stream.isNativePreview) && (
         <button type="button" className="voice-stream-action" aria-label={stopLabel} title={stopLabel}
           disabled={disabled} onClick={onStop}>
-          <X size={15} aria-hidden="true" />
+          <EyeOff size={15} aria-hidden="true" />
         </button>
       )}
     </>
