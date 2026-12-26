@@ -1190,9 +1190,11 @@ describe("voice call", () => {
     const sounds = {
       play: vi.fn<(effect: SoundEffect) => Promise<boolean>>(async () => true),
       setOutputDevice: vi.fn<(deviceId: string) => void>(),
+      setOutputVolume: vi.fn<(percent: number) => void>(),
     };
     const storage = new Map<string, string>([
       ["xeoncraft.voice.devices", JSON.stringify({ input: "default", output: "out-1" })],
+      ["xeoncraft.voice.volumes", JSON.stringify({ microphone: 80, output: 45 })],
     ]);
     vi.stubGlobal("localStorage", {
       getItem: (key: string) => storage.get(key) ?? null,
@@ -1201,6 +1203,14 @@ describe("voice call", () => {
 
     const call = new VoiceCall(profile, "session", vi.fn(), sounds, "self-user");
     expect(sounds.setOutputDevice).toHaveBeenCalledWith("out-1");
+    expect(sounds.setOutputVolume).toHaveBeenCalledWith(45);
+    expect(sounds.play).not.toHaveBeenCalled();
+
+    sounds.setOutputVolume.mockClear();
+    call.setVolume("microphone", 60);
+    expect(sounds.setOutputVolume).not.toHaveBeenCalled();
+    call.setVolume("output", 70);
+    expect(sounds.setOutputVolume).toHaveBeenCalledExactlyOnceWith(70);
     expect(sounds.play).not.toHaveBeenCalled();
 
     call.toggleMute();
@@ -1258,5 +1268,194 @@ describe("voice call", () => {
     await call.join("room");
     await call.leave();
     expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["user_join", "voice_disconnect"]);
+  });
+
+  it("plays screen share sounds for native/browser shares, watching, remote endings, and viewers", async () => {
+    const sounds = {
+      play: vi.fn<(effect: SoundEffect) => Promise<boolean>>(async () => true),
+      setOutputDevice: vi.fn<(deviceId: string) => void>(),
+      setOutputVolume: vi.fn<(percent: number) => void>(),
+    };
+    const call = new VoiceCall(profile, "session", vi.fn(), sounds, "self-user");
+    await call.join("room");
+    sounds.play.mockClear();
+
+    // Native Windows screen share: cancel plays nothing, start/stop play once, self-preview toggles stay silent.
+    vi.mocked(supportsNativeScreenShare).mockReturnValue(true);
+    vi.mocked(stopScreenShare).mockResolvedValue(undefined);
+    vi.mocked(pickScreenShare).mockResolvedValueOnce(null);
+    await call.toggleScreenShare();
+    expect(sounds.play).not.toHaveBeenCalled();
+
+    vi.mocked(pickScreenShare).mockResolvedValue({ title: "Экран 1", quality: "1080p · 30 fps", has_audio: false });
+    vi.mocked(screenShareToken).mockResolvedValue({ token: "screen-token", expires_at: "2030-01-01T00:00:00Z" });
+    let finishNative!: () => void;
+    vi.mocked(startScreenShare).mockImplementation(() => new Promise<void>((resolve) => { finishNative = resolve; }));
+    vi.mocked(stopScreenShare).mockImplementation(async () => { finishNative(); });
+
+    const nativeSharing = call.toggleScreenShare();
+    await vi.waitFor(() => expect(startScreenShare).toHaveBeenCalledTimes(1));
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["stream_start"]);
+    sounds.play.mockClear();
+
+    const selfPub = remotePublication("screen_share", "self-screen");
+    const selfPublisher = createEmitterParticipant({
+      identity: "screen:local-session", metadata: "self-user", trackPublications: new Map([["self-screen", selfPub]]),
+    });
+    fake.remoteParticipants.set(selfPublisher.identity, selfPublisher);
+    fake.handlers.get("trackPublished")?.(selfPub, selfPublisher);
+    const [selfPreview] = call.getView().screenShares;
+    call.setStreamViewing(selfPreview.id, true);
+    call.setStreamViewing(selfPreview.id, false);
+    expect(sounds.play).not.toHaveBeenCalled();
+
+    // Viewer snapshot notifications while sharing.
+    call.setStreamViewing(selfPreview.id, true);
+    const makeSnapshot = (
+      viewerIds: string[],
+      participantIds: string[],
+      options: { stale?: boolean; screenSharing?: boolean } = {},
+    ) => ({
+      observed_at: "2030-01-01T00:00:00Z",
+      stale: options.stale ?? false,
+      rooms: [{
+        channel_id: "room",
+        participants: participantIds.map((id) => ({
+          id,
+          display_name: id,
+          microphone_muted: false,
+          deafened: false,
+          screen_sharing: id === "self-user" ? (options.screenSharing ?? true) : false,
+          screen_share: id === "self-user" && (options.screenSharing ?? true)
+            ? { has_audio: false, preview_version: 0, viewer_ids: viewerIds }
+            : undefined,
+        })),
+      }],
+    });
+
+    call.observeVoiceSnapshot(makeSnapshot(["viewer-1"], ["self-user", "viewer-1"], { stale: true }));
+    call.observeVoiceSnapshot(makeSnapshot(["viewer-1"], ["self-user", "viewer-1"], { screenSharing: false }));
+    expect(sounds.play).not.toHaveBeenCalled();
+
+    call.observeVoiceSnapshot(makeSnapshot(["viewer-1"], ["self-user", "viewer-1", "viewer-2"]));
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["stream_viewer_join"]);
+    sounds.play.mockClear();
+
+    call.observeVoiceSnapshot(makeSnapshot([], ["self-user", "viewer-1", "viewer-2"]));
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["stream_viewer_leave"]);
+    sounds.play.mockClear();
+
+    call.observeVoiceSnapshot(makeSnapshot(["viewer-1"], ["self-user", "viewer-1"]));
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["stream_viewer_join"]);
+    sounds.play.mockClear();
+
+    // Viewer leaving the voice room does not emit a delayed stream_viewer_leave.
+    call.observeVoiceSnapshot(makeSnapshot([], ["self-user"]));
+    expect(sounds.play).not.toHaveBeenCalled();
+
+    // While deafened, baseline updates without playing, and undeafen does not replay missed events.
+    call.setDeafened(true, { silent: true });
+    call.observeVoiceSnapshot(makeSnapshot(["viewer-1"], ["self-user", "viewer-1"]));
+    call.setDeafened(false, { silent: true });
+    call.observeVoiceSnapshot(makeSnapshot(["viewer-1"], ["self-user", "viewer-1"]));
+    expect(sounds.play).not.toHaveBeenCalled();
+
+    await call.setScreenShareEnabled(false);
+    await nativeSharing;
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["stream_stop"]);
+    sounds.play.mockClear();
+    fake.remoteParticipants.delete(selfPublisher.identity);
+
+    // Stopping native share clears viewer tracking so subsequent snapshots do not play leave sounds.
+    call.observeVoiceSnapshot(makeSnapshot([], ["self-user", "viewer-1"]));
+    expect(sounds.play).not.toHaveBeenCalled();
+
+    // Remote stream watch/unwatch and watched vs unwatched stream ending.
+    const watchedPub = remotePublication("screen_share", "peer-screen");
+    const peerPublisher = createEmitterParticipant({
+      identity: "screen:peer-1", metadata: "u-peer", trackPublications: new Map([["peer-screen", watchedPub]]),
+    });
+    const unwatchedPub = remotePublication("screen_share", "peer-2-screen");
+    const peer2Publisher = createEmitterParticipant({
+      identity: "screen:peer-2", metadata: "u-peer-2", trackPublications: new Map([["peer-2-screen", unwatchedPub]]),
+    });
+    fake.remoteParticipants.set(peerPublisher.identity, peerPublisher);
+    fake.remoteParticipants.set(peer2Publisher.identity, peer2Publisher);
+    fake.handlers.get("trackPublished")?.(watchedPub, peerPublisher);
+    fake.handlers.get("trackPublished")?.(unwatchedPub, peer2Publisher);
+    const peerStream = call.getView().screenShares.find((stream) => stream.userId === "u-peer")!;
+    call.setStreamViewing(peerStream.id, true);
+    call.setStreamViewing(peerStream.id, true);
+    call.setStreamViewing(peerStream.id, false);
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual([
+      "stream_viewer_join",
+      "stream_viewer_leave",
+    ]);
+    sounds.play.mockClear();
+
+    // Unwatched remote stream ending plays nothing.
+    peer2Publisher.trackPublications?.delete("peer-2-screen");
+    fake.handlers.get("trackUnpublished")?.(unwatchedPub, peer2Publisher);
+    await Promise.resolve();
+    expect(sounds.play).not.toHaveBeenCalled();
+
+    // Watched remote stream ending plays stream_stop.
+    call.setStreamViewing(peerStream.id, true);
+    sounds.play.mockClear();
+    peerPublisher.trackPublications?.delete("peer-screen");
+    fake.handlers.get("trackUnpublished")?.(watchedPub, peerPublisher);
+    await Promise.resolve();
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["stream_stop"]);
+    sounds.play.mockClear();
+
+    // Watched remote stream ending while deafened is suppressed.
+    const quietPub = remotePublication("screen_share", "quiet-screen");
+    const quietPublisher = createEmitterParticipant({
+      identity: "screen:peer-3", metadata: "u-peer-3", trackPublications: new Map([["quiet-screen", quietPub]]),
+    });
+    fake.remoteParticipants.set(quietPublisher.identity, quietPublisher);
+    fake.handlers.get("trackPublished")?.(quietPub, quietPublisher);
+    const quietStream = call.getView().screenShares.find((stream) => stream.userId === "u-peer-3")!;
+    call.setStreamViewing(quietStream.id, true);
+    call.setDeafened(true, { silent: true });
+    sounds.play.mockClear();
+    quietPublisher.trackPublications?.delete("quiet-screen");
+    fake.handlers.get("trackUnpublished")?.(quietPub, quietPublisher);
+    await Promise.resolve();
+    expect(sounds.play).not.toHaveBeenCalled();
+    call.setDeafened(false, { silent: true });
+
+    // Browser screen share: start plays stream_start, ended + unpublish emits stream_stop once.
+    vi.mocked(supportsNativeScreenShare).mockReturnValue(false);
+    const browserMediaTrack = createFakeMediaTrack();
+    const browserTrack: FakeTrack = { kind: "video", stop: vi.fn(), mediaStreamTrack: browserMediaTrack };
+    const browserPub = {
+      source: "screen_share", trackSid: "browser-sid", isMuted: false, track: browserTrack,
+    };
+    fake.setScreenShareEnabled.mockImplementationOnce(async () => {
+      fake.localTrackPublications.set("browser-sid", browserPub);
+      fake.handlers.get("localTrackPublished")?.(browserPub);
+    });
+    await call.setScreenShareEnabled(true);
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["stream_start"]);
+    sounds.play.mockClear();
+
+    fake.localTrackPublications.delete("browser-sid");
+    fake.handlers.get("localTrackUnpublished")?.(browserPub);
+    fake.handlers.get("localTrackUnpublished")?.(browserPub);
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["stream_stop"]);
+    sounds.play.mockClear();
+
+    // Leaving voice while sharing natively plays only voice_disconnect.
+    vi.mocked(supportsNativeScreenShare).mockReturnValue(true);
+    let finishOnLeave!: () => void;
+    vi.mocked(startScreenShare).mockImplementation(() => new Promise<void>((resolve) => { finishOnLeave = resolve; }));
+    vi.mocked(stopScreenShare).mockImplementation(async () => { finishOnLeave(); });
+    const leaveShare = call.toggleScreenShare();
+    await vi.waitFor(() => expect(call.getView().screenSharing).toBe(true));
+    sounds.play.mockClear();
+    await call.leave();
+    await leaveShare;
+    expect(sounds.play.mock.calls.map(([effect]) => effect)).toEqual(["voice_disconnect"]);
   });
 });

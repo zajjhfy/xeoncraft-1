@@ -2,6 +2,10 @@ import deafenSound from "../assets/sounds/discord_deafen.mp3?no-inline";
 import microMuteSound from "../assets/sounds/discord_micro_mute.mp3?no-inline";
 import microUnmuteSound from "../assets/sounds/discord_micro_unmute.mp3?no-inline";
 import notificationSound from "../assets/sounds/notification.mp3?no-inline";
+import streamStartSound from "../assets/sounds/discord-stream-start.mp3?no-inline";
+import streamStopSound from "../assets/sounds/discord-stream-stop.mp3?no-inline";
+import streamViewerJoinSound from "../assets/sounds/discord_stream_viewer_join.mp3?no-inline";
+import streamViewerLeaveSound from "../assets/sounds/discord_stream_viewer_leave.mp3?no-inline";
 import undeafenSound from "../assets/sounds/discord_undeafen.mp3?no-inline";
 import userJoinSound from "../assets/sounds/discord_user_join.mp3?no-inline";
 import userLeaveSound from "../assets/sounds/discord_user_leave.mp3?no-inline";
@@ -16,6 +20,10 @@ export type SoundEffect =
   | "user_join"
   | "user_leave"
   | "voice_disconnect"
+  | "stream_start"
+  | "stream_stop"
+  | "stream_viewer_join"
+  | "stream_viewer_leave"
   | "notification";
 
 export type SoundVolumes = {
@@ -25,12 +33,14 @@ export type SoundVolumes = {
 
 export type SoundSettingsView = {
   volumes: SoundVolumes;
+  outputVolume: number;
   storageError: boolean;
 };
 
 export type SoundPlayer = {
   play: (effect: SoundEffect) => Promise<boolean>;
   setOutputDevice: (deviceId: string) => void;
+  setOutputVolume: (percent: number) => void;
 };
 
 export type AudioElementLike = {
@@ -50,6 +60,7 @@ export type SoundEffectsOptions = {
   now?: () => number;
   notificationCooldownMs?: number;
   initialVolumes?: SoundVolumes;
+  initialOutputVolume?: number;
 };
 
 export const NOTIFICATION_SOUND_COOLDOWN_MS = 1200;
@@ -63,19 +74,62 @@ export const SOUND_EFFECT_URLS: Readonly<Record<SoundEffect, string>> = {
   user_join: userJoinSound,
   user_leave: userLeaveSound,
   voice_disconnect: voiceDisconnectSound,
+  stream_start: streamStartSound,
+  stream_stop: streamStopSound,
+  stream_viewer_join: streamViewerJoinSound,
+  stream_viewer_leave: streamViewerLeaveSound,
   notification: notificationSound,
 };
 
-export const SOUND_EFFECT_ITEMS: readonly { effect: SoundEffect; label: string }[] = [
-  { effect: "micro_mute", label: "Выключение микрофона" },
-  { effect: "micro_unmute", label: "Включение микрофона" },
-  { effect: "deafen", label: "Выключение наушников" },
-  { effect: "undeafen", label: "Включение наушников" },
-  { effect: "user_join", label: "Вход в голосовой канал" },
-  { effect: "user_leave", label: "Выход участника из канала" },
-  { effect: "voice_disconnect", label: "Отключение от голосового канала" },
-  { effect: "notification", label: "Уведомление о сообщении" },
+export type SoundEffectItem = { effect: SoundEffect; label: string };
+export type SoundEffectCategory = {
+  id: "devices" | "voice_channel" | "screen_share" | "notifications";
+  title: string;
+  items: readonly SoundEffectItem[];
+};
+
+export const SOUND_EFFECT_CATEGORIES: readonly SoundEffectCategory[] = [
+  {
+    id: "devices",
+    title: "Микрофон и наушники",
+    items: [
+      { effect: "micro_mute", label: "Выключение микрофона" },
+      { effect: "micro_unmute", label: "Включение микрофона" },
+      { effect: "deafen", label: "Выключение наушников" },
+      { effect: "undeafen", label: "Включение наушников" },
+    ],
+  },
+  {
+    id: "voice_channel",
+    title: "Голосовой канал",
+    items: [
+      { effect: "user_join", label: "Вход в голосовой канал" },
+      { effect: "user_leave", label: "Выход участника из канала" },
+      { effect: "voice_disconnect", label: "Отключение от голосового канала" },
+    ],
+  },
+  {
+    id: "screen_share",
+    title: "Демонстрация экрана",
+    items: [
+      { effect: "stream_start", label: "Начало демонстрации экрана" },
+      { effect: "stream_stop", label: "Завершение демонстрации экрана" },
+      { effect: "stream_viewer_join", label: "Подключение к демонстрации экрана" },
+      { effect: "stream_viewer_leave", label: "Отключение от демонстрации экрана" },
+    ],
+  },
+  {
+    id: "notifications",
+    title: "Уведомления",
+    items: [
+      { effect: "notification", label: "Уведомление о сообщении" },
+    ],
+  },
 ];
+
+export const SOUND_EFFECT_ITEMS: readonly SoundEffectItem[] = SOUND_EFFECT_CATEGORIES.flatMap(
+  (category) => category.items,
+);
 
 const ALL_EFFECTS = Object.keys(SOUND_EFFECT_URLS) as SoundEffect[];
 const TOGGLE_EFFECTS = new Set<SoundEffect>(["micro_mute", "micro_unmute", "deafen", "undeafen"]);
@@ -95,6 +149,10 @@ export function defaultSoundVolumes(): SoundVolumes {
       user_join: 100,
       user_leave: 100,
       voice_disconnect: 100,
+      stream_start: 100,
+      stream_stop: 100,
+      stream_viewer_join: 100,
+      stream_viewer_leave: 100,
       notification: 100,
     },
   };
@@ -159,6 +217,7 @@ export class SoundEffects implements SoundPlayer {
   private desiredSinkId = "";
   private sinkSelectionSupported = true;
   private volumes: SoundVolumes;
+  private outputVolume: number;
   private storageError = false;
   private settingsView: SoundSettingsView;
   private lastNotificationAt: number | undefined;
@@ -170,7 +229,12 @@ export class SoundEffects implements SoundPlayer {
     this.volumes = options.initialVolumes
       ? { master: options.initialVolumes.master, effects: { ...options.initialVolumes.effects } }
       : readSoundVolumes();
-    this.settingsView = { volumes: this.volumes, storageError: this.storageError };
+    this.outputVolume = validVolume(options.initialOutputVolume) ? options.initialOutputVolume : 100;
+    this.settingsView = {
+      volumes: this.volumes,
+      outputVolume: this.outputVolume,
+      storageError: this.storageError,
+    };
   }
 
   subscribe = (listener: () => void) => {
@@ -195,6 +259,20 @@ export class SoundEffects implements SoundPlayer {
     }
   }
 
+  setOutputVolume = (percent: number): void => {
+    if (!validVolume(percent) || percent === this.outputVolume) return;
+    this.outputVolume = percent;
+    for (const [effect, element] of this.elements) {
+      element.volume = this.effectiveVolume(effect);
+    }
+    this.settingsView = {
+      volumes: this.volumes,
+      outputVolume: this.outputVolume,
+      storageError: this.storageError,
+    };
+    for (const listener of this.listeners) listener();
+  };
+
   setMasterVolume = (percent: number): void => {
     if (!validVolume(percent)) return;
     this.applyVolumes({ master: percent, effects: { ...this.volumes.effects } });
@@ -213,7 +291,7 @@ export class SoundEffects implements SoundPlayer {
   };
 
   effectiveVolume(effect: SoundEffect): number {
-    return (this.volumes.master * this.volumes.effects[effect]) / 10_000;
+    return (this.outputVolume * this.volumes.master * this.volumes.effects[effect]) / 1_000_000;
   }
 
   preview = (effect: SoundEffect): Promise<boolean> => {
@@ -281,7 +359,11 @@ export class SoundEffects implements SoundPlayer {
     for (const [effect, element] of this.elements) {
       element.volume = this.effectiveVolume(effect);
     }
-    this.settingsView = { volumes: this.volumes, storageError: this.storageError };
+    this.settingsView = {
+      volumes: this.volumes,
+      outputVolume: this.outputVolume,
+      storageError: this.storageError,
+    };
     for (const listener of this.listeners) listener();
   }
 

@@ -12,7 +12,7 @@ import {
 import {
   MAX_SCREEN_SHARE_PREVIEW_BYTES, MAX_SCREEN_SHARE_QUALITY_LENGTH, MAX_SCREEN_SHARE_TITLE_LENGTH,
 } from "../../generated/protocol";
-import type { ServerProfile, VoiceScreenMetaRequest } from "../../generated/protocol";
+import type { ServerProfile, VoiceScreenMetaRequest, VoiceSnapshot } from "../../generated/protocol";
 import {
   onScreenShareNotice, onScreenSharePreview, pickScreenShare, startScreenShare, stopScreenShare,
   supportsNativeScreenShare,
@@ -108,6 +108,7 @@ type Call = {
   screenShareNotice?: string;
   localScreenShareMeta?: LocalScreenShareMeta;
   nativeScreenShare?: { id: string; publishing: boolean; meta: VoiceScreenMetaRequest };
+  knownStreamViewers: Set<string> | null;
   browserPreviewStop?: () => void;
   previewUpload?: { inFlight: boolean; pending?: Blob };
 };
@@ -168,6 +169,11 @@ function isScreenParticipant(participant: Participant): boolean {
 
 function isOwnScreenParticipant(room: Room, participant: Participant): boolean {
   return participant.identity === `${SCREEN_PARTICIPANT_PREFIX}${room.localParticipant.identity}`;
+}
+
+function isOwnScreenStreamId(room: Room, streamId: string): boolean {
+  const identity = room.localParticipant?.identity;
+  return Boolean(identity && streamId.startsWith(`${SCREEN_PARTICIPANT_PREFIX}${identity}:`));
 }
 
 function screenStreamId(participant: Participant, publication: TrackPublication): string {
@@ -466,6 +472,7 @@ export class VoiceCall {
     this.participantVolumeStorageKey = `xeoncraft.voice.participant-volumes.${profile.server_id}`;
     this.participantVolumes = readParticipantVolumes(this.participantVolumeStorageKey);
     this.sounds?.setOutputDevice(this.devices.output);
+    this.sounds?.setOutputVolume(this.volumes.output);
   }
 
   getView = () => this.view;
@@ -552,6 +559,7 @@ export class VoiceCall {
       pausedVideoPublications: new WeakSet(),
       streamAudio,
       screenShareBusy: false,
+      knownStreamViewers: null,
     };
     this.current = call;
     this.update({ ...IDLE, phase: "joining", channelId });
@@ -851,6 +859,9 @@ export class VoiceCall {
     this.syncRemoteSubscriptions(call);
     this.syncRoomState(call);
     this.syncWatching(call);
+    if (!stream.isLocal) {
+      void this.sounds?.play(viewing ? "stream_viewer_join" : "stream_viewer_leave");
+    }
   }
 
   setStreamVolume(id: string, volume: number, previousVolume?: number) {
@@ -1314,6 +1325,9 @@ export class VoiceCall {
       this.volumeStorageError = true;
     }
     this.current?.audio.setVolumes(this.volumes);
+    if (kind === "output") {
+      this.sounds?.setOutputVolume(value);
+    }
     if (this.current && kind === "microphone") {
       this.current.speakingMonitor?.setSuppressed(this.isLocalSpeakingSuppressed(this.current));
       if (this.current.connected) this.syncRoomState(this.current);
@@ -1432,6 +1446,52 @@ export class VoiceCall {
     });
   }
 
+  observeVoiceSnapshot(snapshot: VoiceSnapshot) {
+    const call = this.current;
+    if (
+      !call?.connected
+      || call.scope.signal.aborted
+      || this.view.phase !== "connected"
+      || !this.view.screenSharing
+      || snapshot.stale
+    ) {
+      return;
+    }
+    const selfUserId = this.participantUserId(call.room.localParticipant, true);
+    if (!selfUserId) return;
+    const room = snapshot.rooms.find((entry) => entry.channel_id === call.channelId);
+    if (!room) return;
+    const selfParticipant = room.participants.find((participant) => participant.id === selfUserId);
+    if (!selfParticipant?.screen_sharing || !selfParticipant.screen_share) return;
+
+    const nextViewers = new Set<string>();
+    for (const id of selfParticipant.screen_share.viewer_ids) {
+      if (id && id !== selfUserId) nextViewers.add(id);
+    }
+    const previous = call.knownStreamViewers;
+    call.knownStreamViewers = nextViewers;
+    if (!previous) return;
+
+    let joined = false;
+    for (const id of nextViewers) {
+      if (!previous.has(id)) {
+        joined = true;
+        break;
+      }
+    }
+    const roomParticipantIds = new Set(room.participants.map((participant) => participant.id));
+    let left = false;
+    for (const id of previous) {
+      if (!nextViewers.has(id) && roomParticipantIds.has(id)) {
+        left = true;
+        break;
+      }
+    }
+    if (this.deafened) return;
+    if (joined) void this.sounds?.play("stream_viewer_join");
+    else if (left) void this.sounds?.play("stream_viewer_leave");
+  }
+
   private pruneEndedStreams(call: Call) {
     const active = new Set<string>();
     for (const participant of call.room.remoteParticipants?.values() ?? []) {
@@ -1441,14 +1501,19 @@ export class VoiceCall {
       if (publication) active.add(screenStreamId(participant, publication));
     }
     let changed = false;
+    let endedRemoteWatched = false;
     for (const id of call.watchedStreams) {
       if (!active.has(id)) {
         call.watchedStreams.delete(id);
         changed = true;
+        if (!isOwnScreenStreamId(call.room, id)) endedRemoteWatched = true;
       }
     }
     for (const id of call.streamAudio.keys()) {
       if (!active.has(id)) call.streamAudio.delete(id);
+    }
+    if (endedRemoteWatched && !this.deafened && this.view.phase === "connected") {
+      void this.sounds?.play("stream_stop");
     }
     if (changed) this.syncWatching(call);
   }
@@ -1819,6 +1884,7 @@ export class VoiceCall {
       || !sameScreenShares(this.view.screenShares, screenShares);
 
     if (changed) {
+      const wasLocalScreenSharing = this.view.screenSharing;
       this.update({
         ...this.view,
         speakingUserIds,
@@ -1831,6 +1897,10 @@ export class VoiceCall {
         screenShares,
         localScreenShareMeta: call.localScreenShareMeta,
       });
+      if (localScreenSharing !== wasLocalScreenSharing) {
+        call.knownStreamViewers = localScreenSharing ? new Set() : null;
+        void this.sounds?.play(localScreenSharing ? "stream_start" : "stream_stop");
+      }
     }
   }
 

@@ -31,9 +31,12 @@ export function useVoiceRooms(
   const [snapshot, setSnapshot] = useState<VoiceSnapshot>();
 
   useEffect(() => connection.subscribe((update) => {
-    if (update.type === "voice.snapshot") setSnapshot(update.snapshot);
+    if (update.type === "voice.snapshot") {
+      call.observeVoiceSnapshot(update.snapshot);
+      setSnapshot(update.snapshot);
+    }
     if (update.type === "ready") setSnapshot((previous) => previous && { ...previous, stale: true });
-  }), [connection]);
+  }), [call, connection]);
   useEffect(() => {
     let active = true;
     const listeners = [

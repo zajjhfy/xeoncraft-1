@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   defaultSoundVolumes, isDefaultSoundVolumes, NOTIFICATION_SOUND_COOLDOWN_MS, readSoundVolumes,
-  SOUND_EFFECT_ITEMS, SOUND_EFFECT_URLS, SOUND_VOLUMES_STORAGE_KEY, SoundEffects,
+  SOUND_EFFECT_CATEGORIES, SOUND_EFFECT_ITEMS, SOUND_EFFECT_URLS, SOUND_VOLUMES_STORAGE_KEY, SoundEffects,
 } from "./sound-effects";
 import type { AudioElementLike, SoundEffect } from "./sound-effects";
 
@@ -34,7 +34,7 @@ class FakeAudio implements AudioElementLike {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("sound effects", () => {
-  it("preloads all eight sound assets with auto preload and valid asset paths", () => {
+  it("preloads all twelve sound assets with auto preload and valid asset paths", () => {
     const created: FakeAudio[] = [];
     const sounds = new SoundEffects({
       createAudio: (src) => {
@@ -48,16 +48,28 @@ describe("sound effects", () => {
     sounds.preload();
 
     const effects = Object.keys(SOUND_EFFECT_URLS) as SoundEffect[];
-    expect(effects).toHaveLength(8);
-    expect(SOUND_EFFECT_ITEMS).toHaveLength(8);
-    expect(created).toHaveLength(8);
+    expect(effects).toHaveLength(12);
+    expect(SOUND_EFFECT_CATEGORIES).toHaveLength(4);
+    const categorizedEffects = SOUND_EFFECT_CATEGORIES.flatMap((category) => category.items.map((item) => item.effect));
+    expect(categorizedEffects).toHaveLength(12);
+    expect(new Set(categorizedEffects)).toEqual(new Set(effects));
+    expect(SOUND_EFFECT_ITEMS).toHaveLength(12);
+    expect(SOUND_EFFECT_ITEMS).toContainEqual({
+      effect: "stream_viewer_join",
+      label: "Подключение к демонстрации экрана",
+    });
+    expect(SOUND_EFFECT_ITEMS).toContainEqual({
+      effect: "stream_viewer_leave",
+      label: "Отключение от демонстрации экрана",
+    });
+    expect(created).toHaveLength(12);
     for (const audio of created) {
       expect(audio.src.length).toBeGreaterThan(0);
       expect(audio.preload).toBe("auto");
       expect(audio.load).toHaveBeenCalledTimes(1);
     }
     sounds.preload();
-    expect(created).toHaveLength(8);
+    expect(created).toHaveLength(12);
   });
 
   it("plays effects, combines master and per-effect volumes, mutes at 0%, and avoids overlapping toggle sounds", async () => {
@@ -221,6 +233,67 @@ describe("sound effects", () => {
 
     expect(bySrc.get(SOUND_EFFECT_URLS.notification)?.play).toHaveBeenCalledTimes(3);
     expect(bySrc.get(SOUND_EFFECT_URLS.user_join)?.play).toHaveBeenCalledTimes(1);
+  });
+
+  it("scales all effects by global output volume without touching sound-effect storage", async () => {
+    const setItem = vi.fn();
+    vi.stubGlobal("localStorage", {
+      getItem: () => null,
+      setItem,
+    });
+    const bySrc = new Map<string, FakeAudio>();
+    const sounds = new SoundEffects({
+      createAudio: (src) => {
+        const audio = new FakeAudio(src);
+        bySrc.set(src, audio);
+        return audio;
+      },
+      initialVolumes: defaultSoundVolumes(),
+      initialOutputVolume: 50,
+    });
+    const listener = vi.fn();
+    const unsubscribe = sounds.subscribe(listener);
+
+    sounds.preload();
+    expect(sounds.getSettings().outputVolume).toBe(50);
+    expect(isDefaultSoundVolumes(sounds.getSettings().volumes)).toBe(true);
+    const streamStart = bySrc.get(SOUND_EFFECT_URLS.stream_start)!;
+    expect(streamStart.volume).toBeCloseTo(0.5);
+
+    sounds.setMasterVolume(80);
+    sounds.setEffectVolume("stream_start", 50);
+    expect(streamStart.volume).toBeCloseTo(0.2);
+
+    setItem.mockClear();
+    listener.mockClear();
+    sounds.setOutputVolume(25);
+    expect(setItem).not.toHaveBeenCalled();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(sounds.getSettings().outputVolume).toBe(25);
+    expect(streamStart.volume).toBeCloseTo(0.1);
+    expect(await sounds.play("stream_start")).toBe(true);
+    expect(streamStart.volume).toBeCloseTo(0.1);
+
+    // Invalid output volumes are ignored.
+    sounds.setOutputVolume(-1);
+    sounds.setOutputVolume(101);
+    sounds.setOutputVolume(Number.NaN);
+    sounds.setOutputVolume(50.5);
+    sounds.setOutputVolume(25);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(sounds.getSettings().outputVolume).toBe(25);
+
+    // Output volume 0% mutes and skips playback cleanly.
+    sounds.setOutputVolume(0);
+    expect(streamStart.volume).toBe(0);
+    expect(await sounds.play("stream_start")).toBe(false);
+    expect(streamStart.play).toHaveBeenCalledTimes(1);
+
+    // Resetting sound-effect volumes preserves global output volume.
+    sounds.resetVolumes();
+    expect(sounds.getSettings().outputVolume).toBe(0);
+    expect(isDefaultSoundVolumes(sounds.getSettings().volumes)).toBe(true);
+    unsubscribe();
   });
 
   it("handles missing Audio API, playback rejection, and dispose safely", async () => {

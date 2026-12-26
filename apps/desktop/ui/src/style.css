@@ -2526,6 +2526,16 @@ button.chat-reply:hover { color: var(--server-text); }
 .shortcut-reset:hover { color: var(--server-text); background: var(--server-selected); border-color: var(--server-selected-border); }
 .audio-test { flex-wrap: wrap; color: var(--server-muted); font-size: 12px; }
 .audio-test meter { width: 42px; accent-color: var(--server-accent); }
+.sound-categories { display: grid; gap: 14px; }
+.sound-category { display: grid; gap: 6px; }
+.sound-category-title {
+  margin: 0;
+  padding-inline: 2px;
+  color: var(--server-dim);
+  font: 600 10px/14px ui-monospace, monospace;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
 .sound-list {
   padding: 4px 12px;
   border: 1px solid var(--server-border);
