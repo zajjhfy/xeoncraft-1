@@ -1,11 +1,15 @@
 import type { AppIconId } from "../../generated/protocol";
+import { mixHex, relativeLuminance } from "./appearance-color";
 
-export interface AppIconPreset {
-  id: AppIconId;
-  name: string;
+export interface AppIconColors {
   bg: string;
   border?: string;
   fg: string;
+}
+
+export interface AppIconPreset extends AppIconColors {
+  id: AppIconId;
+  name: string;
 }
 
 export const APP_ICON_PRESETS: readonly AppIconPreset[] = [
@@ -19,7 +23,13 @@ export const APP_ICON_PRESETS: readonly AppIconPreset[] = [
   { id: "light-contrast", name: "Светлая · Контраст", bg: "#ffffff", border: "#1b5922", fg: "#1b5922" },
 ];
 
-export function AppIconGlyph({ preset, size = 34 }: { preset: AppIconPreset; size?: number }) {
+export function resolveCustomAppIconColors(bg: string, fg: string): AppIconColors {
+  const lum = relativeLuminance(bg);
+  const border = lum < 0.04 || lum > 0.72 ? mixHex(bg, fg, 0.55) : undefined;
+  return { bg, border, fg };
+}
+
+export function AppIconGlyph({ preset, size = 34 }: { preset: AppIconColors; size?: number }) {
   return (
     <svg
       className="appearance-app-icon-svg"

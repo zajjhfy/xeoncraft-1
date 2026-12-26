@@ -179,3 +179,5 @@ export type ScreenShareSelectionInfo = { title: string, quality: string, has_aud
 export type ScreenSharePreview = { id: string, mime: string, data_base64: string, };
 
 export type AppIconId = "forest" | "contrast" | "oled" | "graphite" | "midnight" | "amber" | "light-forest" | "light-contrast";
+
+export type AppIconPreference = { "mode": "preset", id: AppIconId, } | { "mode": "custom", bg: string, fg: string, };

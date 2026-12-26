@@ -1,5 +1,5 @@
 use crate::{background, desktop::SHELL, profile};
-use protocol::native::{AppIconId, NativeError};
+use protocol::native::{AppIconId, AppIconPreference, NativeError};
 use std::{fs, path::PathBuf, sync::Mutex};
 use tauri::{App, AppHandle, Manager, State, image::Image};
 
@@ -21,7 +21,7 @@ struct IconPalette {
     fg: Rgb,
 }
 
-fn palette(icon: AppIconId) -> IconPalette {
+fn preset_palette(icon: AppIconId) -> IconPalette {
     match icon {
         AppIconId::Forest => IconPalette {
             bg: [0xd0, 0xf7, 0x89],
@@ -66,6 +66,81 @@ fn palette(icon: AppIconId) -> IconPalette {
     }
 }
 
+fn parse_hex_rgb(raw: &str) -> Option<(Rgb, String)> {
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some(([r, g, b], format!("#{r:02x}{g:02x}{b:02x}")))
+}
+
+fn srgb_to_linear(channel: u8) -> f64 {
+    let s = f64::from(channel) / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn luminance(rgb: Rgb) -> f64 {
+    0.2126 * srgb_to_linear(rgb[0])
+        + 0.7152 * srgb_to_linear(rgb[1])
+        + 0.0722 * srgb_to_linear(rgb[2])
+}
+
+fn mix_rgb(a: Rgb, b: Rgb, weight_a: f64) -> Rgb {
+    let w = weight_a.clamp(0.0, 1.0);
+    [
+        (f64::from(a[0]) * w + f64::from(b[0]) * (1.0 - w)).round() as u8,
+        (f64::from(a[1]) * w + f64::from(b[1]) * (1.0 - w)).round() as u8,
+        (f64::from(a[2]) * w + f64::from(b[2]) * (1.0 - w)).round() as u8,
+    ]
+}
+
+fn normalize_preference(pref: AppIconPreference) -> Result<AppIconPreference, NativeError> {
+    match pref {
+        AppIconPreference::Preset { id } => Ok(AppIconPreference::Preset { id }),
+        AppIconPreference::Custom { bg, fg } => {
+            let (_, bg_hex) = parse_hex_rgb(&bg).ok_or(NativeError::LocalSettings)?;
+            let (_, fg_hex) = parse_hex_rgb(&fg).ok_or(NativeError::LocalSettings)?;
+            Ok(AppIconPreference::Custom {
+                bg: bg_hex,
+                fg: fg_hex,
+            })
+        }
+    }
+}
+
+fn palette_for(pref: &AppIconPreference) -> IconPalette {
+    match pref {
+        AppIconPreference::Preset { id } => preset_palette(*id),
+        AppIconPreference::Custom { bg, fg } => {
+            let bg_rgb = parse_hex_rgb(bg)
+                .map(|(rgb, _)| rgb)
+                .unwrap_or([0xd0, 0xf7, 0x89]);
+            let fg_rgb = parse_hex_rgb(fg)
+                .map(|(rgb, _)| rgb)
+                .unwrap_or([0x17, 0x21, 0x12]);
+            let lum = luminance(bg_rgb);
+            let border = if lum < 0.04 || lum > 0.72 {
+                Some(mix_rgb(bg_rgb, fg_rgb, 0.55))
+            } else {
+                None
+            };
+            IconPalette {
+                bg: bg_rgb,
+                border,
+                fg: fg_rgb,
+            }
+        }
+    }
+}
+
 fn inside_rounded_rect(x: f64, y: f64, inset: f64) -> bool {
     let min = inset;
     let max = VIEWBOX - inset;
@@ -106,8 +181,8 @@ fn inside_pixel_x(x: f64, y: f64) -> bool {
     })
 }
 
-pub(crate) fn render_icon(icon: AppIconId, size: u32) -> Image<'static> {
-    let colors = palette(icon);
+pub(crate) fn render_icon(pref: &AppIconPreference, size: u32) -> Image<'static> {
+    let colors = palette_for(pref);
     let mut rgba = vec![0u8; (size * size * 4) as usize];
     let scale = VIEWBOX / f64::from(size);
     let sample_count = f64::from(SAMPLES * SAMPLES);
@@ -159,30 +234,38 @@ pub(crate) fn render_icon(icon: AppIconId, size: u32) -> Image<'static> {
 
 pub(crate) struct AppIconState {
     path: PathBuf,
-    current: Mutex<AppIconId>,
+    current: Mutex<AppIconPreference>,
 }
 
-pub(crate) fn load(path: &std::path::Path) -> AppIconId {
-    fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<AppIconId>(&bytes).ok())
-        .unwrap_or_default()
+pub(crate) fn load(path: &std::path::Path) -> AppIconPreference {
+    let Ok(bytes) = fs::read(path) else {
+        return AppIconPreference::default();
+    };
+    if let Ok(pref) = serde_json::from_slice::<AppIconPreference>(&bytes)
+        && let Ok(normalized) = normalize_preference(pref)
+    {
+        return normalized;
+    }
+    if let Ok(id) = serde_json::from_slice::<AppIconId>(&bytes) {
+        return AppIconPreference::Preset { id };
+    }
+    AppIconPreference::default()
 }
 
-pub(crate) fn setup(app: &App, path: PathBuf) -> AppIconId {
+pub(crate) fn setup(app: &App, path: PathBuf) -> AppIconPreference {
     let initial = load(&path);
     app.manage(AppIconState {
         path,
-        current: Mutex::new(initial),
+        current: Mutex::new(initial.clone()),
     });
     if let Some(window) = app.get_window(SHELL) {
-        let _ = window.set_icon(render_icon(initial, ICON_SIZE));
+        let _ = window.set_icon(render_icon(&initial, ICON_SIZE));
     }
     initial
 }
 
-pub(crate) fn apply_to_app(app: &AppHandle, icon: AppIconId) -> Result<(), NativeError> {
-    let image = render_icon(icon, ICON_SIZE);
+pub(crate) fn apply_to_app(app: &AppHandle, pref: &AppIconPreference) -> Result<(), NativeError> {
+    let image = render_icon(pref, ICON_SIZE);
     if let Some(window) = app.get_window(SHELL) {
         window
             .set_icon(image.clone())
@@ -194,29 +277,34 @@ pub(crate) fn apply_to_app(app: &AppHandle, icon: AppIconId) -> Result<(), Nativ
     Ok(())
 }
 
-pub(crate) fn initial_image(icon: AppIconId) -> Image<'static> {
-    render_icon(icon, ICON_SIZE)
+pub(crate) fn initial_image(pref: &AppIconPreference) -> Image<'static> {
+    render_icon(pref, ICON_SIZE)
 }
 
 #[tauri::command]
-pub(crate) fn get_app_icon(state: State<'_, AppIconState>) -> AppIconId {
-    state.current.lock().map(|icon| *icon).unwrap_or_default()
+pub(crate) fn get_app_icon(state: State<'_, AppIconState>) -> AppIconPreference {
+    state
+        .current
+        .lock()
+        .map(|icon| icon.clone())
+        .unwrap_or_default()
 }
 
 #[tauri::command]
 pub(crate) fn set_app_icon(
-    icon: AppIconId,
+    icon: AppIconPreference,
     app: AppHandle,
     state: State<'_, AppIconState>,
-) -> Result<(), NativeError> {
+) -> Result<AppIconPreference, NativeError> {
+    let normalized = normalize_preference(icon)?;
     let mut current = state
         .current
         .lock()
         .map_err(|_| NativeError::LocalSettings)?;
-    profile::save_json(&state.path, &icon)?;
-    apply_to_app(&app, icon)?;
-    *current = icon;
-    Ok(())
+    profile::save_json(&state.path, &normalized)?;
+    apply_to_app(&app, &normalized)?;
+    *current = normalized.clone();
+    Ok(normalized)
 }
 
 #[cfg(test)]
@@ -243,8 +331,8 @@ mod tests {
     #[test]
     fn renders_all_prepared_icons_with_transparent_corners_and_expected_colors() {
         for id in ALL_ICONS {
-            let expected = palette(id);
-            let image = render_icon(id, ICON_SIZE);
+            let expected = preset_palette(id);
+            let image = render_icon(&AppIconPreference::Preset { id }, ICON_SIZE);
             assert_eq!(image.width(), ICON_SIZE);
             assert_eq!(image.height(), ICON_SIZE);
             assert_eq!(image.rgba().len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
@@ -269,15 +357,56 @@ mod tests {
     }
 
     #[test]
-    fn persists_and_falls_back_on_missing_or_invalid_file() {
+    fn renders_custom_color_icon_and_validates_hex_strings() {
+        let custom = normalize_preference(AppIconPreference::Custom {
+            bg: "#1E40AF".to_owned(),
+            fg: "#FFFFFF".to_owned(),
+        })
+        .unwrap();
+        assert_eq!(
+            custom,
+            AppIconPreference::Custom {
+                bg: "#1e40af".to_owned(),
+                fg: "#ffffff".to_owned(),
+            }
+        );
+
+        let image = render_icon(&custom, ICON_SIZE);
+        assert_eq!(pixel(&image, 32, 32), [0xff, 0xff, 0xff, 255]);
+        assert_eq!(pixel(&image, 32, 12), [0x1e, 0x40, 0xaf, 255]);
+
+        assert!(
+            normalize_preference(AppIconPreference::Custom {
+                bg: "not-a-color".to_owned(),
+                fg: "#ffffff".to_owned(),
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn persists_custom_preference_migrates_legacy_id_and_falls_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app-icon.json");
-        assert_eq!(load(&path), AppIconId::Forest);
+        assert_eq!(load(&path), AppIconPreference::default());
 
+        // Legacy bare AppIconId string loads cleanly as Preset.
         profile::save_json(&path, &AppIconId::Midnight).unwrap();
-        assert_eq!(load(&path), AppIconId::Midnight);
+        assert_eq!(
+            load(&path),
+            AppIconPreference::Preset {
+                id: AppIconId::Midnight
+            }
+        );
+
+        let custom = AppIconPreference::Custom {
+            bg: "#2dd4bf".to_owned(),
+            fg: "#111611".to_owned(),
+        };
+        profile::save_json(&path, &custom).unwrap();
+        assert_eq!(load(&path), custom);
 
         fs::write(&path, b"\"nonexistent\"").unwrap();
-        assert_eq!(load(&path), AppIconId::Forest);
+        assert_eq!(load(&path), AppIconPreference::default());
     }
 }

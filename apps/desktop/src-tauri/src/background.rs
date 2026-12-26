@@ -3,7 +3,7 @@ use crate::{
     profile,
 };
 use protocol::native::{
-    AppIconId, BackgroundInfo, CHECK_UPDATES_EVENT, LEAVE_VOICE_EVENT, NativeError,
+    AppIconPreference, BackgroundInfo, CHECK_UPDATES_EVENT, LEAVE_VOICE_EVENT, NativeError,
     TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT, TrayVoice, VoiceShortcuts,
 };
 use std::{fs, path::PathBuf, sync::Mutex};
@@ -73,7 +73,7 @@ impl TrayMenu {
     }
 }
 
-pub(crate) fn setup(app: &App, close_to_tray_path: PathBuf, initial_icon: AppIconId) {
+pub(crate) fn setup(app: &App, close_to_tray_path: PathBuf, initial_icon: &AppIconPreference) {
     let tray = install_tray(app, initial_icon)
         .map_err(|error| {
             eprintln!("Не удалось создать системный трей: {error}");
@@ -108,7 +108,7 @@ pub(crate) fn setup(app: &App, close_to_tray_path: PathBuf, initial_icon: AppIco
     });
 }
 
-fn install_tray(app: &App, initial_icon: AppIconId) -> tauri::Result<TrayMenu> {
+fn install_tray(app: &App, initial_icon: &AppIconPreference) -> tauri::Result<TrayMenu> {
     let open = MenuItem::with_id(app, SHOW, "Открыть xeoncraft", true, None::<&str>)?;
     let microphone = MenuItem::with_id(app, MUTE, "Выключить микрофон", true, None::<&str>)?;
     let sound = MenuItem::with_id(app, DEAFEN, "Выключить звук", true, None::<&str>)?;

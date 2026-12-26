@@ -155,3 +155,18 @@ pub enum AppIconId {
     LightForest,
     LightContrast,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum AppIconPreference {
+    Preset { id: AppIconId },
+    Custom { bg: String, fg: String },
+}
+
+impl Default for AppIconPreference {
+    fn default() -> Self {
+        Self::Preset {
+            id: AppIconId::default(),
+        }
+    }
+}

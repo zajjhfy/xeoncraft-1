@@ -15,9 +15,9 @@ import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Button } from "../../components/ui/button";
 import { showToast } from "../../components/ui/toast";
-import type { AppIconId } from "../../generated/protocol";
+import type { AppIconId, AppIconPreference } from "../../generated/protocol";
 import { getAppIcon, nativeMessage, setAppIcon } from "../../native/desktop";
-import { APP_ICON_PRESETS, AppIconGlyph } from "./app-icon-presets";
+import { APP_ICON_PRESETS, AppIconGlyph, resolveCustomAppIconColors } from "./app-icon-presets";
 import { decodeThemeCode, encodeThemeCode, exportThemeJson, importThemeJson } from "./appearance-codec";
 import { pickContrastingInk, resolveEffectivePalette } from "./appearance-color";
 import {
@@ -696,7 +696,12 @@ function ColorsTab() {
 }
 
 function AppIconPicker() {
-  const [selected, setSelected] = useState<AppIconId>("forest");
+  const [saved, setSaved] = useState<AppIconPreference>({ mode: "preset", id: "forest" });
+  const [tab, setTab] = useState<"preset" | "custom">("preset");
+  const [customBg, setCustomBg] = useState("#d0f789");
+  const [customFg, setCustomFg] = useState("#172112");
+  const [bgDraft, setBgDraft] = useState<string | null>(null);
+  const [fgDraft, setFgDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const native = isTauri();
@@ -705,23 +710,35 @@ function AppIconPicker() {
     if (!native) return;
     let active = true;
     void getAppIcon().then(
-      (icon) => { if (active) setSelected(icon); },
+      (pref) => {
+        if (!active) return;
+        setSaved(pref);
+        if (pref.mode === "custom") {
+          setTab("custom");
+          setCustomBg(pref.bg);
+          setCustomFg(pref.fg);
+        }
+      },
       () => { if (active) setError("Не удалось загрузить выбранную иконку приложения."); },
     );
     return () => { active = false; };
   }, [native]);
 
-  async function choose(icon: AppIconId) {
-    if (saving || icon === selected) return;
+  async function applyPreference(next: AppIconPreference) {
+    if (saving) return;
     setError("");
     if (!native) {
-      setSelected(icon);
+      setSaved(next);
       return;
     }
     setSaving(true);
     try {
-      await setAppIcon(icon);
-      setSelected(icon);
+      const applied = await setAppIcon(next);
+      setSaved(applied);
+      if (applied.mode === "custom") {
+        setCustomBg(applied.bg);
+        setCustomFg(applied.fg);
+      }
       showToast("Иконка приложения обновлена");
     } catch (failure) {
       setError(nativeMessage(failure));
@@ -730,6 +747,16 @@ function AppIconPicker() {
     }
   }
 
+  function choosePreset(id: AppIconId) {
+    if (saved.mode === "preset" && saved.id === id) return;
+    void applyPreference({ mode: "preset", id });
+  }
+
+  const customDirty = saved.mode !== "custom"
+    || saved.bg.toLowerCase() !== customBg.toLowerCase()
+    || saved.fg.toLowerCase() !== customFg.toLowerCase();
+  const customPreview = resolveCustomAppIconColors(customBg, customFg);
+
   return (
     <div className="appearance-group">
       <span className="appearance-group-title">Иконка приложения</span>
@@ -737,21 +764,151 @@ function AppIconPicker() {
         <p className="field-hint">
           Меняет иконку окна, панели задач и трея. Не зависит от выбранной темы.
         </p>
-        <div className="appearance-app-icon-grid" role="group" aria-label="Выбор иконки приложения">
-          {APP_ICON_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              className="appearance-app-icon-card"
-              aria-pressed={selected === preset.id}
-              disabled={saving}
-              onClick={() => { void choose(preset.id); }}
-            >
-              <AppIconGlyph preset={preset} size={34} />
-              <span>{preset.name}</span>
-            </button>
-          ))}
+        <div className="appearance-segmented" role="group" aria-label="Режим иконки приложения">
+          <button
+            type="button"
+            aria-pressed={tab === "preset"}
+            onClick={() => setTab("preset")}
+          >
+            Заготовленные
+          </button>
+          <button
+            type="button"
+            aria-pressed={tab === "custom"}
+            onClick={() => setTab("custom")}
+          >
+            Свои цвета
+          </button>
         </div>
+
+        {tab === "preset" ? (
+          <div className="appearance-app-icon-grid" role="group" aria-label="Выбор иконки приложения">
+            {APP_ICON_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="appearance-app-icon-card"
+                aria-pressed={saved.mode === "preset" && saved.id === preset.id}
+                disabled={saving}
+                onClick={() => choosePreset(preset.id)}
+              >
+                <AppIconGlyph preset={preset} size={34} />
+                <span>{preset.name}</span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="appearance-app-icon-custom">
+            <div className="appearance-app-icon-custom-top">
+              <AppIconGlyph preset={customPreview} size={44} />
+              <div className="appearance-swatches" role="group" aria-label="Акцентные цвета для иконки">
+                {ACCENT_SWATCHES.map((swatch) => (
+                  <button
+                    key={swatch.color}
+                    type="button"
+                    className="appearance-swatch"
+                    title={swatch.label}
+                    aria-label={`Фон иконки: ${swatch.label}`}
+                    aria-pressed={customBg.toLowerCase() === swatch.color.toLowerCase()}
+                    style={{ backgroundColor: swatch.color }}
+                    disabled={saving}
+                    onClick={() => {
+                      setCustomBg(swatch.color);
+                      setCustomFg(pickContrastingInk(swatch.color));
+                      setBgDraft(null);
+                      setFgDraft(null);
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="appearance-logo-colors">
+              <div className="appearance-accent-custom">
+                <span className="field-hint">Фон</span>
+                <input
+                  type="color"
+                  className="appearance-color-picker"
+                  aria-label="Цвет фона иконки приложения"
+                  value={customBg}
+                  disabled={saving}
+                  onChange={(event) => {
+                    setCustomBg(event.currentTarget.value);
+                    setBgDraft(null);
+                  }}
+                />
+                <input
+                  type="text"
+                  className="appearance-hex-input"
+                  aria-label="HEX-код фона иконки приложения"
+                  spellCheck={false}
+                  maxLength={7}
+                  value={bgDraft ?? customBg}
+                  disabled={saving}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
+                    setBgDraft(value);
+                    const parsed = normalizeHexColor(value);
+                    if (parsed) setCustomBg(parsed);
+                  }}
+                  onBlur={() => setBgDraft(null)}
+                />
+              </div>
+
+              <div className="appearance-accent-custom">
+                <span className="field-hint">Знак</span>
+                <input
+                  type="color"
+                  className="appearance-color-picker"
+                  aria-label="Цвет знака иконки приложения"
+                  value={customFg}
+                  disabled={saving}
+                  onChange={(event) => {
+                    setCustomFg(event.currentTarget.value);
+                    setFgDraft(null);
+                  }}
+                />
+                <input
+                  type="text"
+                  className="appearance-hex-input"
+                  aria-label="HEX-код знака иконки приложения"
+                  spellCheck={false}
+                  maxLength={7}
+                  value={fgDraft ?? customFg}
+                  disabled={saving}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
+                    setFgDraft(value);
+                    const parsed = normalizeHexColor(value);
+                    if (parsed) setCustomFg(parsed);
+                  }}
+                  onBlur={() => setFgDraft(null)}
+                />
+                <button
+                  type="button"
+                  className="appearance-link-btn"
+                  disabled={saving}
+                  onClick={() => {
+                    setCustomFg(pickContrastingInk(customBg));
+                    setFgDraft(null);
+                  }}
+                >
+                  Автоконтраст
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <Button
+                variant="ghost"
+                disabled={saving || !customDirty}
+                onClick={() => { void applyPreference({ mode: "custom", bg: customBg, fg: customFg }); }}
+              >
+                {saving ? "Применяем…" : "Применить"}
+              </Button>
+            </div>
+          </div>
+        )}
         {error && <p className="error" role="alert">{error}</p>}
       </div>
     </div>

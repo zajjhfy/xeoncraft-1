@@ -4659,6 +4659,16 @@ button.chat-reply:hover { color: var(--server-text); }
 .appearance-app-icon-svg {
   flex: none;
 }
+.appearance-app-icon-custom {
+  display: grid;
+  gap: 10px;
+}
+.appearance-app-icon-custom-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
 
 .appearance-palette-editor {
   border: 1px solid var(--server-border);

@@ -551,7 +551,7 @@ pub fn run() {
                 .visible(false)
                 .build()?;
             let initial_icon = crate::app_icon::setup(app, config_dir.join("app-icon.json"));
-            background::setup(app, config_dir.join("close-to-tray.json"), initial_icon);
+            background::setup(app, config_dir.join("close-to-tray.json"), &initial_icon);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = start(handle.clone(), saved).await {
