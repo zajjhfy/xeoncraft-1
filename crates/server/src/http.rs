@@ -193,6 +193,10 @@ async fn build_router(
         .merge(application)
         .route("/api/v1/server", get(server_info))
         .route("/health/ready", get(ready))
+        .route(
+            "/internal/livekit/webhook",
+            post(livekit_webhook).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
         .layer(DefaultBodyLimit::max(4096))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
@@ -206,6 +210,23 @@ async fn build_router(
                 .expose_headers([header::RETRY_AFTER]),
         )
         .with_state(state))
+}
+
+async fn livekit_webhook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
+    let Some(voice) = state.voice else {
+        return StatusCode::NOT_FOUND;
+    };
+    let token = single_header(&headers, header::AUTHORIZATION.as_str())
+        .and_then(|value| value.to_str().ok());
+    if token.is_some_and(|token| voice.handle_webhook(token, &body).is_ok()) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::UNAUTHORIZED
+    }
 }
 
 async fn verify_origin(State(state): State<AppState>, request: Request, next: Next) -> Response {

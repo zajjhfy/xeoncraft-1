@@ -29,6 +29,7 @@ services:
     command: ["--config", "/etc/xeoncraft-deploy/livekit.yaml", "--node-ip", "${LIVEKIT_NODE_IP:?set LIVEKIT_NODE_IP}"]
     environment:
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?set LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET:?set LIVEKIT_API_SECRET}"
+      LIVEKIT_WEBHOOK_API_KEY: "${LIVEKIT_API_KEY:?set LIVEKIT_API_KEY}"
     volumes:
       - ./deploy:/etc/xeoncraft-deploy:ro
     ports:

@@ -48,6 +48,7 @@ pub struct Voice {
     livekit: LiveKit,
     screen_state: ScreenState,
     state_changed: watch::Sender<u64>,
+    presence_changed: watch::Sender<()>,
     cached_presence: Arc<RwLock<Option<CachedPresence>>>,
 }
 
@@ -81,10 +82,12 @@ impl Voice {
             "invalid LiveKit credentials"
         );
         let (state_changed, _) = watch::channel(0_u64);
+        let (presence_changed, _) = watch::channel(());
         Ok(Self {
             livekit: LiveKit::new(url, key, secret)?,
             screen_state: ScreenState::default(),
             state_changed,
+            presence_changed,
             cached_presence: Arc::new(RwLock::new(None)),
         })
     }
@@ -108,6 +111,13 @@ impl Voice {
     fn notify_state_changed(&self) {
         self.state_changed
             .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
+    pub(crate) fn handle_webhook(&self, token: &str, body: &[u8]) -> Result<()> {
+        if self.livekit.is_presence_event(token, body)? {
+            self.presence_changed.send_replace(());
+        }
+        Ok(())
     }
 
     pub(crate) fn close_room(&self, channel: Uuid) {
@@ -277,6 +287,7 @@ impl Voice {
         let (output, snapshots) = watch::channel(VoiceSnapshot::unavailable());
         let voice = self.clone();
         let mut state_rx = voice.state_changed.subscribe();
+        let mut presence_rx = voice.presence_changed.subscribe();
         tokio::spawn(async move {
             let mut timer = interval(POLL_INTERVAL);
             timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -286,6 +297,7 @@ impl Voice {
                 let is_state_only = tokio::select! {
                     () = output.closed() => break,
                     _ = timer.tick() => false,
+                    _ = presence_rx.changed() => false,
                     changed = state_rx.changed() => {
                         if changed.is_err() {
                             break;

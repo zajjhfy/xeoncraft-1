@@ -299,15 +299,15 @@ function ChannelWorkspace({
   const closeAdmin = useCallback(() => setAdminOpen(false), []);
   const isAdmin = data.user.role === "founder" || data.user.role === "admin";
   const editingChannel = isAdmin ? channels.find((channel) => channel.id === editingChannelId) : undefined;
-  const voice = useVoiceRooms(connection, profile, token, data.user.id, sounds);
+  const voice = useVoiceRooms(connection, profile, token, data.user, sounds);
   const [streamFocus, setStreamFocus] = useState<{ channelId: string; streamId: string }>();
   const [pendingWatch, setPendingWatch] = useState<PendingWatch | null>(null);
-  const activeVoiceChannel = voice.callView.phase !== "idle" && voice.callView.channelId
+  const activeVoiceChannel = voice.callView.phase !== "idle" && voice.callView.phase !== "leaving" && voice.callView.channelId
     ? voiceChannels.find((channel) => channel.id === voice.callView.channelId)
     : undefined;
   const voiceChannelId = activeVoiceChannel?.id;
   const viewingVoiceCall = centerView === "voice" && Boolean(activeVoiceChannel);
-  if (streamFocus && (streamFocus.channelId !== voiceChannelId || voice.callView.phase === "leaving")) {
+  if (streamFocus && streamFocus.channelId !== voiceChannelId) {
     setStreamFocus(undefined);
   }
   const setFocusedStreamId = useCallback((streamId: string | null) => {

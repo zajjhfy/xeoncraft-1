@@ -415,15 +415,38 @@ describe("voice call", () => {
     fake.disconnect.mockImplementationOnce(() => new Promise<void>((resolve) => {
       releaseDisconnect = resolve;
     }));
+    const phases: string[] = [];
+    const unsubscribe = call.subscribe(() => phases.push(call.getView().phase));
     const switchingToB = call.join("room-b");
+    expect(call.getView()).toMatchObject({ phase: "joining", channelId: "room-b" });
     const switchingToC = call.join("room-c");
+    expect(call.getView()).toMatchObject({ phase: "joining", channelId: "room-c" });
     releaseDisconnect();
     await Promise.all([switchingToB, switchingToC]);
 
     expect(call.getView()).toMatchObject({ phase: "connected", channelId: "room-c" });
+    expect(phases).not.toContain("idle");
     expect(voiceToken).toHaveBeenCalledTimes(2);
     expect(voiceToken).toHaveBeenLastCalledWith(profile, "session", "room-c", expect.any(AbortSignal));
+    unsubscribe();
     await call.leave();
+  });
+
+  it("cancels the destination when leaving during a channel switch", async () => {
+    let releaseDisconnect!: () => void;
+    const call = new VoiceCall(profile, "session", vi.fn());
+    await call.join("room-a");
+    fake.disconnect.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      releaseDisconnect = resolve;
+    }));
+
+    const switching = call.join("room-b");
+    const leaving = call.leave();
+    expect(call.getView().phase).toBe("idle");
+    releaseDisconnect();
+    await Promise.all([switching, leaving]);
+    expect(call.getView().phase).toBe("idle");
+    expect(voiceToken).toHaveBeenCalledTimes(1);
   });
 
   it("stops a late microphone grant after leaving and skips the canceled connection", async () => {

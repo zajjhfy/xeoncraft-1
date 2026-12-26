@@ -14,6 +14,8 @@
 
 Файлы окружения: [deploy/.env.vps.example](../deploy/.env.vps.example) (VPS), [.env.example](../.env.example) (Tailscale), [deploy/.env.ci](../deploy/.env.ci) (только тесты/CI).
 
+Для обновления списка участников по событиям LiveKit использует внутренний адрес `http://server:3000/internal/livekit/webhook`. Compose передаёт ключ подписи через `LIVEKIT_WEBHOOK_API_KEY` из существующей переменной `LIVEKIT_API_KEY`. При обновлении установите новую версию `server` и пересоздайте `livekit` с обновлёнными Compose и [deploy/livekit.yaml](../deploy/livekit.yaml). Caddy этот маршрут не публикует.
+
 Для нативной демонстрации Windows перед выпуском клиента обновите образ `server` и загрузите новый `Caddyfile`. Клиент запрашивает отдельный токен у REST API и открывает сигналинг через `/rtc-native/rtc`. Действующий маршрут WebView сохраняет проверку `XEON_ALLOWED_ORIGINS`.
 
 ## Продакшен-профиль — VPS (`xeoncraft.tech`)

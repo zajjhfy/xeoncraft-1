@@ -477,6 +477,16 @@ export class VoiceCall {
 
   getView = () => this.view;
 
+  hasOtherSessionInRoom() {
+    const call = this.current;
+    if (!call || !this.selfId) return false;
+    for (const participant of call.room.remoteParticipants?.values() ?? []) {
+      if (!call.disconnectedIdentities.has(participant.identity) && !isScreenParticipant(participant)
+        && this.participantUserId(participant, false) === this.selfId) return true;
+    }
+    return false;
+  }
+
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -487,10 +497,12 @@ export class VoiceCall {
       return;
     }
     const generation = ++this.joinGeneration;
-    if (this.current) {
-      await this.end(this.current, undefined, true);
-    } else if (this.ending) {
-      await this.ending;
+    const ending = this.current ? this.end(this.current, undefined, true) : this.ending;
+    if (ending) {
+      if (generation === this.joinGeneration) {
+        this.update({ ...IDLE, phase: "joining", channelId });
+      }
+      await ending;
     }
     if (generation !== this.joinGeneration || this.current) return;
 
@@ -824,17 +836,18 @@ export class VoiceCall {
     }
   }
 
-  leave = async () => {
-    this.joinGeneration++;
-    if (this.current) await this.end(this.current);
-    else if (this.ending) await this.ending;
-  };
+  leave = () => this.stop(false);
 
-  dispose = async () => {
+  dispose = () => this.stop(true);
+
+  private async stop(silent: boolean) {
     this.joinGeneration++;
-    if (this.current) await this.end(this.current, undefined, true);
-    else if (this.ending) await this.ending;
-  };
+    if (this.ending && this.view.phase === "joining") {
+      this.update(IDLE);
+    }
+    if (this.current) await this.end(this.current, undefined, silent);
+    else await this.ending;
+  }
 
   play = async () => {
     await this.current?.room.startAudio().catch(() => undefined);
@@ -1932,8 +1945,11 @@ export class VoiceCall {
       }
       await call.room.disconnect().catch(() => undefined);
       await stopNative;
-      if (this.current === call) this.current = undefined;
-      this.update(error ? { ...IDLE, phase: "idle", channelId: call.channelId, error } : IDLE);
+      if (this.current !== call) return;
+      this.current = undefined;
+      if (this.view.phase === "leaving") {
+        this.update(error ? { ...IDLE, channelId: call.channelId, error } : IDLE);
+      }
     })();
     this.ending = run;
     try {

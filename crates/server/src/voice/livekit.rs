@@ -1,13 +1,16 @@
 use crate::now_ms;
-use anyhow::{Result, ensure};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use anyhow::{Context, Result, ensure};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use hmac::{Hmac, Mac};
 use reqwest::{Client, Url, redirect::Policy};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use uuid::Uuid;
 
@@ -68,6 +71,19 @@ pub(super) struct VoiceSession {
 }
 
 const DEAFENED_ATTRIBUTE: &str = "xeoncraft.deafened";
+
+#[derive(Deserialize)]
+struct WebhookClaims {
+    iss: String,
+    exp: i64,
+    nbf: Option<i64>,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+struct WebhookEvent {
+    event: String,
+}
 
 impl LiveKit {
     pub(super) fn new(url: &str, key: String, secret: String) -> Result<Self> {
@@ -140,6 +156,39 @@ impl LiveKit {
         Ok(participants.participants.iter().any(|participant| {
             participant.identity == session.to_string() && participant.state == "ACTIVE"
         }))
+    }
+
+    pub(super) fn is_presence_event(&self, token: &str, body: &[u8]) -> Result<bool> {
+        let (input, signature) = token
+            .rsplit_once('.')
+            .context("missing webhook signature")?;
+        let (header, claims) = input.split_once('.').context("missing webhook claims")?;
+        let header: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header)?)?;
+        ensure!(header["alg"] == "HS256", "invalid webhook algorithm");
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.secret.as_bytes())
+            .expect("HMAC supports arbitrary key lengths");
+        mac.update(input.as_bytes());
+        ensure!(
+            mac.verify_slice(&URL_SAFE_NO_PAD.decode(signature)?)
+                .is_ok(),
+            "invalid webhook signature"
+        );
+
+        let claims: WebhookClaims = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims)?)?;
+        let now = now_ms() / 1000;
+        ensure!(
+            claims.iss == *self.key && claims.exp > now && claims.nbf.is_none_or(|nbf| nbf <= now),
+            "invalid webhook issuer or validity period"
+        );
+        ensure!(
+            claims.sha256 == STANDARD.encode(Sha256::digest(body)),
+            "invalid webhook body"
+        );
+        let event: WebhookEvent = serde_json::from_slice(body)?;
+        Ok(matches!(
+            event.event.as_str(),
+            "participant_joined" | "participant_left"
+        ))
     }
 
     async fn participants(&self, channel: Uuid) -> Result<Participants> {

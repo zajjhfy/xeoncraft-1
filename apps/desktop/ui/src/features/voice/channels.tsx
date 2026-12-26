@@ -2,10 +2,10 @@ import {
   AudioLines, Check, ChevronDown, ChevronUp, Headphones, HeadphoneOff, Mic, MicOff,
   PhoneOff, Plus, Rss, ScreenShare, ScreenShareOff, Settings, Volume2,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatConnection } from "../../api/realtime";
 import { Button } from "../../components/ui/button";
-import type { Channel, MemberSummary, ServerProfile, VoiceScreenShare, VoiceSnapshot } from "../../generated/protocol";
+import type { Channel, MemberSummary, ServerProfile, User, VoiceScreenShare, VoiceSnapshot } from "../../generated/protocol";
 import { onLeaveVoice, onToggleDeafen, onToggleMicrophone, setTrayVoice } from "../../native/desktop";
 import type { OpenProfile } from "../profile-dialog";
 import { ServerAvatar } from "../server-avatar";
@@ -17,26 +17,63 @@ import type { NoiseSuppressionMode } from "./noise-suppression";
 import { StreamHoverCard, StreamHoverController } from "./stream-hover-card";
 import type { StreamHoverActionKind, StreamHoverTarget } from "./stream-hover-card";
 
+const LEAVE_RECONCILIATION_MS = 5000;
+
 export function useVoiceRooms(
   connection: ChatConnection,
   profile: ServerProfile,
   token: string,
-  selfId?: string,
+  self: User,
   sounds?: SoundPlayer,
 ) {
   const expire = useSession((state) => state.expireSession);
-  const [call] = useState(() => new VoiceCall(profile, token, expire, sounds, selfId));
+  const [call] = useState(() => new VoiceCall(profile, token, expire, sounds, self.id));
   const callView = useSyncExternalStore(call.subscribe, call.getView);
   const network = useSyncExternalStore(connection.subscribeStatus, connection.getStatus);
   const [snapshot, setSnapshot] = useState<VoiceSnapshot>();
+  const [pendingLeaves, setPendingLeaves] = useState<ReadonlySet<string>>(new Set());
 
-  useEffect(() => connection.subscribe((update) => {
-    if (update.type === "voice.snapshot") {
-      call.observeVoiceSnapshot(update.snapshot);
-      setSnapshot(update.snapshot);
-    }
-    if (update.type === "ready") setSnapshot((previous) => previous && { ...previous, stale: true });
-  }), [call, connection]);
+  useEffect(() => {
+    const pending = new Map<string, ReturnType<typeof setTimeout>>();
+    const clearLeave = (channelId: string) => {
+      clearTimeout(pending.get(channelId));
+      pending.delete(channelId);
+    };
+    const stopCall = call.subscribe(() => {
+      const { phase, channelId } = call.getView();
+      if (!channelId) return;
+      if (phase === "joining" && pending.has(channelId)) {
+        clearLeave(channelId);
+      } else if (phase === "leaving" && !pending.has(channelId) && !call.hasOtherSessionInRoom()) {
+        pending.set(channelId, setTimeout(() => {
+          clearLeave(channelId);
+          setPendingLeaves(new Set(pending.keys()));
+        }, LEAVE_RECONCILIATION_MS));
+      } else {
+        return;
+      }
+      setPendingLeaves(new Set(pending.keys()));
+    });
+    const stopConnection = connection.subscribe((update) => {
+      if (update.type === "voice.snapshot") {
+        call.observeVoiceSnapshot(update.snapshot);
+        setSnapshot(update.snapshot);
+        if (update.snapshot.stale || pending.size === 0) return;
+        const remaining = pending.size;
+        for (const channelId of pending.keys()) {
+          const room = update.snapshot.rooms.find((entry) => entry.channel_id === channelId);
+          if (!room?.participants.some((participant) => participant.id === self.id)) clearLeave(channelId);
+        }
+        if (pending.size !== remaining) setPendingLeaves(new Set(pending.keys()));
+      }
+      if (update.type === "ready") setSnapshot((previous) => previous && { ...previous, stale: true });
+    });
+    return () => {
+      stopCall();
+      stopConnection();
+      for (const timer of pending.values()) clearTimeout(timer);
+    };
+  }, [call, connection, self.id]);
   useEffect(() => {
     let active = true;
     const listeners = [
@@ -71,7 +108,25 @@ export function useVoiceRooms(
     void setTrayVoice(inVoice ? { muted, deafened } : null).catch(() => undefined);
   }, [inVoice, muted, deafened]);
 
-  return { call, callView, snapshot, stale: !snapshot || snapshot.stale || network !== "ready" };
+  const localChannelId = phase === "joining" || inVoice ? callView.channelId : undefined;
+  const { screenSharing } = callView;
+  const visibleSnapshot = useMemo(() => {
+    if (!localChannelId && pendingLeaves.size === 0) return snapshot;
+    const rooms = (snapshot?.rooms ?? []).map((room) => pendingLeaves.has(room.channel_id)
+      ? { ...room, participants: room.participants.filter((participant) => participant.id !== self.id) }
+      : room);
+    if (localChannelId) {
+      const roomIndex = rooms.findIndex((room) => room.channel_id === localChannelId);
+      const room = rooms[roomIndex];
+      if (!room?.participants.some((participant) => participant.id === self.id)) {
+        const participant = { ...self, microphone_muted: muted, deafened, screen_sharing: screenSharing };
+        if (room) rooms[roomIndex] = { ...room, participants: [...room.participants, participant] };
+        else rooms.push({ channel_id: localChannelId, participants: [participant] });
+      }
+    }
+    return { observed_at: snapshot?.observed_at ?? null, stale: snapshot?.stale ?? true, rooms };
+  }, [snapshot, pendingLeaves, self, localChannelId, muted, deafened, screenSharing]);
+  return { call, callView, snapshot: visibleSnapshot, stale: !snapshot || snapshot.stale || network !== "ready" };
 }
 
 export type VoiceRooms = ReturnType<typeof useVoiceRooms>;
@@ -200,7 +255,7 @@ export function VoiceChannels({
             {channels.map((channel) => {
               const { id, name } = channel;
               const phase = callView.channelId === id ? callView.phase : "idle";
-              const isCurrent = phase !== "idle";
+              const isCurrent = phase !== "idle" && phase !== "leaving";
               const isConnectedRoom = phase === "connected" || phase === "reconnecting";
               const snapshotParticipants = snapshot?.rooms.find((room) => room.channel_id === id)?.participants ?? [];
               const liveByUserId = isConnectedRoom
@@ -209,9 +264,10 @@ export function VoiceChannels({
               const mergedParticipants = (() => {
                 if (!liveByUserId || liveByUserId.size === 0) return snapshotParticipants;
                 const seen = new Set<string>();
-                const list = snapshotParticipants.map((entry) => {
+                const list = snapshotParticipants.filter((entry) => {
+                  if (phase === "connected" && !liveByUserId.has(entry.id)) return false;
                   seen.add(entry.id);
-                  return entry;
+                  return true;
                 });
                 for (const live of liveByUserId.values()) {
                   if (seen.has(live.userId)) continue;

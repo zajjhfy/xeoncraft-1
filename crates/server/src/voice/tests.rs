@@ -8,11 +8,14 @@ use axum::{
     response::IntoResponse,
     routing::post,
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use hmac::{Hmac, Mac};
 use protocol::auth::RedeemRequest;
 use serde_json::{Value, json};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU8, Ordering},
@@ -22,6 +25,114 @@ use tower::ServiceExt;
 
 const KEY: &str = "test-api-key";
 const SECRET: &str = "voice-roomservice-test-secret-0000";
+
+fn signed_webhook(body: &str) -> String {
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+    let claims = URL_SAFE_NO_PAD.encode(
+        json!({
+            "iss": KEY,
+            "exp": now_ms() / 1000 + 60,
+            "sha256": STANDARD.encode(Sha256::digest(body.as_bytes())),
+        })
+        .to_string(),
+    );
+    let input = format!("{header}.{claims}");
+    let mut mac = Hmac::<Sha256>::new_from_slice(SECRET.as_bytes()).unwrap();
+    mac.update(input.as_bytes());
+    format!(
+        "{input}.{}",
+        URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+    )
+}
+
+#[tokio::test]
+async fn signed_livekit_webhooks_refresh_voice_presence_before_the_next_poll() {
+    let directory = TempDir::new().unwrap();
+    let (config, database) = database(&directory).await;
+    let pool = database.pool.clone();
+    let (_, session, user) = user(&pool).await;
+    let channel = channels::list(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.kind == ChannelKind::Voice)
+        .unwrap()
+        .id;
+    let service = Arc::new(DynamicRoomService {
+        channel,
+        participants: Mutex::new(Vec::new()),
+    });
+    let fake = Router::new()
+        .route(
+            "/twirp/livekit.RoomService/{method}",
+            post(dynamic_room_service),
+        )
+        .with_state(service.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let listener = tokio::spawn(async { axum::serve(listener, fake).await.unwrap() });
+    let voice = Voice::new(&url, KEY.into(), SECRET.into()).unwrap();
+    let app = http::router_with_voice(database, &config, voice.clone())
+        .await
+        .unwrap();
+    let mut snapshots = voice.observe(pool);
+    timeout(POLL_TIMEOUT, snapshots.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        snapshots.borrow_and_update().rooms[0]
+            .participants
+            .is_empty()
+    );
+
+    let send = |body: &'static str, token: String| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/internal/livekit/webhook")
+                .header("authorization", token)
+                .header("content-type", "application/webhook+json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+    };
+    let join = r#"{"event":"participant_joined"}"#;
+    let leave = r#"{"event":"participant_left"}"#;
+    *service.participants.lock().unwrap() = vec![json!({"identity": session, "state": "ACTIVE"})];
+    assert_eq!(
+        send(join, signed_webhook(leave)).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(join, signed_webhook(join)).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    timeout(Duration::from_secs(1), snapshots.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        snapshots.borrow_and_update().rooms[0].participants[0].user,
+        user
+    );
+
+    service.participants.lock().unwrap().clear();
+    assert_eq!(
+        send(leave, signed_webhook(leave)).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    timeout(Duration::from_secs(1), snapshots.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        snapshots.borrow_and_update().rooms[0]
+            .participants
+            .is_empty()
+    );
+    listener.abort();
+}
 
 fn verified(token: &str) -> Value {
     let (claims, signature) = token.rsplit_once('.').unwrap();
