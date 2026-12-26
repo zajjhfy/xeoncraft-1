@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
 import { HttpError } from "../api/client";
 import { Button } from "../components/ui/button";
+import { Switch } from "../components/ui/switch";
 import { showToast } from "../components/ui/toast";
 import type { AccountProfile, BackgroundInfo, UpdateProfileRequest, VoiceShortcuts } from "../generated/protocol";
 import { backgroundInfo, openDevtools, setCloseToTray } from "../native/desktop";
@@ -186,15 +187,19 @@ function OtherControls({ onBusy }: { onBusy: (busy: boolean) => void }) {
   }
 
   return (
-    <fieldset className="settings-options" aria-label="Закрытие окна" disabled={saving || !background?.tray_available}>
-      <label className="flex items-center justify-between gap-3 text-[13px]">
-        <span>Сворачивать xeoncraft в трей при закрытии</span>
-        <input className="shrink-0 accent-[var(--server-accent)]" type="checkbox" role="switch" checked={Boolean(background?.close_to_tray)}
-          onChange={(event) => void change(event.currentTarget.checked)} />
-      </label>
+    <div className="settings-other">
+      <fieldset className="settings-options settings-option-card" aria-label="Закрытие окна" disabled={saving || !background?.tray_available}>
+        <label className="settings-option-switch">
+          <span>Сворачивать xeoncraft в трей при закрытии</span>
+          <Switch
+            checked={Boolean(background?.close_to_tray)}
+            onChange={(event) => void change(event.currentTarget.checked)}
+          />
+        </label>
+      </fieldset>
       {background && !background.tray_available && <p className="field-hint">Системный трей недоступен.</p>}
       {error && <p className="error" role="alert">{error}</p>}
-    </fieldset>
+    </div>
   );
 }
 
