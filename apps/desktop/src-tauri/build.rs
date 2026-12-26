@@ -19,6 +19,8 @@ fn main() {
             "set_close_to_tray",
             "set_tray_voice",
             "notify_chat_message",
+            "get_app_icon",
+            "set_app_icon",
             "system_idle",
             "save_chat_image",
             "app_version",

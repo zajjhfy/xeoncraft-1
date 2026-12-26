@@ -10,10 +10,14 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Button } from "../../components/ui/button";
 import { showToast } from "../../components/ui/toast";
+import type { AppIconId } from "../../generated/protocol";
+import { getAppIcon, nativeMessage, setAppIcon } from "../../native/desktop";
+import { APP_ICON_PRESETS, AppIconGlyph } from "./app-icon-presets";
 import { decodeThemeCode, encodeThemeCode, exportThemeJson, importThemeJson } from "./appearance-codec";
 import { pickContrastingInk, resolveEffectivePalette } from "./appearance-color";
 import {
@@ -618,6 +622,8 @@ function ColorsTab() {
         </div>
       </div>
 
+      <AppIconPicker />
+
       <details className="appearance-palette-editor">
         <summary>
           <span>Точная настройка цветов</span>
@@ -686,6 +692,69 @@ function ColorsTab() {
         </div>
       </details>
     </>
+  );
+}
+
+function AppIconPicker() {
+  const [selected, setSelected] = useState<AppIconId>("forest");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const native = isTauri();
+
+  useEffect(() => {
+    if (!native) return;
+    let active = true;
+    void getAppIcon().then(
+      (icon) => { if (active) setSelected(icon); },
+      () => { if (active) setError("Не удалось загрузить выбранную иконку приложения."); },
+    );
+    return () => { active = false; };
+  }, [native]);
+
+  async function choose(icon: AppIconId) {
+    if (saving || icon === selected) return;
+    setError("");
+    if (!native) {
+      setSelected(icon);
+      return;
+    }
+    setSaving(true);
+    try {
+      await setAppIcon(icon);
+      setSelected(icon);
+      showToast("Иконка приложения обновлена");
+    } catch (failure) {
+      setError(nativeMessage(failure));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="appearance-group">
+      <span className="appearance-group-title">Иконка приложения</span>
+      <div className="appearance-card">
+        <p className="field-hint">
+          Меняет иконку окна, панели задач и трея. Не зависит от выбранной темы.
+        </p>
+        <div className="appearance-app-icon-grid" role="group" aria-label="Выбор иконки приложения">
+          {APP_ICON_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className="appearance-app-icon-card"
+              aria-pressed={selected === preset.id}
+              disabled={saving}
+              onClick={() => { void choose(preset.id); }}
+            >
+              <AppIconGlyph preset={preset} size={34} />
+              <span>{preset.name}</span>
+            </button>
+          ))}
+        </div>
+        {error && <p className="error" role="alert">{error}</p>}
+      </div>
+    </div>
   );
 }
 

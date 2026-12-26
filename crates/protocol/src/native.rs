@@ -141,3 +141,17 @@ pub struct ScreenSharePreview {
     pub mime: String,
     pub data_base64: String,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppIconId {
+    #[default]
+    Forest,
+    Contrast,
+    Oled,
+    Graphite,
+    Midnight,
+    Amber,
+    LightForest,
+    LightContrast,
+}

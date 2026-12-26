@@ -550,7 +550,8 @@ pub fn run() {
                 .min_inner_size(570.0, 490.0)
                 .visible(false)
                 .build()?;
-            background::setup(app, config_dir.join("close-to-tray.json"));
+            let initial_icon = crate::app_icon::setup(app, config_dir.join("app-icon.json"));
+            background::setup(app, config_dir.join("close-to-tray.json"), initial_icon);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = start(handle.clone(), saved).await {
@@ -577,6 +578,8 @@ pub fn run() {
             background::set_close_to_tray,
             background::set_tray_voice,
             background::notify_chat_message,
+            crate::app_icon::get_app_icon,
+            crate::app_icon::set_app_icon,
             crate::idle::system_idle,
             crate::image_download::save_chat_image,
             updater::app_version,

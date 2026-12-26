@@ -177,3 +177,5 @@ export type ScreenShareNotice = { id: string, message: string, audio_stopped?: b
 export type ScreenShareSelectionInfo = { title: string, quality: string, has_audio: boolean, };
 
 export type ScreenSharePreview = { id: string, mime: string, data_base64: string, };
+
+export type AppIconId = "forest" | "contrast" | "oled" | "graphite" | "midnight" | "amber" | "light-forest" | "light-contrast";

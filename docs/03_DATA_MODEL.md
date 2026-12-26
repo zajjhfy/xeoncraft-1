@@ -32,7 +32,7 @@ SQLite работает на локальном томе (WAL, `FOREIGN KEY`, `b
 
 - **Axum (память):** счётчики WS и флаги бездействия на каждое соединение, последний `VoiceSnapshot` от LiveKit. Профили сверяются после HTTP-записей и раз в секунду (для изменений роли из CLI).
 - **LiveKit (память):** активные комнаты (имя = UUID канала), участники (`identity` = UUID сессии, `metadata` = UUID аккаунта, атрибут `xeoncraft.deafened`), треки.
-- **Tauri (OS):** файл профиля `(canonical_origin, server_id)` и флаг `restore_session`; bearer-токен в системном keyring. Локальная настройка закрытия в трей хранится отдельно в `close-to-tray.json` в каталоге конфигурации приложения и применяется до запуска WebView. Папка последнего сохранённого изображения хранится в `image-download-directory.json`.
+- **Tauri (OS):** файл профиля `(canonical_origin, server_id)` и флаг `restore_session`; bearer-токен в системном keyring. Локальная настройка закрытия в трей хранится отдельно в `close-to-tray.json` в каталоге конфигурации приложения и применяется до запуска WebView. Выбранная иконка приложения (одна из 8 заготовленных, не зависит от темы) хранится в `app-icon.json`. Папка последнего сохранённого изображения хранится в `image-download-directory.json`.
 - **WebView (память):** сообщения, ограниченный LRU-кеш `blob:`-URL изображений чата (до 32 файлов / 64 МиБ, очищается при выходе/смене сессии), голосовые JWT, состояние звонка, черновики каналов.
 - **WebView (`localStorage`):**
   - `xeoncraft.voice.noiseSuppression` — `off` \| `standard` (default) \| `rnnoise`

@@ -3,8 +3,8 @@ use crate::{
     profile,
 };
 use protocol::native::{
-    BackgroundInfo, CHECK_UPDATES_EVENT, LEAVE_VOICE_EVENT, NativeError, TOGGLE_DEAFEN_EVENT,
-    TOGGLE_MICROPHONE_EVENT, TrayVoice, VoiceShortcuts,
+    AppIconId, BackgroundInfo, CHECK_UPDATES_EVENT, LEAVE_VOICE_EVENT, NativeError,
+    TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT, TrayVoice, VoiceShortcuts,
 };
 use std::{fs, path::PathBuf, sync::Mutex};
 use tauri::{
@@ -15,7 +15,7 @@ use tauri::{
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
-const TRAY: &str = "xeoncraft";
+pub(crate) const TRAY: &str = "xeoncraft";
 const SHOW: &str = "show";
 const MUTE: &str = "mute";
 const DEAFEN: &str = "deafen";
@@ -73,8 +73,8 @@ impl TrayMenu {
     }
 }
 
-pub(crate) fn setup(app: &App, close_to_tray_path: PathBuf) {
-    let tray = install_tray(app)
+pub(crate) fn setup(app: &App, close_to_tray_path: PathBuf, initial_icon: AppIconId) {
+    let tray = install_tray(app, initial_icon)
         .map_err(|error| {
             eprintln!("Не удалось создать системный трей: {error}");
         })
@@ -108,7 +108,7 @@ pub(crate) fn setup(app: &App, close_to_tray_path: PathBuf) {
     });
 }
 
-fn install_tray(app: &App) -> tauri::Result<TrayMenu> {
+fn install_tray(app: &App, initial_icon: AppIconId) -> tauri::Result<TrayMenu> {
     let open = MenuItem::with_id(app, SHOW, "Открыть xeoncraft", true, None::<&str>)?;
     let microphone = MenuItem::with_id(app, MUTE, "Выключить микрофон", true, None::<&str>)?;
     let sound = MenuItem::with_id(app, DEAFEN, "Выключить звук", true, None::<&str>)?;
@@ -161,10 +161,7 @@ fn install_tray(app: &App) -> tauri::Result<TrayMenu> {
                 show_window(tray.app_handle());
             }
         });
-    let tray = match app.default_window_icon() {
-        Some(icon) => tray.icon(icon.clone()),
-        None => tray,
-    };
+    let tray = tray.icon(crate::app_icon::initial_image(initial_icon));
     tray.build(app)?;
     Ok(TrayMenu {
         menu,
