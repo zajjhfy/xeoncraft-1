@@ -1,4 +1,9 @@
-use crate::{auth, presence::Presence, profiles};
+use crate::{
+    auth, channels,
+    presence::Presence,
+    profiles,
+    typing::{Typing, TypingEvent},
+};
 use axum::{
     extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code},
     response::Response,
@@ -32,12 +37,21 @@ const AUTH_DEADLINE: Duration = Duration::from_secs(5);
 const IO_DEADLINE: Duration = Duration::from_secs(3);
 const HEARTBEAT: Duration = Duration::from_secs(HEARTBEAT_SECONDS);
 const PROFILE_RECONCILE: Duration = Duration::from_secs(1);
+const TYPING_RATE_BURST: u32 = 10;
+const TYPING_RATE_REFILL: Duration = Duration::from_millis(500);
 
 #[derive(Clone)]
 enum RealtimeEvent {
     Broadcast(Utf8Bytes),
+    Others {
+        exclude_user_id: Uuid,
+        payload: Utf8Bytes,
+    },
     Revoked(Arc<[Uuid]>),
-    User { user_id: Uuid, payload: Utf8Bytes },
+    User {
+        user_id: Uuid,
+        payload: Utf8Bytes,
+    },
 }
 
 struct PreAuthIpGuard {
@@ -67,6 +81,7 @@ pub(crate) struct Realtime {
     connections: Arc<Semaphore>,
     voice: Option<watch::Receiver<VoiceSnapshot>>,
     presence: Presence,
+    typing: Typing,
     profile_changes: watch::Sender<()>,
 }
 
@@ -79,6 +94,7 @@ impl Default for Realtime {
             connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             voice: None,
             presence: Presence::default(),
+            typing: Typing::default(),
             profile_changes: watch::Sender::default(),
         }
     }
@@ -88,6 +104,14 @@ impl Realtime {
     pub(crate) fn with_voice(voice: watch::Receiver<VoiceSnapshot>) -> Self {
         Self {
             voice: Some(voice),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_typing_ttl(ttl: Duration) -> Self {
+        Self {
+            typing: Typing::with_ttl(ttl),
             ..Self::default()
         }
     }
@@ -121,6 +145,7 @@ impl Realtime {
         let events = self.events.clone();
         let voice = self.voice.clone();
         let presence = self.presence.clone();
+        let typing = self.typing.clone();
         Some(
             upgrade
                 .max_frame_size(MAX_INCOMING_BYTES)
@@ -135,6 +160,7 @@ impl Realtime {
                         events,
                         voice,
                         presence,
+                        typing,
                         connections,
                         pre_auth_permit,
                         ip_guard,
@@ -168,7 +194,56 @@ impl Realtime {
     }
 
     pub(crate) fn channel_deleted(&self, channel_id: Uuid) {
+        publish_typing(&self.events, self.typing.clear_channel(channel_id));
         self.publish(ServerFrame::ChannelDeleted { channel_id });
+    }
+
+    pub(crate) fn clear_typing_for_user(&self, channel_id: Uuid, user_id: Uuid) {
+        publish_typing(
+            &self.events,
+            self.typing.clear_user_in_channel(channel_id, user_id),
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn typing_session_count(&self, channel_id: Uuid, user_id: Uuid) -> usize {
+        self.typing.session_count(channel_id, user_id)
+    }
+
+    pub(crate) fn observe_typing(&self) {
+        let mut shutdown = self.profile_changes.subscribe();
+        let typing = self.typing.clone();
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            loop {
+                match typing.next_expiry() {
+                    None => {
+                        tokio::select! {
+                            _ = typing.notify().notified() => {}
+                            result = shutdown.changed() => {
+                                if result.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Some(deadline) => {
+                        let deadline = tokio::time::Instant::from_std(deadline);
+                        tokio::select! {
+                            _ = tokio::time::sleep_until(deadline) => {
+                                publish_typing(&events, typing.expire_now());
+                            }
+                            _ = typing.notify().notified() => {}
+                            result = shutdown.changed() => {
+                                if result.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
     }
 
     pub(crate) fn read_state_updated(&self, user_id: Uuid, read_state: ChannelReadState) {
@@ -184,6 +259,7 @@ impl Realtime {
         let mut changes = self.profile_changes.subscribe();
         let mut previous = profile_index(&pool).await?;
         let events = self.events.clone();
+        let typing = self.typing.clone();
         tokio::spawn(async move {
             let mut reconcile = interval_at(Instant::now() + PROFILE_RECONCILE, PROFILE_RECONCILE);
             reconcile.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -203,12 +279,16 @@ impl Realtime {
                         continue;
                     }
                 };
-                if events.receiver_count() > 0 {
-                    for id in previous.keys().filter(|id| !current.contains_key(id)) {
+                for id in previous.keys().filter(|id| !current.contains_key(id)) {
+                    let stopped = typing.clear_user(*id);
+                    if events.receiver_count() > 0 {
+                        publish_typing(&events, stopped);
                         let _ = events.send(RealtimeEvent::Broadcast(encode(
                             &ServerFrame::MemberDeleted { user_id: *id },
                         )));
                     }
+                }
+                if events.receiver_count() > 0 {
                     for (id, profile) in &current {
                         if previous.get(id) != Some(profile) {
                             let _ = events.send(RealtimeEvent::Broadcast(encode(
@@ -255,6 +335,97 @@ async fn profile_index(pool: &SqlitePool) -> anyhow::Result<BTreeMap<Uuid, Accou
         .collect())
 }
 
+struct TypingGuard {
+    session_id: Uuid,
+    user_id: Uuid,
+    typing: Typing,
+    events: broadcast::Sender<RealtimeEvent>,
+}
+
+impl TypingGuard {
+    fn start(&self, channel_id: Uuid) {
+        publish_typing(
+            &self.events,
+            self.typing.start(self.session_id, self.user_id, channel_id),
+        );
+    }
+
+    fn stop(&self, channel_id: Uuid) {
+        publish_typing(&self.events, self.typing.stop(self.session_id, channel_id));
+    }
+}
+
+impl Drop for TypingGuard {
+    fn drop(&mut self) {
+        publish_typing(&self.events, self.typing.clear_session(self.session_id));
+    }
+}
+
+struct TypingRateLimiter {
+    tokens: u32,
+    last_refill: Instant,
+}
+
+impl TypingRateLimiter {
+    fn new() -> Self {
+        Self {
+            tokens: TYPING_RATE_BURST,
+            last_refill: Instant::now(),
+        }
+    }
+
+    fn allow(&mut self) -> bool {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_refill);
+        let refilled = (elapsed.as_millis() / TYPING_RATE_REFILL.as_millis()) as u32;
+        if refilled > 0 {
+            self.tokens = (self.tokens + refilled).min(TYPING_RATE_BURST);
+            self.last_refill += TYPING_RATE_REFILL * refilled;
+        }
+        if self.tokens == 0 {
+            return false;
+        }
+        self.tokens -= 1;
+        true
+    }
+}
+
+fn publish_typing(events: &broadcast::Sender<RealtimeEvent>, typing_events: Vec<TypingEvent>) {
+    if typing_events.is_empty() || events.receiver_count() == 0 {
+        return;
+    }
+    for event in typing_events {
+        let (exclude_user_id, frame) = match event {
+            TypingEvent::Started {
+                channel_id,
+                user_id,
+                expires_in_ms,
+            } => (
+                user_id,
+                ServerFrame::TypingStarted {
+                    channel_id,
+                    user_id,
+                    expires_in_ms,
+                },
+            ),
+            TypingEvent::Stopped {
+                channel_id,
+                user_id,
+            } => (
+                user_id,
+                ServerFrame::TypingStopped {
+                    channel_id,
+                    user_id,
+                },
+            ),
+        };
+        let _ = events.send(RealtimeEvent::Others {
+            exclude_user_id,
+            payload: encode(&frame),
+        });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn serve(
     mut socket: WebSocket,
@@ -263,6 +434,7 @@ async fn serve(
     events: broadcast::Sender<RealtimeEvent>,
     mut voice: Option<watch::Receiver<VoiceSnapshot>>,
     presence: Presence,
+    typing: Typing,
     connections: Arc<Semaphore>,
     pre_auth_permit: OwnedSemaphorePermit,
     ip_guard: Option<PreAuthIpGuard>,
@@ -307,6 +479,18 @@ async fn serve(
             return;
         }
     }
+    for frame in typing.active_frames_for(user_id) {
+        if !send(&mut socket, Message::Text(encode(&frame))).await {
+            return;
+        }
+    }
+    let typing_guard = TypingGuard {
+        session_id,
+        user_id,
+        typing,
+        events,
+    };
+    let mut typing_limiter = TypingRateLimiter::new();
     let mut heartbeat = interval_at(Instant::now() + HEARTBEAT, HEARTBEAT);
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut counter = 0_u64;
@@ -340,6 +524,32 @@ async fn serve(
                             break close_code::AGAIN;
                         }
                     }
+                    Ok(ClientFrame::TypingStart { channel_id }) => {
+                        if !typing_guard
+                            .typing
+                            .should_ignore_refresh(session_id, channel_id)
+                            && typing_limiter.allow()
+                        {
+                            match timeout(
+                                IO_DEADLINE,
+                                channels::is_text_channel(&read_pool, channel_id),
+                            )
+                            .await
+                            {
+                                Ok(Ok(true)) => typing_guard.start(channel_id),
+                                Ok(Ok(false)) => {}
+                                Ok(Err(error)) => {
+                                    tracing::warn!(%error, %channel_id, "could not validate typing channel");
+                                }
+                                Err(_) => {
+                                    tracing::warn!(%channel_id, "timed out validating typing channel");
+                                }
+                            }
+                        }
+                    }
+                    Ok(ClientFrame::TypingStop { channel_id }) => {
+                        typing_guard.stop(channel_id);
+                    }
                     _ => break PROTOCOL_CLOSED,
                 },
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
@@ -364,6 +574,15 @@ async fn serve(
                         return;
                     }
                 }
+                Ok(RealtimeEvent::Others {
+                    exclude_user_id,
+                    payload,
+                }) => {
+                    if exclude_user_id != user_id && !send(&mut socket, Message::Text(payload)).await
+                    {
+                        return;
+                    }
+                }
                 Ok(RealtimeEvent::User { user_id: target, payload }) => {
                     if target == user_id && !send(&mut socket, Message::Text(payload)).await {
                         return;
@@ -383,6 +602,7 @@ async fn serve(
             }
         }
     };
+    drop(typing_guard);
     drop(connection);
     close(&mut socket, code).await;
 }

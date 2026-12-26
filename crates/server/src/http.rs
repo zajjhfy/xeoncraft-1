@@ -92,6 +92,7 @@ async fn build_router(
     voice: Option<Voice>,
 ) -> anyhow::Result<Router> {
     realtime.observe_profiles(db.read_pool.clone()).await?;
+    realtime.observe_typing();
     let state = AppState {
         db: Arc::new(db),
         allowed_origins: config.allowed_origins.clone().into(),
@@ -722,6 +723,7 @@ async fn send_message(
             read_state,
         } => {
             let author_id = message.author.id;
+            state.realtime.clear_typing_for_user(channel_id, author_id);
             state.realtime.message_created(message.clone());
             if let Some(read_state) = read_state {
                 state.realtime.read_state_updated(author_id, read_state);

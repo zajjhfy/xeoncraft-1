@@ -9,7 +9,8 @@ type Status = "connecting" | "ready" | "reconnecting" | "protocol-error";
 type Update = Extract<ServerFrame, {
   type: "ready" | "message.created" | "message.updated" | "message.deleted"
     | "channel.created" | "channel.updated" | "channel.deleted"
-    | "read_state.updated" | "member.updated" | "member.deleted" | "voice.snapshot";
+    | "read_state.updated" | "member.updated" | "member.deleted" | "voice.snapshot"
+    | "typing.started" | "typing.stopped";
 }> | { type: "wake" };
 const READY_TIMEOUT = 12_000;
 const HEARTBEAT_TIMEOUT = (HEARTBEAT_SECONDS * 2 + 5) * 1000;
@@ -136,6 +137,25 @@ export function parseServerFrame(data: unknown): ServerFrame | undefined {
         return { type: frame.type, id: frame.id };
       }
       break;
+    case "typing.started":
+      if ("channel_id" in frame && typeof frame.channel_id === "string" && frame.channel_id.length > 0
+        && "user_id" in frame && typeof frame.user_id === "string" && frame.user_id.length > 0
+        && "expires_in_ms" in frame && typeof frame.expires_in_ms === "number"
+        && Number.isSafeInteger(frame.expires_in_ms) && frame.expires_in_ms > 0) {
+        return {
+          type: frame.type,
+          channel_id: frame.channel_id,
+          user_id: frame.user_id,
+          expires_in_ms: frame.expires_in_ms,
+        };
+      }
+      break;
+    case "typing.stopped":
+      if ("channel_id" in frame && typeof frame.channel_id === "string" && frame.channel_id.length > 0
+        && "user_id" in frame && typeof frame.user_id === "string" && frame.user_id.length > 0) {
+        return { type: frame.type, channel_id: frame.channel_id, user_id: frame.user_id };
+      }
+      break;
     default:
       return undefined;
   }
@@ -153,6 +173,7 @@ export class ChatConnection {
   private samplingSocket: WebSocket | undefined;
   private lastIdle: boolean | undefined;
   private readonly updates = new Set<(update: Update) => void>();
+  private readonly detachListeners = new Set<() => void>();
   private readonly statusListeners = new Set<() => void>();
   private readonly presenceListeners = new Set<() => void>();
 
@@ -181,6 +202,23 @@ export class ChatConnection {
     if (this.socket && this.presence?.ownMode) {
       this.send(this.socket, { type: "presence.set_mode", mode });
     }
+  }
+
+  sendTypingStart(channelId: string): boolean {
+    if (!this.socket || this.status !== "ready") return false;
+    this.send(this.socket, { type: "typing.start", channel_id: channelId });
+    return true;
+  }
+
+  sendTypingStop(channelId: string): boolean {
+    if (!this.socket || this.status !== "ready") return false;
+    this.send(this.socket, { type: "typing.stop", channel_id: channelId });
+    return true;
+  }
+
+  subscribeDetach(listener: () => void) {
+    this.detachListeners.add(listener);
+    return () => { this.detachListeners.delete(listener); };
   }
 
   subscribe(listener: (update: Update) => void) {
@@ -303,6 +341,7 @@ export class ChatConnection {
     this.lastIdle = undefined;
     this.samplingSocket = undefined;
     this.setPresence(undefined);
+    for (const listener of this.detachListeners) listener();
     if (socket) {
       socket.onopen = socket.onmessage = socket.onclose = null;
       socket.close();

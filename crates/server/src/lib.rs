@@ -9,6 +9,7 @@ mod presence;
 mod profiles;
 mod read_states;
 mod realtime;
+mod typing;
 pub mod voice;
 
 use anyhow::{Context, Result};

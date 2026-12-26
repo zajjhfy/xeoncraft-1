@@ -25,7 +25,7 @@ use protocol::native::{
 };
 use protocol::realtime::{
     ActivityMode, ClientFrame, HEARTBEAT_SECONDS, PROTOCOL_CLOSED, PublicActivity, SESSION_CLOSED,
-    ServerFrame,
+    ServerFrame, TYPING_TTL_MS,
 };
 use protocol::voice::{
     MAX_SCREEN_SHARE_PREVIEW_BYTES, MAX_SCREEN_SHARE_QUALITY_LENGTH, MAX_SCREEN_SHARE_TITLE_LENGTH,
@@ -114,6 +114,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         declaration::<VoiceRoom>(),
         declaration::<VoiceSnapshot>(),
         format!("export const HEARTBEAT_SECONDS = {HEARTBEAT_SECONDS};"),
+        format!("export const TYPING_TTL_MS = {TYPING_TTL_MS};"),
         format!("export const SESSION_CLOSED = {SESSION_CLOSED};"),
         format!("export const PROTOCOL_CLOSED = {PROTOCOL_CLOSED};"),
         declaration::<ActivityMode>(),

@@ -120,6 +120,8 @@ export type VoiceSnapshot = { rooms: Array<VoiceRoom>, observed_at: string | nul
 
 export const HEARTBEAT_SECONDS = 15;
 
+export const TYPING_TTL_MS = 6000;
+
 export const SESSION_CLOSED = 4401;
 
 export const PROTOCOL_CLOSED = 1002;
@@ -128,9 +130,9 @@ export type ActivityMode = "online" | "invisible" | "do_not_disturb";
 
 export type PublicActivity = "online" | "away" | "do_not_disturb";
 
-export type ClientFrame = { "type": "auth", token: string, } | { "type": "pong", id: string, } | { "type": "presence.set_mode", mode: ActivityMode, } | { "type": "presence.set_idle", idle: boolean, };
+export type ClientFrame = { "type": "auth", token: string, } | { "type": "pong", id: string, } | { "type": "presence.set_mode", mode: ActivityMode, } | { "type": "presence.set_idle", idle: boolean, } | { "type": "typing.start", channel_id: string, } | { "type": "typing.stop", channel_id: string, };
 
-export type ServerFrame = { "type": "ready" } | { "type": "message.created", message: Message, } | { "type": "message.updated", message: Message, } | { "type": "message.deleted", channel_id: string, message_id: string, } | { "type": "channel.created", channel: Channel, } | { "type": "channel.updated", channel: Channel, } | { "type": "channel.deleted", channel_id: string, } | { "type": "read_state.updated", read_state: ChannelReadState, } | { "type": "member.deleted", user_id: string, } | { "type": "member.updated", member: MemberSummary, profile?: AccountProfile, } | { "type": "voice.snapshot", snapshot: VoiceSnapshot, } | { "type": "presence.snapshot", online_user_ids: Array<string>, activity?: { [key in string]?: PublicActivity }, own_mode?: ActivityMode, } | { "type": "ping", id: string, };
+export type ServerFrame = { "type": "ready" } | { "type": "message.created", message: Message, } | { "type": "message.updated", message: Message, } | { "type": "message.deleted", channel_id: string, message_id: string, } | { "type": "channel.created", channel: Channel, } | { "type": "channel.updated", channel: Channel, } | { "type": "channel.deleted", channel_id: string, } | { "type": "read_state.updated", read_state: ChannelReadState, } | { "type": "member.deleted", user_id: string, } | { "type": "member.updated", member: MemberSummary, profile?: AccountProfile, } | { "type": "voice.snapshot", snapshot: VoiceSnapshot, } | { "type": "presence.snapshot", online_user_ids: Array<string>, activity?: { [key in string]?: PublicActivity }, own_mode?: ActivityMode, } | { "type": "ping", id: string, } | { "type": "typing.started", channel_id: string, user_id: string, expires_in_ms: number, } | { "type": "typing.stopped", channel_id: string, user_id: string, };
 
 export type ServerProfile = { origin: string, server_id: string, };
 

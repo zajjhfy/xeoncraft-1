@@ -281,4 +281,46 @@ describe("application WebSocket", () => {
     vi.advanceTimersByTime(60_000);
     expect(TestSocket.instances).toHaveLength(1);
   });
+
+  it("parses typing frames, sends only when ready, and notifies detach listeners", () => {
+    const { connection, socket, updates } = start();
+    const detached = vi.fn();
+    connection.subscribeDetach(detached);
+
+    expect(connection.sendTypingStart("ch-1")).toBe(false);
+    expect(connection.sendTypingStop("ch-1")).toBe(false);
+    expect(socket.send).not.toHaveBeenCalled();
+
+    socket.onopen?.();
+    expect(connection.sendTypingStart("ch-1")).toBe(false);
+    socket.receive({ type: "ready" });
+    expect(connection.sendTypingStart("ch-1")).toBe(true);
+    expect(socket.send).toHaveBeenLastCalledWith('{"type":"typing.start","channel_id":"ch-1"}');
+    expect(connection.sendTypingStop("ch-1")).toBe(true);
+    expect(socket.send).toHaveBeenLastCalledWith('{"type":"typing.stop","channel_id":"ch-1"}');
+
+    const started = { type: "typing.started", channel_id: "ch-1", user_id: "u-1", expires_in_ms: 6000 };
+    const stopped = { type: "typing.stopped", channel_id: "ch-1", user_id: "u-1" };
+    socket.receive({ ...started, extra: "ignored" });
+    expect(updates).toHaveBeenLastCalledWith(started);
+    socket.receive({ ...stopped, extra: "ignored" });
+    expect(updates).toHaveBeenLastCalledWith(stopped);
+
+    expect(() => parseServerFrame(JSON.stringify({ ...started, expires_in_ms: 0 }))).toThrow();
+    expect(() => parseServerFrame(JSON.stringify({ ...started, expires_in_ms: 1.5 }))).toThrow();
+    expect(() => parseServerFrame(JSON.stringify({ ...started, channel_id: "" }))).toThrow();
+    expect(() => parseServerFrame(JSON.stringify({ ...started, user_id: 123 }))).toThrow();
+    expect(() => parseServerFrame(JSON.stringify({ ...stopped, user_id: "" }))).toThrow();
+
+    socket.onclose?.({ code: 1006 });
+    expect(detached).toHaveBeenCalledTimes(1);
+    expect(connection.sendTypingStart("ch-1")).toBe(false);
+
+    vi.advanceTimersByTime(375);
+    const next = TestSocket.instances[1];
+    next.receive({ type: "ready" });
+    next.receive({ type: "typing.started", channel_id: "ch-1", user_id: "u-1", expires_in_ms: 0 });
+    expect(connection.getStatus()).toBe("protocol-error");
+    expect(detached).toHaveBeenCalledTimes(2);
+  });
 });

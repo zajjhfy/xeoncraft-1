@@ -36,6 +36,14 @@ impl Drop for TestServer {
 
 impl TestServer {
     async fn start() -> Self {
+        Self::start_with_realtime(Realtime::default()).await
+    }
+
+    async fn start_with_typing_ttl(ttl: Duration) -> Self {
+        Self::start_with_realtime(Realtime::with_typing_ttl(ttl)).await
+    }
+
+    async fn start_with_realtime(realtime: Realtime) -> Self {
         let directory = TempDir::new().unwrap();
         let config = Config {
             db_path: directory.path().join("test.sqlite3"),
@@ -61,7 +69,6 @@ impl TestServer {
             .find(|channel| channel.slug == "general")
             .unwrap()
             .id;
-        let realtime = Realtime::default();
         let app = router_with_realtime(db, &config, realtime.clone())
             .await
             .unwrap();
@@ -1290,4 +1297,400 @@ async fn founder_creates_and_edits_normalized_profiles_and_disconnects_all_sessi
             .await
             .unwrap();
     }
+}
+
+async fn next_typing_event(socket: &mut Socket) -> ServerFrame {
+    loop {
+        match event(socket).await {
+            frame @ (ServerFrame::TypingStarted { .. } | ServerFrame::TypingStopped { .. }) => {
+                return frame;
+            }
+            ServerFrame::MemberUpdated { .. } | ServerFrame::PresenceSnapshot { .. } => {}
+            other => panic!("expected typing frame, got {other:?}"),
+        }
+    }
+}
+
+async fn expect_no_typing(socket: &mut Socket, wait: Duration) {
+    let result = timeout(wait, async {
+        loop {
+            match event(socket).await {
+                frame @ (ServerFrame::TypingStarted { .. } | ServerFrame::TypingStopped { .. }) => {
+                    return frame;
+                }
+                ServerFrame::MemberUpdated { .. } | ServerFrame::PresenceSnapshot { .. } => {}
+                _ => {}
+            }
+        }
+    })
+    .await;
+    assert!(
+        result.is_err(),
+        "unexpected typing frame: {:?}",
+        result.unwrap()
+    );
+}
+
+#[tokio::test]
+async fn typing_broadcasts_for_invisible_sender_sends_initial_state_and_expires_by_ttl() {
+    let server = TestServer::start_with_typing_ttl(Duration::from_millis(250)).await;
+    let (alice, _) = server.user("Alice").await;
+    let (bob, _) = server.user("Bob").await;
+    let alice_id = account(&server, &alice).await;
+    let mut alice_ws = server.ready_socket(&alice).await;
+    let mut bob_ws = server.ready_socket(&bob).await;
+
+    frame(
+        &mut alice_ws,
+        ClientFrame::SetActivityMode {
+            mode: ActivityMode::Invisible,
+        },
+    )
+    .await;
+    frame(
+        &mut alice_ws,
+        ClientFrame::TypingStart {
+            channel_id: server.channel,
+        },
+    )
+    .await;
+
+    // Sender never receives its own typing event.
+    expect_no_typing(&mut alice_ws, Duration::from_millis(60)).await;
+
+    // Invisible sender is still visible as typing to other users.
+    assert!(matches!(
+        timeout(Duration::from_secs(2), next_typing_event(&mut bob_ws))
+            .await
+            .unwrap(),
+        ServerFrame::TypingStarted {
+            channel_id,
+            user_id,
+            expires_in_ms,
+        } if channel_id == server.channel && user_id == alice_id && expires_in_ms > 0
+    ));
+
+    // A newly connecting client receives the active typing entry right after ready + presence.
+    let (charlie, _) = server.user("Charlie").await;
+    let mut charlie_ws = server.ready_socket(&charlie).await;
+    assert!(matches!(
+        timeout(Duration::from_secs(2), next_typing_event(&mut charlie_ws))
+            .await
+            .unwrap(),
+        ServerFrame::TypingStarted {
+            channel_id,
+            user_id,
+            expires_in_ms,
+        } if channel_id == server.channel && user_id == alice_id && expires_in_ms > 0
+    ));
+
+    // Automatic TTL expiry sends typing.stopped.
+    assert!(matches!(
+        timeout(Duration::from_secs(2), next_typing_event(&mut bob_ws))
+            .await
+            .unwrap(),
+        ServerFrame::TypingStopped {
+            channel_id,
+            user_id,
+        } if channel_id == server.channel && user_id == alice_id
+    ));
+}
+
+#[tokio::test]
+async fn typing_stops_on_stop_message_send_disconnect_and_channel_delete_not_pin() {
+    let server = TestServer::start().await;
+    let (admin, _) = server.user("Admin").await;
+    let (alice, _) = server.user("Alice").await;
+    let (bob, _) = server.user("Bob").await;
+    let admin_id = account(&server, &admin).await;
+    let alice_id = account(&server, &alice).await;
+    auth::set_role(&server.pool, admin_id, protocol::auth::Role::Admin)
+        .await
+        .unwrap();
+
+    let mut alice_ws = server.ready_socket(&alice).await;
+    let mut bob_ws = server.ready_socket(&bob).await;
+
+    // 1) Explicit typing.stop.
+    frame(
+        &mut alice_ws,
+        ClientFrame::TypingStart {
+            channel_id: server.channel,
+        },
+    )
+    .await;
+    assert!(matches!(
+        timeout(Duration::from_secs(2), next_typing_event(&mut bob_ws))
+            .await
+            .unwrap(),
+        ServerFrame::TypingStarted { user_id, .. } if user_id == alice_id
+    ));
+    frame(
+        &mut alice_ws,
+        ClientFrame::TypingStop {
+            channel_id: server.channel,
+        },
+    )
+    .await;
+    assert!(matches!(
+        timeout(Duration::from_secs(2), next_typing_event(&mut bob_ws))
+            .await
+            .unwrap(),
+        ServerFrame::TypingStopped { channel_id, user_id }
+            if channel_id == server.channel && user_id == alice_id
+    ));
+
+    // 2) Normal message clears typing, while pin_notice does not.
+    frame(
+        &mut alice_ws,
+        ClientFrame::TypingStart {
+            channel_id: server.channel,
+        },
+    )
+    .await;
+    assert!(matches!(
+        timeout(Duration::from_secs(2), next_typing_event(&mut bob_ws))
+            .await
+            .unwrap(),
+        ServerFrame::TypingStarted { user_id, .. } if user_id == alice_id
+    ));
+    let message_req = SendMessageRequest {
+        client_message_id: Uuid::new_v4(),
+        body: "Привет!".into(),
+        reply_to_id: None,
+        images: None,
+    };
+    let (status, created) = server.request(&alice, "", Some(&message_req)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let message_id: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    assert!(matches!(
+        timeout(Duration::from_secs(2), next_typing_event(&mut bob_ws))
+            .await
+            .unwrap(),
+        ServerFrame::TypingStopped { channel_id, user_id }
+            if channel_id == server.channel && user_id == alice_id
+    ));
+    // Drain message.created + read_state if any.
+    let _ = timeout(Duration::from_millis(100), async {
+        loop {
+            let _ = event(&mut bob_ws).await;
+        }
+    })
+    .await;
+
+    // Alice starts typing again; pinning a message (pin_notice) must NOT stop Alice's typing.
+    frame(
+        &mut alice_ws,
+        ClientFrame::TypingStart {
+            channel_id: server.channel,
+        },
+    )
+    .await;
+    assert!(matches!(
+        timeout(Duration::from_secs(2), next_typing_event(&mut bob_ws))
+            .await
+            .unwrap(),
+        ServerFrame::TypingStarted { user_id, .. } if user_id == alice_id
+    ));
+    let pin_request = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "/api/v1/channels/{}/messages/{message_id}/pin",
+            server.channel
+        ))
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::AUTHORIZATION, format!("Bearer {alice}"))
+        .body(Body::empty())
+        .unwrap();
+    let pin_response = server.app.clone().oneshot(pin_request).await.unwrap();
+    assert_eq!(pin_response.status(), StatusCode::OK);
+    expect_no_typing(&mut bob_ws, Duration::from_millis(150)).await;
+
+    // 3) WS disconnect clears typing.
+    alice_ws.close(None).await.unwrap();
+    drop(alice_ws);
+    assert!(matches!(
+        timeout(Duration::from_secs(2), next_typing_event(&mut bob_ws))
+            .await
+            .unwrap(),
+        ServerFrame::TypingStopped { channel_id, user_id }
+            if channel_id == server.channel && user_id == alice_id
+    ));
+
+    // 4) Channel deletion clears typing.
+    let extra_channel = channels::create(
+        &server.pool,
+        &admin,
+        CreateChannelRequest {
+            name: "Временный".into(),
+            kind: ChannelKind::Text,
+        },
+    )
+    .await
+    .unwrap();
+    let mut alice_ws = server.ready_socket(&alice).await;
+    frame(
+        &mut alice_ws,
+        ClientFrame::TypingStart {
+            channel_id: extra_channel.id,
+        },
+    )
+    .await;
+    assert!(matches!(
+        timeout(Duration::from_secs(2), next_typing_event(&mut bob_ws))
+            .await
+            .unwrap(),
+        ServerFrame::TypingStarted { channel_id, user_id, .. }
+            if channel_id == extra_channel.id && user_id == alice_id
+    ));
+    let delete_request = Request::builder()
+        .method(Method::DELETE)
+        .uri(format!("/api/v1/channels/{}", extra_channel.id))
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+        .body(Body::empty())
+        .unwrap();
+    let delete_response = server.app.clone().oneshot(delete_request).await.unwrap();
+    assert_eq!(delete_response.status(), StatusCode::NO_CONTENT);
+    assert!(matches!(
+        timeout(Duration::from_secs(2), next_typing_event(&mut bob_ws))
+            .await
+            .unwrap(),
+        ServerFrame::TypingStopped { channel_id, user_id }
+            if channel_id == extra_channel.id && user_id == alice_id
+    ));
+}
+
+#[tokio::test]
+async fn typing_handles_multiple_sessions_channel_switch_and_invalid_channels() {
+    let server = TestServer::start().await;
+    let (admin, _) = server.user("Admin").await;
+    let (alice, _) = server.user("Alice").await;
+    let (bob, _) = server.user("Bob").await;
+    let admin_id = account(&server, &admin).await;
+    let alice_id = account(&server, &alice).await;
+    auth::set_role(&server.pool, admin_id, protocol::auth::Role::Admin)
+        .await
+        .unwrap();
+
+    let second_text = channels::create(
+        &server.pool,
+        &admin,
+        CreateChannelRequest {
+            name: "Второй".into(),
+            kind: ChannelKind::Text,
+        },
+    )
+    .await
+    .unwrap();
+    let voice_channel = channels::list(&server.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|channel| channel.kind == ChannelKind::Voice)
+        .unwrap();
+
+    let code = auth::issue_code(
+        &server.pool,
+        auth::InviteFor::DeviceLogin { user_id: alice_id },
+        5,
+    )
+    .await
+    .unwrap();
+    let alice_second_token = auth::redeem(&server.pool, RedeemRequest::DeviceLogin { code })
+        .await
+        .unwrap()
+        .token;
+
+    let mut alice_ws_1 = server.ready_socket(&alice).await;
+    let mut alice_ws_2 = server.ready_socket(&alice_second_token).await;
+    let mut bob_ws = server.ready_socket(&bob).await;
+
+    // Invalid and voice channels are safely ignored without closing WS.
+    frame(
+        &mut alice_ws_1,
+        ClientFrame::TypingStart {
+            channel_id: Uuid::new_v4(),
+        },
+    )
+    .await;
+    frame(
+        &mut alice_ws_1,
+        ClientFrame::TypingStart {
+            channel_id: voice_channel.id,
+        },
+    )
+    .await;
+    expect_no_typing(&mut bob_ws, Duration::from_millis(120)).await;
+
+    // Both sessions start typing in the same channel; closing session 1 keeps session 2 active.
+    frame(
+        &mut alice_ws_1,
+        ClientFrame::TypingStart {
+            channel_id: server.channel,
+        },
+    )
+    .await;
+    assert!(matches!(
+        timeout(Duration::from_secs(2), next_typing_event(&mut bob_ws))
+            .await
+            .unwrap(),
+        ServerFrame::TypingStarted { channel_id, user_id, .. }
+            if channel_id == server.channel && user_id == alice_id
+    ));
+    frame(
+        &mut alice_ws_2,
+        ClientFrame::TypingStart {
+            channel_id: server.channel,
+        },
+    )
+    .await;
+    timeout(Duration::from_secs(2), async {
+        while server
+            .realtime
+            .typing_session_count(server.channel, alice_id)
+            < 2
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    alice_ws_1.close(None).await.unwrap();
+    drop(alice_ws_1);
+    expect_no_typing(&mut bob_ws, Duration::from_millis(150)).await;
+
+    // Switching session 2 to a second text channel emits stopped for old and started for new.
+    frame(
+        &mut alice_ws_2,
+        ClientFrame::TypingStart {
+            channel_id: second_text.id,
+        },
+    )
+    .await;
+    assert!(matches!(
+        timeout(Duration::from_secs(2), next_typing_event(&mut bob_ws))
+            .await
+            .unwrap(),
+        ServerFrame::TypingStopped { channel_id, user_id }
+            if channel_id == server.channel && user_id == alice_id
+    ));
+    assert!(matches!(
+        timeout(Duration::from_secs(2), next_typing_event(&mut bob_ws))
+            .await
+            .unwrap(),
+        ServerFrame::TypingStarted { channel_id, user_id, .. }
+            if channel_id == second_text.id && user_id == alice_id
+    ));
+
+    // Closing the last active session stops typing in the second channel.
+    alice_ws_2.close(None).await.unwrap();
+    drop(alice_ws_2);
+    assert!(matches!(
+        timeout(Duration::from_secs(2), next_typing_event(&mut bob_ws))
+            .await
+            .unwrap(),
+        ServerFrame::TypingStopped { channel_id, user_id }
+            if channel_id == second_text.id && user_id == alice_id
+    ));
 }

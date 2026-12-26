@@ -1914,7 +1914,54 @@ button.chat-reply:hover { color: var(--server-text); }
 @media (hover: none) {
   .chat-message-actions { position: static; grid-column: 2; justify-self: start; opacity: 1; pointer-events: auto; }
 }
-.chat-composer { display: grid; gap: 5px; padding: 0 var(--chat-inset) 10px; }
+.chat-composer { display: grid; gap: 5px; padding: 0 var(--chat-inset) 4px; }
+.chat-typing-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 20px;
+  min-height: 20px;
+  min-width: 0;
+  padding-inline: 4px;
+  overflow: hidden;
+  color: var(--server-muted);
+  font-size: 12px;
+  line-height: 20px;
+}
+.chat-typing-dots {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+}
+.chat-typing-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--server-accent);
+  opacity: 0.35;
+  animation: typing-dot-pulse 1.2s ease-in-out infinite;
+}
+.chat-typing-dot:nth-child(2) { animation-delay: 0.2s; }
+.chat-typing-dot:nth-child(3) { animation-delay: 0.4s; }
+.chat-typing-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-typing-text strong { color: var(--server-text); font-weight: 600; }
+@keyframes typing-dot-pulse {
+  0%, 60%, 100% {
+    opacity: 0.35;
+    transform: translateY(0) scale(0.85);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1);
+  }
+}
 .chat-composer-status {
   display: flex;
   align-items: center;
@@ -2291,7 +2338,7 @@ button.chat-reply:hover { color: var(--server-text); }
   .voice-call-tile-btn { height: 30px; }
   .server-profile { min-height: 46px; gap: 3px; padding: 4px; }
   .self-profile-card { min-height: 36px; gap: 6px; padding: 3px 4px; }
-  .chat-composer { padding-bottom: 6px; }
+  .chat-composer { padding-bottom: 2px; }
   .chat-composer-field { min-height: 46px; padding: 5px 8px; }
   .profile-actions { gap: 2px; }
   .voice-split-main { width: 22px; min-height: 26px; }
@@ -2320,6 +2367,7 @@ button.chat-reply:hover { color: var(--server-text); }
 @media (prefers-reduced-motion: reduce) {
   .server-spinner { animation: none; }
   .toast-item { animation: none; }
+  .chat-typing-dot { animation: none; opacity: 0.75; transform: none; }
 }
 
 .toast-viewport {

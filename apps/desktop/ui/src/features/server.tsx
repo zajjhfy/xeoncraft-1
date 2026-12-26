@@ -35,6 +35,7 @@ import {
 import { SoundEffects } from "./sound-effects";
 import { TextChannel } from "./text-channel";
 import type { TextChannelDraft } from "./text-channel";
+import { useTypingTracker } from "./typing";
 import { UpdateCompactBanner, UpdateToolbarButton, useTrayUpdateCheck } from "./update-controls";
 import { VoiceCallScreen } from "./voice/call-screen";
 import { useVoiceRooms, VoiceCallStatus, VoiceChannels, VoiceQuickControls } from "./voice/channels";
@@ -238,6 +239,7 @@ function ChannelWorkspace({
   const expireSession = useSession((state) => state.expireSession);
   const syncUser = useSession((state) => state.syncUser);
   const [connection] = useState(() => new ChatConnection(profile, token, expireSession));
+  const typing = useTypingTracker(connection, data.user.id);
   const [channelDrafts] = useState(() => new Map<string, TextChannelDraft>());
   const { channels, upsertChannel, removeChannelById } = useChannelDirectory(data.channels, profile, token, connection);
   const liveReadingChannelsRef = useRef(new Set<string>());
@@ -761,6 +763,7 @@ function ChannelWorkspace({
           onLiveReadingChange={setChannelLiveReading}
           drafts={channelDrafts}
           active={!viewingVoiceCall && channel.id === effectiveActiveId} disabled={disabled} connection={connection} notifications={notifications}
+          typing={typing}
           toolbar={!viewingVoiceCall && channel.id === effectiveActiveId ? textToolbar : null}
           openProfile={openProfile}
         />

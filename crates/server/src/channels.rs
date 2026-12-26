@@ -280,3 +280,11 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<Channel>> {
     .await?;
     rows.into_iter().map(ChannelRow::into_channel).collect()
 }
+
+pub async fn is_text_channel(pool: &SqlitePool, channel_id: Uuid) -> sqlx::Result<bool> {
+    let kind: Option<String> = sqlx::query_scalar("SELECT kind FROM channels WHERE id = ?")
+        .bind(channel_id.to_string())
+        .fetch_optional(pool)
+        .await?;
+    Ok(kind.as_deref() == Some("text"))
+}

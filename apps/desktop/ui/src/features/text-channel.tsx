@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, CheckCheck, Copy, CornerDownRight, Hash, LoaderCircle, Paperclip, Pencil, Pin, PinOff, Reply, Send, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, Fragment } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { deleteMessage, HttpError, listPins, pinMessage, readMessages, sendMessage, setMessageReaction, unpinMessage, updateMessage } from "../api/client";
 import type { ChatConnection } from "../api/realtime";
@@ -27,6 +27,8 @@ import type { ChannelUnreadState } from "./read-states";
 import { ServerAvatar } from "./server-avatar";
 import type { OpenProfile } from "./profile-dialog";
 import { useSession } from "./session";
+import { formatTypingUsers, TypingSender } from "./typing";
+import type { TypingTracker } from "./typing";
 import { useTemporaryError } from "./use-temporary-error";
 
 type History = { messages: Message[]; nextBefore: string | null };
@@ -61,7 +63,7 @@ export type TextChannelDraft = {
   replyId?: string;
 };
 
-export function TextChannel({ channel, profile, token, members, readState, onMarkRead, onLiveReadingChange, drafts, active, disabled, connection, notifications, toolbar, openProfile }: {
+export function TextChannel({ channel, profile, token, members, readState, onMarkRead, onLiveReadingChange, drafts, active, disabled, connection, notifications, typing, toolbar, openProfile }: {
   channel: Channel;
   profile: ServerProfile;
   token: string;
@@ -74,6 +76,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
   disabled: boolean;
   connection: ChatConnection;
   notifications: ChatNotifications;
+  typing: TypingTracker;
   toolbar: ReactNode;
   openProfile: OpenProfile;
 }) {
@@ -112,6 +115,19 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
   const [pinsError, setPinsError] = useState("");
   const [pinActionError, setPinActionError] = useTemporaryError();
   const [timeline] = useState(() => new ChannelTimeline());
+  const [typingSender] = useState(() => new TypingSender(
+    channel.id,
+    (id) => connection.sendTypingStart(id),
+    (id) => connection.sendTypingStop(id),
+  ));
+  const typingUserIds = useSyncExternalStore(
+    typing.subscribe,
+    () => typing.getChannelUsers(channel.id),
+  );
+  const typingSegments = useMemo(
+    () => formatTypingUsers(typingUserIds, members, self?.id),
+    [members, self?.id, typingUserIds],
+  );
   const unreadCount = readState?.unreadCount ?? 0;
   const lastReadSeq = readState?.lastReadSeq ?? 0n;
   const latestReadStateSeq = readState?.latestSeq ?? 0n;
@@ -199,7 +215,32 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
 
   useEffect(() => {
     activeRef.current = active;
-  }, [active]);
+    if (!active) typingSender.stop();
+  }, [active, typingSender]);
+
+  useEffect(() => connection.subscribeDetach(() => {
+    typingSender.reset();
+  }), [connection, typingSender]);
+
+  useEffect(() => {
+    return () => { typingSender.stop(); };
+  }, [typingSender]);
+
+  useEffect(() => {
+    if (!active) return;
+    const stopTyping = () => typingSender.stop();
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") stopTyping();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", stopTyping);
+    window.addEventListener("beforeunload", stopTyping);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", stopTyping);
+      window.removeEventListener("beforeunload", stopTyping);
+    };
+  }, [active, typingSender]);
 
   useEffect(() => {
     hasSeenUnreadStart.current = false;
@@ -768,8 +809,12 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
     const { selectionStart, selectionEnd } = input;
     composerCursor.current = selectionStart + emoji.length;
     input.focus();
-    setDraft(replaceDraft(draft, selectionStart, selectionEnd, emoji));
+    const nextDraft = replaceDraft(draft, selectionStart, selectionEnd, emoji);
+    setDraft(nextDraft);
     setSendError("");
+    if (active && !disabled && !sending) {
+      typingSender.notifyInput(nextDraft.text.trim().length > 0);
+    }
   }
 
   function changeReaction(message: Message, emoji: string, active: boolean) {
@@ -799,6 +844,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
         if (current) acceptMessage.current?.(current);
       });
       setPreviousAttempt(undefined);
+      typingSender.stop();
       setImages([]);
       setDraft({ text: "", mentions: [] });
       setReplyId(undefined);
@@ -1213,6 +1259,9 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
               onValueChange={(body) => {
                 setDraft(body);
                 setSendError("");
+                if (active && !disabled && !sending) {
+                  typingSender.notifyInput(body.text.trim().length > 0);
+                }
               }}
             />
             {active && <EmojiButton label="Эмодзи" className="composer-emoji" disabled={disabled || sending} onSelect={insertEmoji} />}
@@ -1222,6 +1271,24 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
             >
               {sending ? <LoaderCircle className="server-spinner" size={17} aria-hidden="true" /> : <Send size={17} aria-hidden="true" />}
             </Button>
+          </div>
+          <div className="chat-typing-bar" aria-live="polite" aria-atomic="true">
+            {typingSegments && (
+              <>
+                <span className="chat-typing-dots" aria-hidden="true">
+                  <span className="chat-typing-dot" />
+                  <span className="chat-typing-dot" />
+                  <span className="chat-typing-dot" />
+                </span>
+                <span className="chat-typing-text">
+                  {typingSegments.map((segment, index) => (
+                    segment.strong
+                      ? <strong key={index}>{segment.text}</strong>
+                      : <Fragment key={index}>{segment.text}</Fragment>
+                  ))}
+                </span>
+              </>
+            )}
           </div>
         </form>
       </div>

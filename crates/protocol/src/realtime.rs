@@ -10,6 +10,7 @@ use uuid::Uuid;
 pub const SESSION_CLOSED: u16 = 4401;
 pub const PROTOCOL_CLOSED: u16 = 1002;
 pub const HEARTBEAT_SECONDS: u64 = 15;
+pub const TYPING_TTL_MS: u32 = 6_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -39,6 +40,10 @@ pub enum ClientFrame {
     SetActivityMode { mode: ActivityMode },
     #[serde(rename = "presence.set_idle")]
     SetIdle { idle: bool },
+    #[serde(rename = "typing.start")]
+    TypingStart { channel_id: Uuid },
+    #[serde(rename = "typing.stop")]
+    TypingStop { channel_id: Uuid },
 }
 
 #[derive(Debug, Serialize, Deserialize, TS)]
@@ -83,6 +88,14 @@ pub enum ServerFrame {
     },
     #[serde(rename = "ping")]
     Ping { id: String },
+    #[serde(rename = "typing.started")]
+    TypingStarted {
+        channel_id: Uuid,
+        user_id: Uuid,
+        expires_in_ms: u32,
+    },
+    #[serde(rename = "typing.stopped")]
+    TypingStopped { channel_id: Uuid, user_id: Uuid },
 }
 
 #[cfg(test)]
@@ -205,5 +218,98 @@ mod tests {
         assert!(
             from_value::<ClientFrame>(json!({"type": "pong", "id": "1", "extra": true})).is_err()
         );
+    }
+
+    #[test]
+    fn typing_frames_round_trip_and_reject_invalid_payloads() {
+        let channel_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        assert_eq!(
+            to_value(ClientFrame::TypingStart { channel_id }).unwrap(),
+            json!({"type": "typing.start", "channel_id": channel_id})
+        );
+        assert_eq!(
+            to_value(ClientFrame::TypingStop { channel_id }).unwrap(),
+            json!({"type": "typing.stop", "channel_id": channel_id})
+        );
+        assert!(matches!(
+            from_value::<ClientFrame>(json!({"type": "typing.start", "channel_id": channel_id}))
+                .unwrap(),
+            ClientFrame::TypingStart { channel_id: parsed } if parsed == channel_id
+        ));
+        assert!(matches!(
+            from_value::<ClientFrame>(json!({"type": "typing.stop", "channel_id": channel_id}))
+                .unwrap(),
+            ClientFrame::TypingStop { channel_id: parsed } if parsed == channel_id
+        ));
+        assert!(
+            from_value::<ClientFrame>(json!({
+                "type": "typing.start",
+                "channel_id": channel_id,
+                "extra": true
+            }))
+            .is_err()
+        );
+        assert!(
+            from_value::<ClientFrame>(json!({
+                "type": "typing.stop",
+                "channel_id": channel_id,
+                "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            from_value::<ClientFrame>(json!({"type": "typing.start", "channel_id": "not-a-uuid"}))
+                .is_err()
+        );
+        assert!(
+            from_value::<ClientFrame>(json!({"type": "typing.stop", "channel_id": "not-a-uuid"}))
+                .is_err()
+        );
+
+        let started_json = to_value(ServerFrame::TypingStarted {
+            channel_id,
+            user_id,
+            expires_in_ms: TYPING_TTL_MS,
+        })
+        .unwrap();
+        assert_eq!(
+            started_json,
+            json!({
+                "type": "typing.started",
+                "channel_id": channel_id,
+                "user_id": user_id,
+                "expires_in_ms": TYPING_TTL_MS
+            })
+        );
+        assert!(matches!(
+            from_value::<ServerFrame>(started_json).unwrap(),
+            ServerFrame::TypingStarted {
+                channel_id: parsed_channel,
+                user_id: parsed_user,
+                expires_in_ms: TYPING_TTL_MS,
+            } if parsed_channel == channel_id && parsed_user == user_id
+        ));
+
+        let stopped_json = to_value(ServerFrame::TypingStopped {
+            channel_id,
+            user_id,
+        })
+        .unwrap();
+        assert_eq!(
+            stopped_json,
+            json!({
+                "type": "typing.stopped",
+                "channel_id": channel_id,
+                "user_id": user_id
+            })
+        );
+        assert!(matches!(
+            from_value::<ServerFrame>(stopped_json).unwrap(),
+            ServerFrame::TypingStopped {
+                channel_id: parsed_channel,
+                user_id: parsed_user,
+            } if parsed_channel == channel_id && parsed_user == user_id
+        ));
     }
 }
