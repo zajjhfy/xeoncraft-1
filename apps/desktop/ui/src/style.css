@@ -1914,49 +1914,25 @@ button.chat-reply:hover { color: var(--server-text); }
 @media (hover: none) {
   .chat-message-actions { position: static; grid-column: 2; justify-self: start; opacity: 1; pointer-events: auto; }
 }
-.chat-composer { position: relative; display: grid; gap: 5px; padding: 0 var(--chat-inset) 10px; }
-.chat-typing-bar {
-  position: absolute;
-  z-index: 1;
-  left: var(--chat-inset);
-  right: var(--chat-inset);
-  bottom: calc(100% + 3px);
+.chat-composer { display: grid; gap: 5px; padding: 0 var(--chat-inset) 10px; }
+.chat-composer-meta {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   min-width: 0;
-  pointer-events: none;
-  user-select: none;
+  padding-inline: 4px;
 }
-.chat-typing-pill {
-  display: inline-flex;
+.chat-typing-bar {
+  display: flex;
+  flex: 1;
   align-items: center;
   gap: 7px;
-  max-width: 100%;
   min-width: 0;
-  min-height: 24px;
-  padding: 2px 10px 2px 8px;
   overflow: hidden;
-  border: 1px solid var(--server-border);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--server-surface) 94%, transparent);
-  box-shadow: 0 4px 14px #0006;
-  backdrop-filter: blur(8px);
   color: var(--server-muted);
   font-size: 12px;
-  line-height: 18px;
-  animation: typing-pill-in 120ms ease-out;
-  transition: opacity 100ms ease;
-}
-.chat-composer:has(.mention-popup) .chat-typing-pill { opacity: 0; }
-@keyframes typing-pill-in {
-  from {
-    opacity: 0;
-    transform: translateY(3px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  line-height: 20px;
 }
 .chat-typing-dots {
   display: inline-flex;
@@ -1994,10 +1970,13 @@ button.chat-reply:hover { color: var(--server-text); }
 }
 .chat-composer-status {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 5px;
   color: var(--server-dim);
   font-size: 12px;
+  line-height: 20px;
+  white-space: nowrap;
 }
 .chat-composer-status svg { flex: none; color: var(--server-accent); }
 .chat-composer-field {
@@ -2398,7 +2377,6 @@ button.chat-reply:hover { color: var(--server-text); }
   .server-spinner { animation: none; }
   .toast-item { animation: none; }
   .chat-typing-dot { animation: none; opacity: 0.75; transform: none; }
-  .chat-typing-pill { animation: none; transition: none; }
 }
 
 .toast-viewport {

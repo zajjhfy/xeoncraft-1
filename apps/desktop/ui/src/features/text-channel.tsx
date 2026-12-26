@@ -128,6 +128,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
     () => formatTypingUsers(typingUserIds, members, self?.id),
     [members, self?.id, typingUserIds],
   );
+  const hasTyping = typingSegments !== null;
   const unreadCount = readState?.unreadCount ?? 0;
   const lastReadSeq = readState?.lastReadSeq ?? 0n;
   const latestReadStateSeq = readState?.latestSeq ?? 0n;
@@ -162,6 +163,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
   const oldestCursor = useRef<string | null>(null);
   const scrollTarget = useRef<ScrollTarget | null>(null);
   const savedScrollTop = useRef<number | null>(null);
+  const atBottomRef = useRef(true);
   const wasActive = useRef(active);
   const activeRef = useRef(active);
   const needsFullRefreshRef = useRef(false);
@@ -625,12 +627,21 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
         element.scrollTop = target.top + element.scrollHeight - target.height;
       }
       savedScrollTop.current = element.scrollTop;
+      atBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= BOTTOM_THRESHOLD;
     } else if (becameActive && savedScrollTop.current !== null) {
       element.scrollTop = savedScrollTop.current;
+      atBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= BOTTOM_THRESHOLD;
     }
     const frame = window.requestAnimationFrame(evaluateUnreadViewport);
     return () => window.cancelAnimationFrame(frame);
   }, [active, evaluateUnreadViewport, history, sending]);
+
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!active || !hasTyping || !atBottomRef.current || !element) return;
+    element.scrollTop = element.scrollHeight;
+    savedScrollTop.current = element.scrollTop;
+  }, [active, hasTyping]);
 
   useEffect(() => {
     if (!active) {
@@ -639,7 +650,10 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
     }
     const element = viewport.current;
     const onCheck = () => {
-      if (element) savedScrollTop.current = element.scrollTop;
+      if (element) {
+        savedScrollTop.current = element.scrollTop;
+        atBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= BOTTOM_THRESHOLD;
+      }
       evaluateUnreadViewport();
     };
     element?.addEventListener("scroll", onCheck, { passive: true });
@@ -1192,23 +1206,29 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
         </div>
 
         <form className="chat-composer" onSubmit={submit}>
-          <div className="chat-typing-bar" aria-live="polite" aria-atomic="true">
-            {typingSegments && (
-              <span className="chat-typing-pill">
-                <span className="chat-typing-dots" aria-hidden="true">
-                  <span className="chat-typing-dot" />
-                  <span className="chat-typing-dot" />
-                  <span className="chat-typing-dot" />
-                </span>
-                <span className="chat-typing-text">
-                  {typingSegments.map((segment, index) => (
-                    segment.strong
-                      ? <strong key={index}>{segment.text}</strong>
-                      : <Fragment key={index}>{segment.text}</Fragment>
-                  ))}
-                </span>
-              </span>
-            )}
+          <div className="chat-composer-meta">
+            <div className="chat-typing-bar" aria-live="polite" aria-atomic="true">
+              {typingSegments && (
+                <>
+                  <span className="chat-typing-dots" aria-hidden="true">
+                    <span className="chat-typing-dot" />
+                    <span className="chat-typing-dot" />
+                    <span className="chat-typing-dot" />
+                  </span>
+                  <span className="chat-typing-text">
+                    {typingSegments.map((segment, index) => (
+                      segment.strong
+                        ? <strong key={index}>{segment.text}</strong>
+                        : <Fragment key={index}>{segment.text}</Fragment>
+                    ))}
+                  </span>
+                </>
+              )}
+            </div>
+            <p className="chat-composer-status" role="status">
+              {sending && <><LoaderCircle className="server-spinner" size={13} aria-hidden="true" />Отправляем…</>}
+              {copied && <span>Текст скопирован</span>}
+            </p>
           </div>
           {actionError && <p className="error" role="alert">{actionError}</p>}
           {sendError && <p className="error" role="alert">{sendError}</p>}
@@ -1217,10 +1237,6 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
               Слишком много сообщений. До следующей отправки: {sendCooldown.seconds} с.
             </p>
           )}
-          <p className="chat-composer-status" role="status">
-            {sending && <><LoaderCircle className="server-spinner" size={13} aria-hidden="true" />Отправляем…</>}
-            {copied && <span>Текст скопирован</span>}
-          </p>
           {tooLarge && <p id={`chat-size-error-${channel.id}`} className="error" role="alert">Сообщение слишком длинное.</p>}
           {replyId && (
             <div className="chat-composer-reply">
