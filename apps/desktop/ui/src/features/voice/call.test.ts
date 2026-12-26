@@ -66,6 +66,26 @@ function createEmitterParticipant(base: Omit<FakeParticipant, "on" | "off" | "em
   };
 }
 
+function remotePublication(source: string, trackSid: string, track?: FakeTrack, canPause = true) {
+  let desired = false;
+  let enabled = true;
+  const publication = {
+    source, trackSid, isMuted: false, track,
+    get isDesired() { return desired; },
+    get isSubscribed() { return desired && Boolean(publication.track); },
+    get isEnabled() { return enabled; },
+    setSubscribed: vi.fn((value: boolean) => { desired = value; }),
+    setEnabled: canPause ? vi.fn((value: boolean) => { enabled = value; }) : undefined,
+  };
+  return publication;
+}
+
+function remoteAudioTrack() {
+  const element = { volume: 1, muted: false, remove: vi.fn() };
+  const track = { kind: "audio" as const, stop: vi.fn(), attach: vi.fn(() => element), detach: vi.fn() };
+  return { track, element };
+}
+
 function createFakeMediaTrack() {
   const listeners = new Set<() => void>();
   const track = {
@@ -316,7 +336,7 @@ describe("voice call", () => {
     await call.join("room-a");
     // Repeated join to the same active channel does not disconnect or reconnect.
     await call.join("room-a");
-    expect(fake.connect).toHaveBeenCalledExactlyOnceWith("wss://server.example/", "voice-token");
+    expect(fake.connect).toHaveBeenCalledExactlyOnceWith("wss://server.example/", "voice-token", { autoSubscribe: false });
     expect(fake.publish).toHaveBeenCalledExactlyOnceWith(fake.microphone, { source: "microphone" });
     expect(fake.disconnect).not.toHaveBeenCalled();
 
@@ -437,8 +457,163 @@ describe("voice call", () => {
     expect(call.getView().speakingUserIds.size).toBe(0);
   });
 
+  it("subscribes only to microphones on join, picks up late stream audio in the background, and unsubscribes on stop", async () => {
+    const append = vi.fn();
+    vi.stubGlobal("document", { body: { append } });
+    const voice = remoteAudioTrack();
+    const screenAudio = remoteAudioTrack();
+    const microphone = remotePublication("microphone", "mic", voice.track);
+    const video = remotePublication("screen_share", "screen-video");
+    const camera = remotePublication("camera", "camera");
+    const peer = createEmitterParticipant({
+      identity: "peer", metadata: "author", trackPublications: new Map([["mic", microphone], ["camera", camera]]),
+    });
+    const publisher = createEmitterParticipant({
+      identity: "screen:peer", metadata: "author", trackPublications: new Map([["video", video]]),
+    });
+    fake.remoteParticipants.set(peer.identity, peer);
+    fake.remoteParticipants.set(publisher.identity, publisher);
+    const call = new VoiceCall(profile, "session", vi.fn(), undefined, "self-user");
+    call.setScreenVideoVisible(true);
+    await call.join("room");
+
+    const [preview] = call.getView().screenShares;
+    expect(preview).toMatchObject({ viewing: false, userId: "author", hasAudio: false });
+    expect(preview.track).toBeUndefined();
+    expect(call.getView().roomParticipants.map(({ userId }) => userId)).toEqual(["self-user", "author"]);
+    expect(call.getView().screenSharingUserIds.has("author")).toBe(true);
+    expect(microphone.setSubscribed).toHaveBeenCalledExactlyOnceWith(true);
+    expect(video.setSubscribed).not.toHaveBeenCalled();
+    expect(camera.setSubscribed).not.toHaveBeenCalled();
+    expect(append).toHaveBeenCalledExactlyOnceWith(voice.element);
+
+    call.setStreamViewing(preview.id, true);
+    expect(video.setSubscribed).toHaveBeenLastCalledWith(true);
+    const videoTrack: FakeTrack = { kind: "video", stop: vi.fn() };
+    video.track = videoTrack;
+    fake.handlers.get("trackSubscribed")?.(videoTrack, video, publisher);
+    expect(call.getView().screenShares[0].track).toBe(videoTrack);
+
+    call.setScreenVideoVisible(false);
+    expect(video.setEnabled).toHaveBeenLastCalledWith(false);
+    expect(video.setSubscribed).toHaveBeenCalledTimes(1);
+    expect(call.getView().screenShares[0]).toMatchObject({ viewing: true, track: undefined });
+    const audio = remotePublication("screen_share_audio", "screen-audio");
+    publisher.trackPublications?.set("audio", audio);
+    fake.handlers.get("trackPublished")?.(audio, publisher);
+    expect(audio.setSubscribed).toHaveBeenCalledExactlyOnceWith(true);
+    expect(call.getView().screenShares[0].hasAudio).toBe(true);
+    audio.track = screenAudio.track;
+    fake.handlers.get("trackSubscribed")?.(screenAudio.track, audio, publisher);
+    expect(append).toHaveBeenLastCalledWith(screenAudio.element);
+
+    call.setParticipantVolume("author", 40);
+    expect(voice.element.volume).toBe(0.4);
+    expect(screenAudio.element.volume).toBe(1);
+    call.setStreamVolume(preview.id, 65);
+    call.setStreamMuted(preview.id, true);
+    expect(screenAudio.element).toMatchObject({ volume: 0.65, muted: true });
+    expect(voice.element).toMatchObject({ volume: 0.4, muted: false });
+    const deafened = call.toggleDeafen();
+    expect(voice.element.muted).toBe(true);
+    expect(screenAudio.element.muted).toBe(true);
+    await deafened;
+    await call.toggleDeafen();
+    expect(voice.element).toMatchObject({ volume: 0.4, muted: false });
+    expect(screenAudio.element).toMatchObject({ volume: 0.65, muted: true });
+    call.setStreamMuted(preview.id, false);
+
+    call.setScreenVideoVisible(true);
+    expect(video.setEnabled).toHaveBeenLastCalledWith(true);
+    expect(call.getView().screenShares[0].track).toBe(videoTrack);
+    expect(audio.setSubscribed).toHaveBeenCalledTimes(1);
+    expect(screenAudio.element).toMatchObject({ volume: 0.65, muted: false });
+
+    call.setStreamViewing(preview.id, false);
+    expect(video.setSubscribed).toHaveBeenLastCalledWith(false);
+    expect(audio.setSubscribed).toHaveBeenLastCalledWith(false);
+    expect(screenAudio.track.detach).toHaveBeenCalledWith(screenAudio.element);
+    expect(call.getView().screenShares[0]).toMatchObject({ viewing: false, track: undefined });
+    expect(call.getView().phase).toBe("connected");
+    await call.leave();
+  });
+
+  it("uses video-only unsubscribe as a visibility fallback and leaves unwatched screen audio unsubscribed", async () => {
+    const video = remotePublication("screen_share", "video", undefined, false);
+    const audio = remotePublication("screen_share_audio", "audio");
+    const peer = createEmitterParticipant({
+      identity: "peer", trackPublications: new Map([["video", video], ["audio", audio]]),
+    });
+    fake.remoteParticipants.set(peer.identity, peer);
+    const call = new VoiceCall(profile, "session", vi.fn());
+    call.setScreenVideoVisible(true);
+    await call.join("room");
+    expect(video.setSubscribed).not.toHaveBeenCalled();
+    expect(audio.setSubscribed).not.toHaveBeenCalled();
+    expect(call.getView().screenShares[0].hasAudio).toBe(true);
+
+    call.setStreamViewing(call.getView().screenShares[0].id, true);
+    call.setScreenVideoVisible(false);
+    expect(video.setSubscribed.mock.calls).toEqual([[true], [false]]);
+    expect(audio.setSubscribed).toHaveBeenCalledExactlyOnceWith(true);
+    call.setScreenVideoVisible(true);
+    expect(video.setSubscribed.mock.calls).toEqual([[true], [false], [true]]);
+    await call.leave();
+  });
+
+  it("restores still-active streams after reconnect but requires opt-in for a new publication by the same user", async () => {
+    const addPeer = (videoSid: string) => {
+      const video = remotePublication("screen_share", videoSid);
+      const audio = remotePublication("screen_share_audio", "audio");
+      const microphone = remotePublication("microphone", "mic");
+      const peer = createEmitterParticipant({
+        identity: "peer", metadata: "author",
+        trackPublications: new Map([["video", video], ["audio", audio], ["mic", microphone]]),
+      });
+      fake.remoteParticipants.set(peer.identity, peer);
+      return { peer, video, audio, microphone };
+    };
+    const original = addPeer("video");
+    const call = new VoiceCall(profile, "session", vi.fn());
+    call.setScreenVideoVisible(true);
+    await call.join("room");
+    const id = call.getView().screenShares[0].id;
+    call.setStreamViewing(id, true);
+    call.setStreamVolume(id, 25);
+    call.setScreenVideoVisible(false);
+
+    original.peer.trackPublications?.delete("video");
+    fake.handlers.get("trackUnpublished")?.(original.video, original.peer);
+    fake.remoteParticipants.delete(original.peer.identity);
+    fake.handlers.get("participantDisconnected")?.(original.peer);
+    fake.handlers.get("reconnecting")?.();
+    await Promise.resolve();
+
+    const resumed = addPeer("video");
+    fake.handlers.get("reconnected")?.();
+    await Promise.resolve();
+    expect(resumed.microphone.setSubscribed).toHaveBeenCalledExactlyOnceWith(true);
+    expect(resumed.audio.setSubscribed).toHaveBeenCalledExactlyOnceWith(true);
+    expect(resumed.video.setSubscribed).not.toHaveBeenCalled();
+    expect(call.getView().screenShares[0]).toMatchObject({ id, viewing: true, audio: { volume: 25 } });
+    call.setScreenVideoVisible(true);
+    expect(resumed.video.setSubscribed).toHaveBeenCalledExactlyOnceWith(true);
+
+    resumed.peer.trackPublications?.delete("video");
+    fake.handlers.get("trackUnpublished")?.(resumed.video, resumed.peer);
+    expect(resumed.audio.setSubscribed).toHaveBeenLastCalledWith(false);
+    await Promise.resolve();
+    const next = remotePublication("screen_share", "new-video");
+    resumed.peer.trackPublications?.set("video", next);
+    fake.handlers.get("trackPublished")?.(next, resumed.peer);
+    expect(call.getView().screenShares[0]).toMatchObject({ viewing: false, audio: { volume: 100 } });
+    expect(next.setSubscribed).not.toHaveBeenCalled();
+    await call.leave();
+  });
+
   it("manages local and remote screen sharing, audio fallback, system stop, and cleanup", async () => {
     const call = new VoiceCall(profile, "session", vi.fn(), undefined, "self-user");
+    call.setScreenVideoVisible(true);
     await call.join("room");
 
     // 1. User canceling picker produces no error.
@@ -492,6 +667,8 @@ describe("voice call", () => {
     expect(call.getView().screenShares[0]).toMatchObject({
       userId: "self-user",
       isLocal: true,
+      viewing: true,
+      track: localScreenTrack,
       hasAudio: false,
     });
 
@@ -519,25 +696,18 @@ describe("voice call", () => {
       attachedElements: [remoteVideoEl],
       detach: vi.fn(() => [remoteVideoEl]),
     };
-    const remoteAudioTrack: FakeTrack = { kind: "audio", source: "screen_share_audio", stop: vi.fn() };
-    const remoteScreenPub: FakePublication = {
-      source: "screen_share",
-      trackSid: "TR_remote_1",
-      isMuted: false,
-      isSubscribed: true,
-      track: remoteScreenTrack,
-    };
+    const remoteScreenPub = remotePublication("screen_share", "TR_remote_1", remoteScreenTrack);
     const remote = createEmitterParticipant({
       identity: "peer-stream",
       metadata: "u-streamer",
       name: "Лена",
       trackPublications: new Map([
         ["s-video", remoteScreenPub],
-        ["s-audio", { source: "screen_share_audio", trackSid: "TR_remote_a", isMuted: false, isSubscribed: true, track: remoteAudioTrack }],
+        ["s-audio", remotePublication("screen_share_audio", "TR_remote_a")],
       ]),
     });
     fake.remoteParticipants.set("peer-stream", remote);
-    fake.handlers.get("trackSubscribed")?.(remoteScreenTrack, remoteScreenPub, remote);
+    fake.handlers.get("trackPublished")?.(remoteScreenPub, remote);
     expect(call.getView().screenSharingUserIds.has("u-streamer")).toBe(true);
     expect(call.getView().screenShares).toHaveLength(1);
     expect(call.getView().screenShares[0]).toMatchObject({
@@ -545,6 +715,9 @@ describe("voice call", () => {
       isLocal: false,
       hasAudio: true,
     });
+    call.setStreamViewing(call.getView().screenShares[0].id, true);
+    fake.handlers.get("trackSubscribed")?.(remoteScreenTrack, remoteScreenPub, remote);
+    expect(call.getView().screenShares[0].track).toBe(remoteScreenTrack);
 
     remote.trackPublications?.clear();
     fake.handlers.get("trackUnpublished")?.(remoteScreenPub, remote);
@@ -555,7 +728,7 @@ describe("voice call", () => {
     await call.leave();
   });
 
-  it("shows a native screen track as the author's preview and stops it when leaving", async () => {
+  it("requires opt-in and visibility for native self-preview and never subscribes to its audio", async () => {
     vi.mocked(supportsNativeScreenShare).mockReturnValue(true);
     vi.mocked(pickScreenShare).mockResolvedValue(true);
     vi.mocked(screenShareToken).mockResolvedValue({ token: "screen-token", expires_at: "2030-01-01T00:00:00Z" });
@@ -563,6 +736,7 @@ describe("voice call", () => {
     vi.mocked(startScreenShare).mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
     vi.mocked(stopScreenShare).mockImplementation(async () => { finish(); });
     const call = new VoiceCall(profile, "session", vi.fn(), undefined, "self-user");
+    call.setScreenVideoVisible(true);
     await call.join("room");
 
     const sharing = call.toggleScreenShare();
@@ -570,14 +744,32 @@ describe("voice call", () => {
     expect(fake.setScreenShareEnabled).not.toHaveBeenCalled();
 
     const track: FakeTrack = { kind: "video", source: "screen_share", stop: vi.fn() };
-    const pub: FakePublication = { source: "screen_share", trackSid: "screen", isMuted: false, track };
+    const pub = remotePublication("screen_share", "screen");
+    const audio = remotePublication("screen_share_audio", "audio");
     const publisher = createEmitterParticipant({
-      identity: "screen:local-session", metadata: "self-user", trackPublications: new Map([["screen", pub]]),
+      identity: "screen:local-session", metadata: "self-user", trackPublications: new Map([["screen", pub], ["audio", audio]]),
     });
     fake.remoteParticipants.set(publisher.identity, publisher);
-    fake.handlers.get("trackSubscribed")?.(track, pub, publisher);
-    expect(call.getView().screenShares).toMatchObject([{ isLocal: true, userId: "self-user" }]);
+    fake.handlers.get("trackPublished")?.(pub, publisher);
+    const [preview] = call.getView().screenShares;
+    expect(preview).toMatchObject({ isLocal: true, isNativePreview: true, viewing: false, userId: "self-user" });
+    expect(preview.track).toBeUndefined();
+    expect(pub.setSubscribed).not.toHaveBeenCalled();
     expect(call.getView().roomParticipants).toMatchObject([{ isLocal: true, userId: "self-user", screenSharing: true }]);
+
+    call.setStreamViewing(preview.id, true);
+    expect(pub.setSubscribed).toHaveBeenLastCalledWith(true);
+    pub.track = track;
+    fake.handlers.get("trackSubscribed")?.(track, pub, publisher);
+    expect(call.getView().screenShares[0].track).toBe(track);
+    call.setScreenVideoVisible(false);
+    expect(pub.setSubscribed).toHaveBeenLastCalledWith(false);
+    expect(call.getView().screenShares[0].track).toBeUndefined();
+    call.setScreenVideoVisible(true);
+    expect(pub.setSubscribed).toHaveBeenLastCalledWith(true);
+    call.setStreamViewing(preview.id, false);
+    expect(pub.setSubscribed).toHaveBeenLastCalledWith(false);
+    expect(audio.setSubscribed).not.toHaveBeenCalled();
 
     await call.leave();
     await sharing;
@@ -662,7 +854,7 @@ describe("voice call", () => {
       metadata: "u-drop",
       name: "Иван",
       trackPublications: new Map([
-        ["p-screen", { source: "screen_share", trackSid: "TR_drop", isMuted: false, track: peerTrack }],
+        ["p-screen", remotePublication("screen_share", "TR_drop", peerTrack)],
       ]),
     });
     fake.remoteParticipants.set("peer-drop", peer);
@@ -690,7 +882,7 @@ describe("voice call", () => {
       metadata: "u-stay",
       name: "Анна",
       trackPublications: new Map([
-        ["p2-screen", { source: "screen_share", trackSid: "TR_stay", isMuted: false, track: peer2Track }],
+        ["p2-screen", remotePublication("screen_share", "TR_stay", peer2Track)],
       ]),
     });
     fake.remoteParticipants.set("peer-stay", peer2);

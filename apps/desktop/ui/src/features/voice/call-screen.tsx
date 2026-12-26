@@ -1,6 +1,6 @@
 import {
   HeadphoneOff, Headphones, LayoutGrid, Maximize2, Mic, MicOff, Minimize2,
-  PhoneOff, ScreenShare, ScreenShareOff, Volume2,
+  PhoneOff, ScreenShare, ScreenShareOff, Volume2, VolumeX, X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -235,20 +235,58 @@ function ScreenShareVideo({
   return <video ref={videoRef} className={className} autoPlay playsInline muted aria-label={label} />;
 }
 
+function StreamControls({ stream, call, disabled, onStop }: {
+  stream: ScreenShareStream;
+  call: VoiceRooms["call"];
+  disabled: boolean;
+  onStop: () => void;
+}) {
+  if (!stream.viewing) return null;
+  const stopLabel = stream.isNativePreview ? "Скрыть предпросмотр" : "Отключиться от просмотра";
+  const { volume, muted } = stream.audio;
+  const muteLabel = muted ? "Включить звук стрима" : "Выключить звук стрима";
+  return (
+    <>
+      {!stream.isLocal && stream.hasAudio && (
+        <div className="voice-stream-volume" role="group" aria-label="Звук стрима">
+          <button type="button" className="voice-stream-action" aria-label={muteLabel} title={muteLabel}
+            disabled={disabled} onClick={() => call.setStreamMuted(stream.id, !muted)}>
+            {muted ? <VolumeX size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
+          </button>
+          <input type="range" min={0} max={call.participantVolumeMax} value={volume} disabled={disabled}
+            aria-label="Громкость стрима" aria-valuetext={`${volume}%`} title={`${volume}%`}
+            onChange={(event) => call.setStreamVolume(stream.id, event.currentTarget.valueAsNumber)} />
+        </div>
+      )}
+      {(!stream.isLocal || stream.isNativePreview) && (
+        <button type="button" className="voice-stream-action" aria-label={stopLabel} title={stopLabel}
+          disabled={disabled} onClick={onStop}>
+          <X size={15} aria-hidden="true" />
+        </button>
+      )}
+    </>
+  );
+}
+
 function StreamGridCard({
   stream,
   streamer,
-  onFocus,
+  call,
+  disabled,
+  onOpen,
 }: {
   stream: ScreenShareStream;
   streamer: User;
-  onFocus: () => void;
+  call: VoiceRooms["call"];
+  disabled: boolean;
+  onOpen: () => void;
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [isCardFullscreen, setIsCardFullscreen] = useState(false);
   const label = stream.isLocal
     ? "Ваша демонстрация экрана"
     : `Демонстрация экрана: ${streamer.display_name}`;
+  const openLabel = stream.isNativePreview ? "Показать предпросмотр" : "Смотреть стрим";
 
   useEffect(() => {
     const card = cardRef.current;
@@ -278,13 +316,21 @@ function StreamGridCard({
       <button
         type="button"
         className="voice-stream-surface"
-        aria-label={isCardFullscreen ? label : `${label}. Нажмите, чтобы развернуть`}
+        aria-label={stream.viewing ? (isCardFullscreen ? label : `${label}. Нажмите, чтобы развернуть`) : openLabel}
+        disabled={disabled}
         onClick={() => {
-          if (!isCardFullscreen) onFocus();
+          if (!isCardFullscreen) onOpen();
         }}
       >
-        <ScreenShareVideo key={stream.id} track={stream.track} isLocal={stream.isLocal} label={label} />
-        {!isCardFullscreen && (
+        {stream.track ? (
+          <ScreenShareVideo track={stream.track} isLocal={stream.isLocal && !stream.isNativePreview} label={label} />
+        ) : (
+          <span className="voice-stream-placeholder">
+            <ScreenShare size={22} aria-hidden="true" />
+            {stream.viewing ? "Подключаем видео…" : openLabel}
+          </span>
+        )}
+        {stream.track && !isCardFullscreen && (
           <span className="voice-stream-hover-hint" aria-hidden="true">
             Нажмите, чтобы развернуть
           </span>
@@ -294,27 +340,33 @@ function StreamGridCard({
         <div className="voice-stream-meta">
           <ServerAvatar user={streamer} />
           <span className="voice-stream-author truncate" title={streamer.display_name}>
-            {stream.isLocal ? `${streamer.display_name} (Вы)` : streamer.display_name}
+            {stream.isLocal ? "Вы демонстрируете экран" : streamer.display_name}
           </span>
           <span className="voice-live-badge">LIVE</span>
-          {stream.hasAudio && (
+          {stream.hasAudio && (!stream.viewing || stream.isLocal) && (
             <span className="voice-stream-audio" title="Передаётся звук экрана" aria-label="Со звуком">
               <Volume2 size={13} aria-hidden="true" />
             </span>
           )}
         </div>
         <div className="voice-stage-actions">
-          <button
-            type="button"
-            className="voice-stream-action"
-            aria-label={isCardFullscreen ? "Выйти из полноэкранного режима" : "Открыть стрим на весь экран"}
-            title={isCardFullscreen ? "Выйти из полноэкранного режима" : "На весь экран"}
-            onClick={toggleFullscreen}
-          >
-            {isCardFullscreen
-              ? <Minimize2 size={14} aria-hidden="true" />
-              : <Maximize2 size={14} aria-hidden="true" />}
-          </button>
+          <StreamControls stream={stream} call={call} disabled={disabled} onStop={() => {
+            exitFullscreenIfOwned(cardRef.current);
+            call.setStreamViewing(stream.id, false);
+          }} />
+          {(stream.track || isCardFullscreen) && (
+            <button
+              type="button"
+              className="voice-stream-action"
+              aria-label={isCardFullscreen ? "Выйти из полноэкранного режима" : "Открыть стрим на весь экран"}
+              title={isCardFullscreen ? "Выйти из полноэкранного режима" : "На весь экран"}
+              onClick={toggleFullscreen}
+            >
+              {isCardFullscreen
+                ? <Minimize2 size={14} aria-hidden="true" />
+                : <Maximize2 size={14} aria-hidden="true" />}
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -328,6 +380,8 @@ export function VoiceCallScreen({
   self,
   disabled,
   toolbar,
+  focusedStreamId,
+  setFocusedStreamId,
   openProfile,
   closeProfile,
   profileAnchor,
@@ -338,6 +392,8 @@ export function VoiceCallScreen({
   self: MemberSummary;
   disabled: boolean;
   toolbar: ReactNode;
+  focusedStreamId: string | null;
+  setFocusedStreamId: (id: string | null) => void;
   openProfile: OpenProfile;
   closeProfile: () => void;
   profileAnchor?: HTMLButtonElement;
@@ -357,19 +413,13 @@ export function VoiceCallScreen({
     screenShares,
   } = callView;
 
-  const [focusedStreamId, setFocusedStreamId] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [volumeMenu, setVolumeMenu] = useState<VolumeMenuAnchor | null>(null);
   const callScreenRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const closeVolume = useCallback(() => setVolumeMenu(null), []);
 
-  const focusedStream = focusedStreamId
-    ? screenShares.find((stream) => stream.id === focusedStreamId)
-    : undefined;
-  if (focusedStreamId && !focusedStream) {
-    setFocusedStreamId(null);
-  }
+  const focusedStream = screenShares.find((stream) => stream.id === focusedStreamId && stream.viewing);
 
   const hadFocusedStreamRef = useRef(false);
   useEffect(() => {
@@ -448,6 +498,11 @@ export function VoiceCallScreen({
     setFocusedStreamId(null);
   }
 
+  function openStreamStage(stream: ScreenShareStream) {
+    if (!stream.viewing) call.setStreamViewing(stream.id, true);
+    setFocusedStreamId(stream.id);
+  }
+
   function renderParticipantTile(entry: CallParticipantCard, compact: boolean) {
     const buttonId = `voice-call-tile-${channel.id}-${entry.user.id}`;
     const userStream = entry.screenSharing
@@ -515,11 +570,13 @@ export function VoiceCallScreen({
           <button
             type="button"
             className="voice-tile-live-pill"
-            disabled={!userStream}
-            aria-label={userStream ? `Смотреть стрим ${entry.user.display_name}` : "Идёт демонстрация экрана"}
+            disabled={disabled || !userStream}
+            aria-label={userStream?.isNativePreview && !userStream.viewing
+              ? "Показать предпросмотр"
+              : userStream ? `Смотреть стрим ${entry.user.display_name}` : "Идёт демонстрация экрана"}
             title={userStream ? "Смотреть демонстрацию экрана" : "Идёт демонстрация экрана"}
             onClick={() => {
-              if (userStream) setFocusedStreamId(userStream.id);
+              if (userStream) openStreamStage(userStream);
             }}
           >
             LIVE
@@ -570,15 +627,17 @@ export function VoiceCallScreen({
                 className="voice-stage"
                 data-fullscreen={isFullscreen ? "true" : undefined}
               >
-                <ScreenShareVideo
-                  key={focusedStream.id}
-                  track={focusedStream.track}
-                  isLocal={focusedStream.isLocal}
-                  label={focusedStream.isLocal
-                    ? "Ваша демонстрация экрана"
-                    : `Демонстрация экрана: ${resolveUser(focusedStream.userId, focusedStream.name).display_name}`}
-                  className="voice-stage-video"
-                />
+                {focusedStream.track ? (
+                  <ScreenShareVideo
+                    key={focusedStream.id}
+                    track={focusedStream.track}
+                    isLocal={focusedStream.isLocal && !focusedStream.isNativePreview}
+                    label={focusedStream.isLocal
+                      ? "Ваша демонстрация экрана"
+                      : `Демонстрация экрана: ${resolveUser(focusedStream.userId, focusedStream.name).display_name}`}
+                    className="voice-stage-video"
+                  />
+                ) : <span className="voice-stream-placeholder">Подключаем видео…</span>}
                 <div className="voice-stage-bar voice-stage-bar-top">
                   <div className="voice-stream-meta">
                     <ServerAvatar user={resolveUser(focusedStream.userId, focusedStream.name)} />
@@ -588,13 +647,18 @@ export function VoiceCallScreen({
                         : resolveUser(focusedStream.userId, focusedStream.name).display_name}
                     </span>
                     <span className="voice-live-badge">LIVE</span>
-                    {focusedStream.hasAudio && (
+                    {focusedStream.hasAudio && focusedStream.isLocal && (
                       <span className="voice-stream-audio" title="Передаётся звук экрана" aria-label="Со звуком">
                         <Volume2 size={13} aria-hidden="true" />
                       </span>
                     )}
                   </div>
                   <div className="voice-stage-actions">
+                    <StreamControls key={focusedStream.id} stream={focusedStream} call={call} disabled={disabled}
+                      onStop={() => {
+                        call.setStreamViewing(focusedStream.id, false);
+                        exitStage();
+                      }} />
                     <button
                       type="button"
                       className="voice-stage-icon-btn"
@@ -627,15 +691,18 @@ export function VoiceCallScreen({
                       key={stream.id}
                       type="button"
                       className="voice-stage-mini-stream"
-                      aria-label={`Переключиться на стрим ${streamer.display_name}`}
-                      onClick={() => setFocusedStreamId(stream.id)}
+                      aria-label={stream.isNativePreview && !stream.viewing
+                        ? "Показать предпросмотр"
+                        : `${stream.viewing ? "Переключиться на стрим" : "Смотреть стрим"} ${streamer.display_name}`}
+                      disabled={disabled}
+                      onClick={() => openStreamStage(stream)}
                     >
-                      <ScreenShareVideo
-                        key={stream.id}
-                        track={stream.track}
-                        isLocal={stream.isLocal}
-                        label={`Стрим ${streamer.display_name}`}
-                      />
+                      {stream.track ? (
+                        <ScreenShareVideo track={stream.track} isLocal={stream.isLocal && !stream.isNativePreview}
+                          label={`Стрим ${streamer.display_name}`} />
+                      ) : (
+                        <span className="voice-stream-placeholder"><ServerAvatar user={streamer} /></span>
+                      )}
                       <span className="voice-stage-mini-label">
                         <span className="voice-live-badge">LIVE</span>
                         <span className="truncate">{streamer.display_name}</span>
@@ -659,7 +726,12 @@ export function VoiceCallScreen({
                       key={stream.id}
                       stream={stream}
                       streamer={resolveUser(stream.userId, stream.name)}
-                      onFocus={() => setFocusedStreamId(stream.id)}
+                      call={call}
+                      disabled={disabled}
+                      onOpen={() => {
+                        if (stream.viewing) openStreamStage(stream);
+                        else call.setStreamViewing(stream.id, true);
+                      }}
                     />
                   ))}
                 </div>

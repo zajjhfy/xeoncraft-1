@@ -176,9 +176,27 @@ fn install_tray(app: &App) -> tauri::Result<TrayMenu> {
 
 pub(crate) fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_window(SHELL) {
+        #[cfg(windows)]
+        let was_hidden = window.is_visible().is_ok_and(|visible| !visible);
         let _ = window.show();
         let _ = window.unminimize();
+        #[cfg(windows)]
+        if was_hidden {
+            set_webview_visibility(&window, true);
+        }
         let _ = window.set_focus();
+    }
+}
+
+#[cfg(windows)]
+fn set_webview_visibility(window: &Window, visible: bool) {
+    // WebView2 tracks its own visibility independently of the parent window.
+    for webview in window.webviews() {
+        let _ = if visible {
+            webview.show()
+        } else {
+            webview.hide()
+        };
     }
 }
 
@@ -384,6 +402,8 @@ pub(crate) fn window_event(window: &Window, event: &WindowEvent) {
             .is_ok_and(|enabled| *enabled)
         && window.hide().is_ok()
     {
+        #[cfg(windows)]
+        set_webview_visibility(window, false);
         api.prevent_close();
     }
 }

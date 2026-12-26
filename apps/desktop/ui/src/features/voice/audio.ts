@@ -26,6 +26,11 @@ export type AudioView = {
 export type VolumeLevels = { output: number; microphone: number };
 export const defaultVolumes: VolumeLevels = { output: 100, microphone: 100 };
 export const MAX_PARTICIPANT_VOLUME = 200;
+export type StreamAudioSettings = { volume: number; muted: boolean };
+export const defaultStreamAudio: StreamAudioSettings = { volume: 100, muted: false };
+
+type PlaybackKind = "voice" | "screen";
+type Playback = { element: HTMLMediaElement; kind: PlaybackKind; key?: string };
 
 export type InitialAudioState = {
   selfMuted?: boolean;
@@ -33,6 +38,7 @@ export type InitialAudioState = {
   input?: string;
   output?: string;
   participantVolumes?: ReadonlyMap<string, number>;
+  streamAudio?: ReadonlyMap<string, StreamAudioSettings>;
   webAudioMix?: boolean;
 };
 
@@ -62,8 +68,9 @@ export function audioDeviceChoices(devices: MediaDeviceInfo[], kind: DeviceKind)
 }
 
 export class VoiceAudio {
-  private readonly tracks = new Map<RemoteAudioTrack, { element: HTMLMediaElement; userId?: string }>();
+  private readonly tracks = new Map<RemoteAudioTrack, Playback>();
   private readonly participantVolumes?: ReadonlyMap<string, number>;
+  private readonly streamAudio?: ReadonlyMap<string, StreamAudioSettings>;
   private readonly webAudioMix: boolean;
   private microphone?: LocalAudioTrack;
   private selfMuted: boolean;
@@ -84,6 +91,7 @@ export class VoiceAudio {
     this.selfMuted = initial.selfMuted ?? false;
     this.deafened = initial.deafened ?? false;
     this.participantVolumes = initial.participantVolumes;
+    this.streamAudio = initial.streamAudio;
     this.webAudioMix = initial.webAudioMix ?? false;
     this.view = {
       muted: this.selfMuted || this.deafened,
@@ -128,11 +136,12 @@ export class VoiceAudio {
     void this.refreshDevices();
   }
 
-  attach(track: RemoteAudioTrack, userId?: string) {
+  attach(track: RemoteAudioTrack, kind: PlaybackKind, key?: string) {
     if (this.signal.aborted || this.tracks.has(track)) return;
     const element = track.attach();
-    this.tracks.set(track, { element, userId });
-    this.applyPlayback(track, element, userId);
+    const playback = { element, kind, key };
+    this.tracks.set(track, playback);
+    this.applyPlayback(track, playback);
     document.body.append(element);
   }
 
@@ -148,23 +157,26 @@ export class VoiceAudio {
     for (const track of this.tracks.keys()) this.detach(track);
   }
 
-  refreshPlayback(userId?: string) {
+  refreshPlayback(kind?: PlaybackKind, key?: string) {
     if (this.signal.aborted) return;
     for (const [track, entry] of this.tracks) {
-      if (userId === undefined || entry.userId === userId) {
-        this.applyPlayback(track, entry.element, entry.userId);
+      if (kind === undefined || (entry.kind === kind && (key === undefined || entry.key === key))) {
+        this.applyPlayback(track, entry);
       }
     }
   }
 
-  private applyPlayback(track: RemoteAudioTrack, element: HTMLMediaElement, userId?: string) {
-    const saved = userId ? this.participantVolumes?.get(userId) ?? 100 : 100;
+  private applyPlayback(track: RemoteAudioTrack, { element, kind, key }: Playback) {
+    const stream = kind === "screen" && key ? this.streamAudio?.get(key) : undefined;
+    const voice = kind === "voice" && key ? this.participantVolumes?.get(key) : undefined;
+    const saved = stream?.volume ?? voice ?? 100;
     const personal = this.webAudioMix ? saved : Math.min(saved, 100);
     const volume = this.volumes.output * personal / 10_000;
+    const muted = this.deafened || Boolean(stream?.muted);
     if (this.webAudioMix) {
-      track.setVolume(this.deafened ? 0 : volume);
+      track.setVolume(muted ? 0 : volume);
     } else {
-      element.muted = this.deafened;
+      element.muted = muted;
       element.volume = volume;
     }
   }

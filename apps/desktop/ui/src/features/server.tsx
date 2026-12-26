@@ -299,10 +299,18 @@ function ChannelWorkspace({
   const isAdmin = data.user.role === "founder" || data.user.role === "admin";
   const editingChannel = isAdmin ? channels.find((channel) => channel.id === editingChannelId) : undefined;
   const voice = useVoiceRooms(connection, profile, token, data.user.id, sounds);
+  const [streamFocus, setStreamFocus] = useState<{ channelId: string; streamId: string }>();
   const activeVoiceChannel = voice.callView.phase !== "idle" && voice.callView.channelId
     ? voiceChannels.find((channel) => channel.id === voice.callView.channelId)
     : undefined;
+  const voiceChannelId = activeVoiceChannel?.id;
   const viewingVoiceCall = centerView === "voice" && Boolean(activeVoiceChannel);
+  if (streamFocus && (streamFocus.channelId !== voiceChannelId || voice.callView.phase === "leaving")) {
+    setStreamFocus(undefined);
+  }
+  const setFocusedStreamId = useCallback((streamId: string | null) => {
+    setStreamFocus(streamId && voiceChannelId ? { channelId: voiceChannelId, streamId } : undefined);
+  }, [voiceChannelId]);
   if (centerView === "voice" && voice.callView.phase === "idle") {
     setCenterView("text");
   }
@@ -338,6 +346,12 @@ function ChannelWorkspace({
   useEffect(() => {
     activeChannelIdRef.current = activeTextChannelId;
   }, [activeTextChannelId]);
+  useEffect(() => {
+    const syncVisibility = () => voice.call.setScreenVideoVisible(viewingVoiceCall && !document.hidden);
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => document.removeEventListener("visibilitychange", syncVisibility);
+  }, [voice.call, viewingVoiceCall]);
   useEffect(() => notifications.syncChannels(channels), [channels, notifications]);
   useEffect(() => {
     if (voice.callView.phase !== "idle" && voice.callView.channelId
@@ -619,6 +633,7 @@ function ChannelWorkspace({
             channels={voiceChannels}
             disabled={disabled}
             viewingCall={viewingVoiceCall}
+            onOpenCallScreen={openVoiceCall}
           />
           <div className="server-profile">
             <button
@@ -679,6 +694,8 @@ function ChannelWorkspace({
           self={self}
           disabled={disabled}
           toolbar={voiceToolbar}
+          focusedStreamId={streamFocus?.streamId ?? null}
+          setFocusedStreamId={setFocusedStreamId}
           openProfile={openProfile}
           closeProfile={closeProfile}
           profileAnchor={profileCard?.anchor}

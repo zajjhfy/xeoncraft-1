@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalAudioTrack, RemoteAudioTrack, Room as LiveRoom } from "livekit-client";
 import { VoiceAudio } from "./audio";
-import type { AudioView, InitialAudioState } from "./audio";
+import type { AudioView, InitialAudioState, StreamAudioSettings } from "./audio";
 
 const fake = vi.hoisted(() => ({ devices: vi.fn(), selectable: vi.fn(), createRnnoise: vi.fn() }));
 vi.mock("livekit-client", () => ({
@@ -71,7 +71,7 @@ describe("voice audio controls", () => {
     const { audio } = fixture({ participantVolumes, webAudioMix: true });
     const attach = (userId: string) => {
       const track = { attach: () => new Element(), detach: vi.fn(), setVolume: vi.fn() };
-      audio.attach(track as unknown as RemoteAudioTrack, userId);
+      audio.attach(track as unknown as RemoteAudioTrack, "voice", userId);
       return track.setVolume;
     };
     const member = attach("member");
@@ -82,7 +82,7 @@ describe("voice audio controls", () => {
     expect(member).toHaveBeenLastCalledWith(0.8);
     expect(other).toHaveBeenLastCalledWith(0.5);
     participantVolumes.set("member", 0);
-    audio.refreshPlayback("member");
+    audio.refreshPlayback("voice", "member");
     expect(member).toHaveBeenLastCalledWith(0);
     expect(other).toHaveBeenCalledTimes(2);
     await audio.setMuteDeafen(false, true);
@@ -100,10 +100,60 @@ describe("voice audio controls", () => {
     const { audio } = fixture({ participantVolumes: new Map([["member", 180], ["quiet", 25]]) });
     const boosted = new Element();
     const quiet = new Element();
-    audio.attach({ attach: () => boosted } as unknown as RemoteAudioTrack, "member");
-    audio.attach({ attach: () => quiet } as unknown as RemoteAudioTrack, "quiet");
+    audio.attach({ attach: () => boosted } as unknown as RemoteAudioTrack, "voice", "member");
+    audio.attach({ attach: () => quiet } as unknown as RemoteAudioTrack, "voice", "quiet");
     expect(boosted.volume).toBe(1);
     expect(quiet.volume).toBe(0.25);
+  });
+
+  it("mixes each stream independently of its author's voice and gives deafen priority", async () => {
+    const participantVolumes = new Map([["member", 160]]);
+    const streamAudio = new Map<string, StreamAudioSettings>([["stream", { volume: 180, muted: false }]]);
+    const { audio } = fixture({ participantVolumes, streamAudio, webAudioMix: true });
+    const attach = (kind: "voice" | "screen", key: string) => {
+      const track = { attach: () => new Element(), detach: vi.fn(), setVolume: vi.fn() };
+      audio.attach(track as unknown as RemoteAudioTrack, kind, key);
+      return track.setVolume;
+    };
+    const microphone = attach("voice", "member");
+    const screen = attach("screen", "stream");
+    const otherScreen = attach("screen", "other-stream");
+    audio.setVolumes({ microphone: 100, output: 50 });
+    expect(microphone).toHaveBeenLastCalledWith(0.8);
+    expect(screen).toHaveBeenLastCalledWith(0.9);
+    expect(otherScreen).toHaveBeenLastCalledWith(0.5);
+
+    streamAudio.set("stream", { volume: 60, muted: true });
+    audio.refreshPlayback("screen", "stream");
+    expect(screen).toHaveBeenLastCalledWith(0);
+    expect(microphone).toHaveBeenCalledTimes(2);
+    expect(otherScreen).toHaveBeenCalledTimes(2);
+
+    const deafened = audio.setMuteDeafen(false, true);
+    expect(microphone).toHaveBeenLastCalledWith(0);
+    expect(otherScreen).toHaveBeenLastCalledWith(0);
+    streamAudio.set("stream", { volume: 60, muted: false });
+    audio.refreshPlayback("screen", "stream");
+    expect(screen).toHaveBeenLastCalledWith(0);
+    await deafened;
+    await audio.setMuteDeafen(false, false);
+    expect(screen).toHaveBeenLastCalledWith(0.3);
+    expect(microphone).toHaveBeenLastCalledWith(0.8);
+    expect(otherScreen).toHaveBeenLastCalledWith(0.5);
+  });
+
+  it("caps stream level and preserves stream mute on the media element fallback", async () => {
+    const streamAudio = new Map([["stream", { volume: 180, muted: true }]]);
+    const { audio } = fixture({ streamAudio });
+    const screen = new Element();
+    audio.attach({ attach: () => screen } as unknown as RemoteAudioTrack, "screen", "stream");
+    expect(screen).toMatchObject({ muted: true, volume: 1 });
+    await audio.setMuteDeafen(false, true);
+    await audio.setMuteDeafen(false, false);
+    expect(screen.muted).toBe(true);
+    streamAudio.set("stream", { volume: 35, muted: false });
+    audio.refreshPlayback("screen", "stream");
+    expect(screen).toMatchObject({ muted: false, volume: 0.35 });
   });
 
   it("switches all modes on the published track and restores RNNoise after reconnect", async () => {
@@ -177,10 +227,10 @@ describe("voice audio controls", () => {
     const late = new Element();
     const first = { attach: () => existing, detach: vi.fn() };
     const second = { attach: () => late, detach: vi.fn() };
-    audio.attach(first as unknown as RemoteAudioTrack);
+    audio.attach(first as unknown as RemoteAudioTrack, "voice");
     audio.setVolumes({ microphone: 100, output: 35 });
     await audio.toggleDeafen();
-    audio.attach(second as unknown as RemoteAudioTrack);
+    audio.attach(second as unknown as RemoteAudioTrack, "voice");
     expect(existing.muted).toBe(true);
     expect(late.muted).toBe(true);
     expect(existing.volume).toBe(0.35);

@@ -2,7 +2,7 @@ import {
   isAudioTrack, isVideoTrack, ParticipantEvent, Room, RoomEvent, setLogLevel, Track, TrackEvent,
 } from "livekit-client";
 import type {
-  LocalAudioTrack, LocalVideoTrack, Participant, RemoteVideoTrack,
+  LocalAudioTrack, LocalVideoTrack, Participant, RemoteParticipant, RemoteTrackPublication, RemoteVideoTrack,
   ScreenShareCaptureOptions, TrackPublication, TrackPublishOptions,
 } from "livekit-client";
 import { HttpError, publishVoiceDeafened, screenShareToken, voiceToken } from "../../api/client";
@@ -10,10 +10,10 @@ import type { ServerProfile } from "../../generated/protocol";
 import { pickScreenShare, startScreenShare, stopScreenShare, supportsNativeScreenShare } from "../../native/desktop";
 import type { SoundPlayer } from "../sound-effects";
 import {
-  audioDeviceChoices, canMixRemoteAudio, canSelectAudioOutput, DEFAULT_AUDIO_DEVICE, defaultVolumes,
+  audioDeviceChoices, canMixRemoteAudio, canSelectAudioOutput, DEFAULT_AUDIO_DEVICE, defaultStreamAudio, defaultVolumes,
   MAX_PARTICIPANT_VOLUME, VoiceAudio,
 } from "./audio";
-import type { AudioDevice, AudioView, DeviceKind, VolumeLevels } from "./audio";
+import type { AudioDevice, AudioView, DeviceKind, StreamAudioSettings, VolumeLevels } from "./audio";
 import { captureMicrophoneTrack } from "./microphone-pipeline";
 import { readNoiseSuppression, saveNoiseSuppression } from "./noise-suppression";
 import type { NoiseSuppressionMode } from "./noise-suppression";
@@ -38,8 +38,11 @@ export type ScreenShareStream = {
   userId: string;
   name?: string;
   isLocal: boolean;
-  track: LocalVideoTrack | RemoteVideoTrack;
+  isNativePreview: boolean;
+  viewing: boolean;
+  track?: LocalVideoTrack | RemoteVideoTrack;
   hasAudio: boolean;
+  audio: StreamAudioSettings;
 };
 
 type CallView = {
@@ -78,6 +81,8 @@ type Call = {
   stoppedScreenTracks: WeakSet<object>;
   endedPublications: WeakSet<object>;
   disconnectedIdentities: Set<string>;
+  watchedStreams: Set<string>;
+  streamAudio: Map<string, StreamAudioSettings>;
   screenShareBusy: boolean;
   screenShareError?: string;
   nativeScreenShare?: { id: string; publishing: boolean };
@@ -96,6 +101,18 @@ function isScreenParticipant(participant: Participant): boolean {
 
 function isOwnScreenParticipant(room: Room, participant: Participant): boolean {
   return participant.identity === `${SCREEN_PARTICIPANT_PREFIX}${room.localParticipant.identity}`;
+}
+
+function screenStreamId(participant: Participant, publication: TrackPublication): string {
+  return `${participant.identity}:${publication.trackSid}`;
+}
+
+function remoteScreenPublication(call: Call, participant: RemoteParticipant): RemoteTrackPublication | undefined {
+  for (const publication of participant.trackPublications?.values() ?? []) {
+    if (publication.source === Track.Source.ScreenShare && !call.endedPublications.has(publication)) {
+      return publication;
+    }
+  }
 }
 const SCREEN_SHARE_RESOLUTION = { width: 1920, height: 1080, frameRate: 30 } as const;
 const SCREEN_SHARE_CAPTURE_AUDIO: ScreenShareCaptureOptions = {
@@ -332,8 +349,11 @@ function sameScreenShares(
       || a.userId !== b.userId
       || a.name !== b.name
       || a.isLocal !== b.isLocal
+      || a.isNativePreview !== b.isNativePreview
+      || a.viewing !== b.viewing
       || a.track !== b.track
       || a.hasAudio !== b.hasAudio
+      || a.audio !== b.audio
     ) {
       return false;
     }
@@ -364,6 +384,7 @@ export class VoiceCall {
   private current?: Call;
   private ending?: Promise<void>;
   private joinGeneration = 0;
+  private videoVisible = false;
 
   constructor(
     private readonly profile: ServerProfile,
@@ -407,6 +428,7 @@ export class VoiceCall {
     const scope = new AbortController();
     const { signal } = scope;
     const noiseSuppression = this.noiseSuppression;
+    const streamAudio = new Map<string, StreamAudioSettings>();
     const audio = new VoiceAudio(
       room,
       signal,
@@ -433,6 +455,7 @@ export class VoiceCall {
         input: this.devices.input,
         output: this.devices.output,
         participantVolumes: this.participantVolumes,
+        streamAudio,
         webAudioMix: this.webAudioMix,
       },
     );
@@ -450,6 +473,8 @@ export class VoiceCall {
       stoppedScreenTracks: new WeakSet(),
       endedPublications: new WeakSet(),
       disconnectedIdentities: new Set(),
+      watchedStreams: new Set(),
+      streamAudio,
       screenShareBusy: false,
     };
     this.current = call;
@@ -470,15 +495,13 @@ export class VoiceCall {
     };
     room
       .on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
-        if (isAudioTrack(track) && !isOwnScreenParticipant(room, participant)) {
-          audio.attach(track, participant.metadata);
-        }
+        if (signal.aborted) return;
         if (isVideoTrack(track)) {
           call.stoppedScreenTracks.delete(track);
           if (track.mediaStreamTrack) call.stoppedScreenTracks.delete(track.mediaStreamTrack);
         }
-        if (publication) call.endedPublications.delete(publication);
-        if (!signal.aborted && call.connected) this.syncRoomState(call, true);
+        if (!call.endedPublications.has(publication)) this.syncParticipantSubscriptions(call, participant);
+        if (call.connected) this.syncRoomState(call, true);
       })
       .on(RoomEvent.TrackUnsubscribed, (track) => {
         if (isAudioTrack(track)) audio.detach(track);
@@ -490,11 +513,13 @@ export class VoiceCall {
         }
         if (!signal.aborted && call.connected) this.syncRoomState(call, true);
       })
-      .on(RoomEvent.TrackPublished, (publication) => {
-        if (publication) call.endedPublications.delete(publication);
-        if (!signal.aborted && call.connected) this.syncRoomState(call, true);
+      .on(RoomEvent.TrackPublished, (_publication, participant) => {
+        if (signal.aborted) return;
+        this.syncParticipantSubscriptions(call, participant);
+        if (call.connected) this.syncRoomState(call, true);
       })
-      .on(RoomEvent.TrackUnpublished, (publication) => {
+      .on(RoomEvent.TrackUnpublished, (publication, participant) => {
+        if (signal.aborted) return;
         if (publication) {
           call.endedPublications.add(publication);
           if (publication.track && isVideoTrack(publication.track)) {
@@ -505,8 +530,10 @@ export class VoiceCall {
             detachVideoTrack(publication.track);
             this.cleanupScreenTrackWatcher(call, publication.track);
           }
+          if (publication.source === Track.Source.ScreenShare) this.pruneEndedStreamsAfterEvents(call);
         }
-        if (!signal.aborted && call.connected) this.syncRoomState(call, true);
+        if (participant) this.syncParticipantSubscriptions(call, participant);
+        if (call.connected) this.syncRoomState(call, true);
       })
       .on(RoomEvent.LocalTrackPublished, (publication) => {
         if (publication) {
@@ -561,6 +588,7 @@ export class VoiceCall {
         if (signal.aborted || !call.connected) return;
         if (participant.identity) call.disconnectedIdentities.delete(participant.identity);
         this.attachParticipantListeners(call, participant, false);
+        this.syncParticipantSubscriptions(call, participant);
         this.syncRoomState(call);
         if (this.view.phase !== "connected" || isScreenParticipant(participant)) return;
         if (this.selfId && participant.metadata === this.selfId) return;
@@ -587,6 +615,7 @@ export class VoiceCall {
             this.cleanupScreenTrackWatcher(call, pub.track);
           }
         }
+        this.pruneEndedStreamsAfterEvents(call);
         this.syncRoomState(call, true);
         if (this.view.phase !== "connected" || isScreenParticipant(participant)) return;
         if (this.selfId && participant.metadata === this.selfId) return;
@@ -610,6 +639,8 @@ export class VoiceCall {
               call.knownParticipants.add(identity);
               this.attachParticipantListeners(call, participant, false);
             }
+            this.pruneEndedStreams(call);
+            this.syncRemoteSubscriptions(call);
             this.syncRoomState(call, true);
           });
           void audio.reconnect();
@@ -644,8 +675,9 @@ export class VoiceCall {
       signal.throwIfAborted();
       const signaling = new URL(this.profile.origin);
       signaling.protocol = "wss:";
-      await room.connect(signaling.toString(), grant.token);
+      await room.connect(signaling.toString(), grant.token, { autoSubscribe: false });
       signal.throwIfAborted();
+      this.syncRemoteSubscriptions(call);
       const desiredMuted = this.selfMuted || this.deafened;
       const mutedForSetup = desiredMuted || noiseSuppression === "rnnoise" || this.volumes.microphone !== 100;
       if (mutedForSetup) await microphone.mute();
@@ -664,6 +696,7 @@ export class VoiceCall {
           this.attachParticipantListeners(call, participant, false);
         }
       }
+      this.syncRemoteSubscriptions(call);
       const speakingMonitor = new LocalVoiceActivityMonitor(microphone, (speaking) => {
         if (signal.aborted || this.current !== call) return;
         call.localAudioSpeaking = speaking;
@@ -706,6 +739,45 @@ export class VoiceCall {
   play = async () => {
     await this.current?.room.startAudio().catch(() => undefined);
   };
+
+  setScreenVideoVisible(visible: boolean) {
+    if (this.videoVisible === visible) return;
+    this.videoVisible = visible;
+    const call = this.current;
+    if (!call?.connected || call.scope.signal.aborted) return;
+    this.syncRemoteSubscriptions(call);
+    this.syncRoomState(call);
+  }
+
+  setStreamViewing(id: string, viewing: boolean) {
+    const call = this.current;
+    if (!call?.connected || call.scope.signal.aborted) return;
+    const stream = this.view.screenShares.find((entry) => entry.id === id);
+    if (!stream || (stream.isLocal && !stream.isNativePreview) || stream.viewing === viewing) return;
+    if (viewing) call.watchedStreams.add(id);
+    else call.watchedStreams.delete(id);
+    this.syncRemoteSubscriptions(call);
+    this.syncRoomState(call);
+  }
+
+  setStreamVolume(id: string, volume: number) {
+    if (!validParticipantVolume(volume) || volume > this.participantVolumeMax) return;
+    this.updateStreamAudio(id, { volume });
+  }
+
+  setStreamMuted(id: string, muted: boolean) {
+    this.updateStreamAudio(id, { muted });
+  }
+
+  private updateStreamAudio(id: string, patch: Partial<StreamAudioSettings>) {
+    const call = this.current;
+    if (!call?.connected || call.scope.signal.aborted) return;
+    const stream = this.view.screenShares.find((entry) => entry.id === id);
+    if (!stream?.viewing || stream.isLocal) return;
+    call.streamAudio.set(id, { ...stream.audio, ...patch });
+    call.audio.refreshPlayback("screen", id);
+    this.syncRoomState(call);
+  }
 
   toggleScreenShare = () => {
     return this.setScreenShareEnabled(!this.view.screenSharing);
@@ -779,6 +851,7 @@ export class VoiceCall {
       signal.throwIfAborted();
       share.publishing = true;
       call.screenShareBusy = false;
+      this.syncRemoteSubscriptions(call);
       this.syncRoomState(call);
       await startScreenShare(share.id, grant.token);
     } catch (error) {
@@ -790,7 +863,11 @@ export class VoiceCall {
       await stopScreenShare(share.id).catch(() => undefined);
       call.nativeScreenShare = undefined;
       call.screenShareBusy = false;
-      if (!call.scope.signal.aborted) this.syncRoomState(call);
+      if (!call.scope.signal.aborted) {
+        if (this.view.phase === "connected") this.pruneEndedStreams(call);
+        this.syncRemoteSubscriptions(call);
+        this.syncRoomState(call);
+      }
     }
   }
 
@@ -932,7 +1009,7 @@ export class VoiceCall {
     } catch {
       this.participantVolumeStorageError = true;
     }
-    this.current?.audio.refreshPlayback(userId);
+    this.current?.audio.refreshPlayback("voice", userId);
     this.update(this.view);
   }
 
@@ -970,6 +1047,70 @@ export class VoiceCall {
     call.participantCleanups.set(key, () => {
       participant.off?.(ParticipantEvent.IsSpeakingChanged, onSpeaking);
     });
+  }
+
+  private syncRemoteSubscriptions(call: Call) {
+    for (const participant of call.room.remoteParticipants?.values() ?? []) {
+      this.syncParticipantSubscriptions(call, participant);
+    }
+  }
+
+  private syncParticipantSubscriptions(call: Call, participant: RemoteParticipant) {
+    if (call.disconnectedIdentities.has(participant.identity)) return;
+    const screen = remoteScreenPublication(call, participant);
+    const streamId = screen && screenStreamId(participant, screen);
+    const ownScreen = isOwnScreenParticipant(call.room, participant);
+    const viewing = streamId !== undefined && call.watchedStreams.has(streamId);
+    for (const publication of participant.trackPublications?.values() ?? []) {
+      if (call.endedPublications.has(publication)) continue;
+      const microphone = publication.source === Track.Source.Microphone && !isScreenParticipant(participant);
+      const screenAudio = publication.source === Track.Source.ScreenShareAudio && !ownScreen;
+      const canPauseVideo = !ownScreen && typeof publication.setEnabled === "function";
+      const videoWanted = publication === screen && viewing && (
+        ownScreen
+          ? Boolean(call.nativeScreenShare?.publishing) && this.videoVisible
+          : this.videoVisible || (canPauseVideo && publication.isDesired)
+      );
+      const subscribe = microphone || (screenAudio && viewing) || videoWanted;
+      if (publication.isDesired !== subscribe) publication.setSubscribed(subscribe);
+      if (videoWanted && canPauseVideo && publication.isEnabled !== this.videoVisible) {
+        publication.setEnabled(this.videoVisible);
+      }
+
+      const track = publication.track;
+      if (!track || !isAudioTrack(track)) continue;
+      if (subscribe && publication.isSubscribed) {
+        if (microphone) call.audio.attach(track, "voice", participant.metadata);
+        else if (screenAudio) call.audio.attach(track, "screen", streamId);
+      } else {
+        call.audio.detach(track);
+      }
+    }
+  }
+
+  private pruneEndedStreamsAfterEvents(call: Call) {
+    // A full SDK reconnect removes the old publications before emitting Reconnecting.
+    queueMicrotask(() => {
+      if (this.current === call && !call.scope.signal.aborted && this.view.phase === "connected") {
+        this.pruneEndedStreams(call);
+      }
+    });
+  }
+
+  private pruneEndedStreams(call: Call) {
+    const active = new Set<string>();
+    for (const participant of call.room.remoteParticipants?.values() ?? []) {
+      if (call.disconnectedIdentities.has(participant.identity)) continue;
+      if (isOwnScreenParticipant(call.room, participant) && !call.nativeScreenShare?.publishing) continue;
+      const publication = remoteScreenPublication(call, participant);
+      if (publication) active.add(screenStreamId(participant, publication));
+    }
+    for (const id of call.watchedStreams) {
+      if (!active.has(id)) call.watchedStreams.delete(id);
+    }
+    for (const id of call.streamAudio.keys()) {
+      if (!active.has(id)) call.streamAudio.delete(id);
+    }
   }
 
   private cleanupScreenTrackWatcher(call: Call, track: object) {
@@ -1201,8 +1342,11 @@ export class VoiceCall {
           userId,
           name: local.name,
           isLocal: true,
-          track: localScreenTrack as LocalVideoTrack,
+          isNativePreview: false,
+          viewing: true,
+          track: this.videoVisible ? localScreenTrack as LocalVideoTrack : undefined,
           hasAudio: Boolean(localScreenAudioPub),
+          audio: defaultStreamAudio,
         });
       }
       if (localUserId) {
@@ -1236,39 +1380,43 @@ export class VoiceCall {
         const micPubs = pubs.filter((pub) => pub.source === Track.Source.Microphone);
         const microphoneMuted = micPubs.length > 0 && micPubs.every((pub) => pub.isMuted);
         const deafened = participant.attributes?.[DEAFENED_ATTRIBUTE] === "true";
-        const screenPub = pubs.find(isLiveScreenPub);
-        const screenSharing = Boolean(screenPub);
+        const screenPub = remoteScreenPublication(call, participant);
+        const screenSharing = Boolean(screenPub && !screenPub.isMuted);
         const speaking = this.view.phase === "connected" && !microphoneMuted && (
           call.activeSpeakers.has(participant.identity) || Boolean(participant.isSpeaking)
         );
         if (screenSharing && userId) {
           screenSharingUserIds.add(userId);
         }
-        if (screenPub?.track && isVideoTrack(screenPub.track)) {
-          const remoteTrack = screenPub.track as RemoteVideoTrack;
-          const mediaTrack = remoteTrack.mediaStreamTrack;
-          activeWatchedTracks.add(remoteTrack);
-          this.watchRemoteScreenTrack(call, remoteTrack);
-          const duplicate = seenVideoTracks.has(remoteTrack) || (mediaTrack ? seenVideoTracks.has(mediaTrack) : false);
-          if (!duplicate) {
-            seenVideoTracks.add(remoteTrack);
-            if (mediaTrack) seenVideoTracks.add(mediaTrack);
-            const audioPub = pubs.find(
-              (pub) => pub.source === Track.Source.ScreenShareAudio
-                && !pub.isMuted
-                && !call.endedPublications.has(pub)
-                && Boolean(pub.track),
-            );
-            screenShares.push({
-              id: `${participant.identity}:${screenPub.trackSid || "screen"}`,
-              participantIdentity: participant.identity,
-              userId: userId ?? participant.identity,
-              name: participant.name,
-              isLocal: ownScreen,
-              track: remoteTrack,
-              hasAudio: Boolean(audioPub),
-            });
+        if (screenPub && screenSharing) {
+          const id = screenStreamId(participant, screenPub);
+          const viewing = call.watchedStreams.has(id);
+          const video = screenPub.track;
+          let track: RemoteVideoTrack | undefined;
+          if (screenPub.isSubscribed && video && isVideoTrack(video) && isLiveScreenPub(screenPub)) {
+            const mediaTrack = video.mediaStreamTrack;
+            activeWatchedTracks.add(video);
+            this.watchRemoteScreenTrack(call, video);
+            if (viewing && this.videoVisible && !seenVideoTracks.has(video)
+              && !(mediaTrack && seenVideoTracks.has(mediaTrack))) {
+              track = video;
+              seenVideoTracks.add(video);
+              if (mediaTrack) seenVideoTracks.add(mediaTrack);
+            }
           }
+          screenShares.push({
+            id,
+            participantIdentity: participant.identity,
+            userId: userId ?? (ownScreen ? this.participantUserId(local, true) : undefined) ?? participant.identity,
+            name: participant.name,
+            isLocal: ownScreen,
+            isNativePreview: ownScreen,
+            viewing,
+            track,
+            hasAudio: pubs.some((pub) => pub.source === Track.Source.ScreenShareAudio
+              && !pub.isMuted && !call.endedPublications.has(pub)),
+            audio: call.streamAudio.get(id) ?? defaultStreamAudio,
+          });
         }
         if (userId && !screenOnly) {
           const existing = byUser.get(userId);

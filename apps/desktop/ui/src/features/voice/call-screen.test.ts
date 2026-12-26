@@ -1,7 +1,11 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RemoteVideoTrack } from "livekit-client";
 import type { MemberSummary, VoiceSnapshot } from "../../generated/protocol";
-import type { RoomParticipantState } from "./call";
-import { attachSingleScreenTrack, buildCallParticipants } from "./call-screen";
+import { VoiceCall } from "./call";
+import type { RoomParticipantState, ScreenShareStream } from "./call";
+import { attachSingleScreenTrack, buildCallParticipants, VoiceCallScreen } from "./call-screen";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -135,6 +139,83 @@ describe("buildCallParticipants", () => {
 
     expect(cards.map((card) => card.user.id)).toEqual(["u-self", "u-bob"]);
     expect(cards.every((card) => !card.screenSharing)).toBe(true);
+  });
+});
+
+describe("VoiceCallScreen stream viewing", () => {
+  beforeEach(() => vi.stubGlobal("document", { createElement: () => ({}) }));
+
+  const self = { id: "self", nickname: "self", display_name: "Антон" };
+  const peer = { id: "author", nickname: "boris", display_name: "Борис" };
+  const stream: ScreenShareStream = {
+    id: "session:video", participantIdentity: "session", userId: peer.id,
+    isLocal: false, isNativePreview: false, viewing: false, hasAudio: true,
+    audio: { volume: 100, muted: false },
+  };
+  const track = {} as RemoteVideoTrack;
+
+  function render(screen: ScreenShareStream, focusedStreamId: string | null = null) {
+    const call = new VoiceCall({ origin: "https://server.example", server_id: "fixture" }, "test", vi.fn());
+    return renderToStaticMarkup(createElement(VoiceCallScreen, {
+      channel: { id: "voice", slug: "voice", name: "Голос", kind: "voice", position: 0 },
+      voice: {
+        call, stale: false, snapshot: undefined,
+        callView: {
+          ...call.getView(), phase: "connected", screenShares: [screen],
+          screenSharingUserIds: new Set([screen.userId]),
+          roomParticipants: [{
+            userId: peer.id, screenSharing: !screen.isLocal, microphoneMuted: false,
+            deafened: false, speaking: false, isLocal: false,
+          }],
+        },
+      },
+      self, members: new Map([[peer.id, peer]]), disabled: false, toolbar: null,
+      focusedStreamId, setFocusedStreamId: vi.fn(), openProfile: vi.fn(), closeProfile: vi.fn(),
+    }));
+  }
+
+  it("shows LIVE and watch actions before subscribing and after opting out of a focused stream", () => {
+    const preview = render(stream);
+    expect(preview).toContain("LIVE");
+    expect(preview).toContain('aria-label="Смотреть стрим"');
+    expect(preview).toContain('aria-label="Смотреть стрим Борис"');
+    expect(preview).toContain('aria-label="Со звуком"');
+    expect(preview).not.toContain("<video");
+    expect(preview).not.toContain('aria-label="Громкость стрима"');
+    expect(render(stream, stream.id)).toBe(preview);
+  });
+
+  it("shares mute, volume and opt-out controls between grid and Stage and restores focused video", () => {
+    const watching = { ...stream, viewing: true, track, audio: { volume: 35, muted: true } };
+    const grid = render(watching);
+    const stage = render(watching, stream.id);
+    const paused = render({ ...watching, track: undefined }, stream.id);
+    for (const markup of [grid, stage, paused]) {
+      expect(markup).toContain('aria-label="Отключиться от просмотра"');
+      expect(markup).toContain('aria-label="Включить звук стрима"');
+      expect(markup).toContain('aria-label="Громкость стрима"');
+      expect(markup).toContain('aria-valuetext="35%"');
+      expect(markup).toContain('max="100"');
+    }
+    expect(grid.match(/<video\b/g)).toHaveLength(1);
+    expect(paused).toContain('class="voice-stage"');
+    expect(paused).not.toContain("<video");
+    expect(stage).toContain('class="voice-stage-video"');
+    expect(stage.match(/<video\b/g)).toHaveLength(1);
+  });
+
+  it("gates native self-preview while displaying local WebView capture immediately", () => {
+    const native = { ...stream, userId: self.id, isLocal: true, isNativePreview: true };
+    const disabled = render(native);
+    expect(disabled).toContain("Вы демонстрируете экран");
+    expect(disabled).toContain('aria-label="Показать предпросмотр"');
+    expect(disabled).not.toContain("<video");
+    const enabled = render({ ...native, viewing: true, track });
+    expect(enabled).toContain('aria-label="Скрыть предпросмотр"');
+    expect(enabled).not.toContain('aria-label="Громкость стрима"');
+    const fallback = render({ ...native, isNativePreview: false, viewing: true, track });
+    expect(fallback).toContain("<video");
+    expect(fallback).not.toContain("предпросмотр");
   });
 });
 

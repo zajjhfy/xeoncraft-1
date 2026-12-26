@@ -2659,6 +2659,13 @@ button.chat-reply:hover { color: var(--server-text); }
   background: #050705;
   cursor: pointer;
 }
+.voice-stream-placeholder {
+  display: grid;
+  place-items: center;
+  gap: 8px;
+  color: var(--server-body);
+  font-size: 13px;
+}
 .voice-stream-video, .voice-stage-video {
   display: block;
   width: 100%;
@@ -2696,6 +2703,7 @@ button.chat-reply:hover { color: var(--server-text); }
 }
 .voice-stream-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -2723,6 +2731,15 @@ button.chat-reply:hover { color: var(--server-text); }
   display: inline-flex;
   flex: none;
   color: var(--server-accent);
+}
+.voice-stream-volume {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.voice-stream-volume input {
+  width: 64px;
+  accent-color: var(--server-accent);
 }
 .voice-stream-action, .voice-stage-icon-btn {
   display: inline-grid;
@@ -2918,6 +2935,7 @@ button.chat-reply:hover { color: var(--server-text); }
   position: absolute;
   inset: 0 0 auto 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;

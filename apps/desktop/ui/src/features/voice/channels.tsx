@@ -340,9 +340,9 @@ export function ParticipantVolumeMenu({ voice, anchor, participant, close }: {
 
   return (
     <div ref={panel} className="voice-quick-popover" role="dialog"
-      aria-label={`Громкость участника ${participant.display_name}`}>
+      aria-label={`Громкость голоса: ${participant.display_name}`}>
       <label className="volume-control voice-quick-volume">
-        <span>Громкость участника</span>
+        <span>Громкость голоса</span>
         <output>{volume}%</output>
         <input
           ref={slider}
@@ -470,11 +470,12 @@ function VoiceNoiseMenu({ voice, anchor, trigger, disabled, close }: {
   );
 }
 
-export function VoiceCallStatus({ voice, channels, disabled, viewingCall }: {
+export function VoiceCallStatus({ voice, channels, disabled, viewingCall, onOpenCallScreen }: {
   voice: VoiceRooms;
   channels: Channel[];
   disabled: boolean;
   viewingCall: boolean;
+  onOpenCallScreen: () => void;
 }) {
   const { call, callView } = voice;
   const {
@@ -498,6 +499,7 @@ export function VoiceCallStatus({ voice, channels, disabled, viewingCall }: {
     ?? noiseShortLabels[noiseSuppression];
   const noiseDisabled = disabled || Boolean(audio?.busy) || !connected;
   const screenShareLabel = screenSharing ? "Остановить демонстрацию экрана" : "Демонстрация экрана";
+  const watchingInBackground = !viewingCall && callView.screenShares.some((stream) => !stream.isLocal && stream.viewing);
 
   return (
     <section className="voice-call" aria-label="Голос">
@@ -558,6 +560,11 @@ export function VoiceCallStatus({ voice, channels, disabled, viewingCall }: {
           </button>
         </div>
       </div>
+      {watchingInBackground && (
+        <Button variant="ghost" className="voice-play" disabled={disabled} onClick={onOpenCallScreen}>
+          К просмотру стрима
+        </Button>
+      )}
       {connected && playbackBlocked && (
         <Button variant="ghost" className="voice-play" onClick={call.play}>Разрешить звук</Button>
       )}
