@@ -1914,19 +1914,49 @@ button.chat-reply:hover { color: var(--server-text); }
 @media (hover: none) {
   .chat-message-actions { position: static; grid-column: 2; justify-self: start; opacity: 1; pointer-events: auto; }
 }
-.chat-composer { display: grid; gap: 5px; padding: 0 var(--chat-inset) 4px; }
+.chat-composer { position: relative; display: grid; gap: 5px; padding: 0 var(--chat-inset) 10px; }
 .chat-typing-bar {
+  position: absolute;
+  z-index: 1;
+  left: var(--chat-inset);
+  right: var(--chat-inset);
+  bottom: calc(100% + 3px);
   display: flex;
   align-items: center;
-  gap: 7px;
-  height: 20px;
-  min-height: 20px;
   min-width: 0;
-  padding-inline: 4px;
+  pointer-events: none;
+  user-select: none;
+}
+.chat-typing-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 24px;
+  padding: 2px 10px 2px 8px;
   overflow: hidden;
+  border: 1px solid var(--server-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--server-surface) 94%, transparent);
+  box-shadow: 0 4px 14px #0006;
+  backdrop-filter: blur(8px);
   color: var(--server-muted);
   font-size: 12px;
-  line-height: 20px;
+  line-height: 18px;
+  animation: typing-pill-in 120ms ease-out;
+  transition: opacity 100ms ease;
+}
+.chat-composer:has(.mention-popup) .chat-typing-pill { opacity: 0; }
+@keyframes typing-pill-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 .chat-typing-dots {
   display: inline-flex;
@@ -2338,7 +2368,7 @@ button.chat-reply:hover { color: var(--server-text); }
   .voice-call-tile-btn { height: 30px; }
   .server-profile { min-height: 46px; gap: 3px; padding: 4px; }
   .self-profile-card { min-height: 36px; gap: 6px; padding: 3px 4px; }
-  .chat-composer { padding-bottom: 2px; }
+  .chat-composer { padding-bottom: 6px; }
   .chat-composer-field { min-height: 46px; padding: 5px 8px; }
   .profile-actions { gap: 2px; }
   .voice-split-main { width: 22px; min-height: 26px; }
@@ -2368,6 +2398,7 @@ button.chat-reply:hover { color: var(--server-text); }
   .server-spinner { animation: none; }
   .toast-item { animation: none; }
   .chat-typing-dot { animation: none; opacity: 0.75; transform: none; }
+  .chat-typing-pill { animation: none; transition: none; }
 }
 
 .toast-viewport {

@@ -1192,6 +1192,24 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
         </div>
 
         <form className="chat-composer" onSubmit={submit}>
+          <div className="chat-typing-bar" aria-live="polite" aria-atomic="true">
+            {typingSegments && (
+              <span className="chat-typing-pill">
+                <span className="chat-typing-dots" aria-hidden="true">
+                  <span className="chat-typing-dot" />
+                  <span className="chat-typing-dot" />
+                  <span className="chat-typing-dot" />
+                </span>
+                <span className="chat-typing-text">
+                  {typingSegments.map((segment, index) => (
+                    segment.strong
+                      ? <strong key={index}>{segment.text}</strong>
+                      : <Fragment key={index}>{segment.text}</Fragment>
+                  ))}
+                </span>
+              </span>
+            )}
+          </div>
           {actionError && <p className="error" role="alert">{actionError}</p>}
           {sendError && <p className="error" role="alert">{sendError}</p>}
           {sendCooldown && (
@@ -1271,24 +1289,6 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
             >
               {sending ? <LoaderCircle className="server-spinner" size={17} aria-hidden="true" /> : <Send size={17} aria-hidden="true" />}
             </Button>
-          </div>
-          <div className="chat-typing-bar" aria-live="polite" aria-atomic="true">
-            {typingSegments && (
-              <>
-                <span className="chat-typing-dots" aria-hidden="true">
-                  <span className="chat-typing-dot" />
-                  <span className="chat-typing-dot" />
-                  <span className="chat-typing-dot" />
-                </span>
-                <span className="chat-typing-text">
-                  {typingSegments.map((segment, index) => (
-                    segment.strong
-                      ? <strong key={index}>{segment.text}</strong>
-                      : <Fragment key={index}>{segment.text}</Fragment>
-                  ))}
-                </span>
-              </>
-            )}
           </div>
         </form>
       </div>
