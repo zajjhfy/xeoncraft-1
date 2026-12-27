@@ -173,6 +173,14 @@ function isOwnScreenParticipant(room: Room, participant: Participant): boolean {
   return participant.identity === `${SCREEN_PARTICIPANT_PREFIX}${room.localParticipant.identity}`;
 }
 
+function hasScreenOwner(call: Call, participant: RemoteParticipant): boolean {
+  if (!isScreenParticipant(participant)) return true;
+  if (isOwnScreenParticipant(call.room, participant)) return Boolean(call.nativeScreenShare?.publishing);
+  const identity = participant.identity.slice(SCREEN_PARTICIPANT_PREFIX.length);
+  return call.room.remoteParticipants?.has(identity) === true
+    && !call.disconnectedIdentities.has(identity);
+}
+
 function isOwnScreenStreamId(room: Room, streamId: string): boolean {
   const identity = room.localParticipant?.identity;
   return Boolean(identity && streamId.startsWith(`${SCREEN_PARTICIPANT_PREFIX}${identity}:`));
@@ -690,7 +698,9 @@ export class VoiceCall {
         if (participant.identity) call.disconnectedIdentities.delete(participant.identity);
         this.attachParticipantListeners(call, participant, false);
         this.syncParticipantSubscriptions(call, participant);
+        this.syncScreenPublisherSubscriptions(call, participant);
         this.syncRoomState(call);
+        this.syncWatching(call);
         if (this.view.phase !== "connected" || isScreenParticipant(participant)) return;
         if (this.selfId && participant.metadata === this.selfId) return;
         if (participant.identity) {
@@ -716,8 +726,10 @@ export class VoiceCall {
             this.cleanupScreenTrackWatcher(call, pub.track);
           }
         }
+        this.syncScreenPublisherSubscriptions(call, participant);
         this.pruneEndedStreamsAfterEvents(call);
         this.syncRoomState(call, true);
+        this.syncWatching(call);
         if (this.view.phase !== "connected" || isScreenParticipant(participant)) return;
         if (this.selfId && participant.metadata === this.selfId) return;
         if (participant.identity && !call.knownParticipants.delete(participant.identity)) return;
@@ -1420,9 +1432,15 @@ export class VoiceCall {
     }
   }
 
+  private syncScreenPublisherSubscriptions(call: Call, owner: RemoteParticipant) {
+    if (isScreenParticipant(owner)) return;
+    const publisher = call.room.remoteParticipants?.get(`${SCREEN_PARTICIPANT_PREFIX}${owner.identity}`);
+    if (publisher) this.syncParticipantSubscriptions(call, publisher);
+  }
+
   private syncParticipantSubscriptions(call: Call, participant: RemoteParticipant) {
     if (call.disconnectedIdentities.has(participant.identity)) return;
-    const screen = remoteScreenPublication(call, participant);
+    const screen = hasScreenOwner(call, participant) ? remoteScreenPublication(call, participant) : undefined;
     const streamId = screen && screenStreamId(participant, screen);
     const ownScreen = isOwnScreenParticipant(call.room, participant);
     const viewing = streamId !== undefined && call.watchedStreams.has(streamId);
@@ -1522,6 +1540,7 @@ export class VoiceCall {
     for (const participant of call.room.remoteParticipants?.values() ?? []) {
       if (call.disconnectedIdentities.has(participant.identity)) continue;
       if (isOwnScreenParticipant(call.room, participant) && !call.nativeScreenShare?.publishing) continue;
+      // Keep the viewing choice while the publication survives its owner's reconnect.
       const publication = remoteScreenPublication(call, participant);
       if (publication) active.add(screenStreamId(participant, publication));
     }
@@ -1810,13 +1829,12 @@ export class VoiceCall {
 
     if (call.connected && room.remoteParticipants) {
       for (const participant of room.remoteParticipants.values()) {
-        if (participant.identity && call.disconnectedIdentities.has(participant.identity)) {
+        if (call.disconnectedIdentities.has(participant.identity) || !hasScreenOwner(call, participant)) {
           continue;
         }
         const userId = this.participantUserId(participant, false);
         const screenOnly = isScreenParticipant(participant);
         const ownScreen = screenOnly && isOwnScreenParticipant(room, participant);
-        if (ownScreen && !call.nativeScreenShare?.publishing) continue;
         const pubs = participantPublications(participant);
         const micPubs = pubs.filter((pub) => pub.source === Track.Source.Microphone);
         const microphoneMuted = micPubs.length > 0 && micPubs.every((pub) => pub.isMuted);

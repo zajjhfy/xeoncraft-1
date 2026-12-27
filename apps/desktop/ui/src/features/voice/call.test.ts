@@ -658,6 +658,76 @@ describe("voice call", () => {
     await call.leave();
   });
 
+  it("hides and unsubscribes a native stream as soon as its voice session leaves", async () => {
+    vi.stubGlobal("document", { body: { append: vi.fn() } });
+    const screenAudio = remoteAudioTrack();
+    const video = remotePublication("screen_share", "video", { kind: "video", stop: vi.fn() });
+    const audio = remotePublication("screen_share_audio", "audio", screenAudio.track);
+    const owner = createEmitterParticipant({ identity: "peer", metadata: "author" });
+    const otherSession = createEmitterParticipant({ identity: "peer-other", metadata: "author" });
+    const publisher = createEmitterParticipant({
+      identity: "screen:peer", metadata: "author", trackPublications: new Map([["video", video], ["audio", audio]]),
+    });
+    for (const participant of [owner, otherSession, publisher]) {
+      fake.remoteParticipants.set(participant.identity, participant);
+    }
+    const call = new VoiceCall(profile, "session", vi.fn(), undefined, "self-user");
+    call.setScreenVideoVisible(true);
+    await call.join("room");
+    const [stream] = call.getView().screenShares;
+    call.setStreamViewing(stream.id, true);
+    expect(call.getView().screenShares[0].track).toBe(video.track);
+    expect(audio.isDesired).toBe(true);
+
+    // Both the publisher and the departing owner can still be in the SDK map during the event.
+    fake.handlers.get("participantDisconnected")?.(owner);
+    expect(call.getView().screenShares).toEqual([]);
+    expect(call.getView().screenSharingUserIds.has("author")).toBe(false);
+    expect(call.getView().roomParticipants.find(({ userId }) => userId === "author")?.screenSharing).toBe(false);
+    expect(video.setSubscribed).toHaveBeenLastCalledWith(false);
+    expect(audio.setSubscribed).toHaveBeenLastCalledWith(false);
+    expect(screenAudio.track.detach).toHaveBeenCalledWith(screenAudio.element);
+    fake.handlers.get("trackPublished")?.(video, publisher);
+    expect(call.getView().screenShares).toEqual([]);
+
+    // The same publication can resume if its owner reconnects during the server's grace period.
+    await Promise.resolve();
+    const returned = createEmitterParticipant({ identity: owner.identity, metadata: owner.metadata });
+    fake.remoteParticipants.set(returned.identity, returned);
+    fake.handlers.get("participantConnected")?.(returned);
+    expect(call.getView().screenShares[0]).toMatchObject({ id: stream.id, viewing: true });
+    expect(video.setSubscribed).toHaveBeenLastCalledWith(true);
+    expect(audio.setSubscribed).toHaveBeenLastCalledWith(true);
+    await call.leave();
+  });
+
+  it("reconciles native screen owners on join and after the viewing client reconnects", async () => {
+    const owner = createEmitterParticipant({ identity: "peer", metadata: "author" });
+    const video = remotePublication("screen_share", "video");
+    const publisher = createEmitterParticipant({
+      identity: "screen:peer", metadata: "author", trackPublications: new Map([["video", video]]),
+    });
+    fake.remoteParticipants.set(publisher.identity, publisher);
+    const call = new VoiceCall(profile, "session", vi.fn());
+    call.setScreenVideoVisible(true);
+    await call.join("room");
+    expect(call.getView().screenShares).toEqual([]);
+
+    fake.remoteParticipants.set(owner.identity, owner);
+    fake.handlers.get("participantConnected")?.(owner);
+    expect(call.getView().screenShares[0]).toMatchObject({ userId: "author", viewing: false });
+    call.setStreamViewing(call.getView().screenShares[0].id, true);
+    expect(video.setSubscribed).toHaveBeenLastCalledWith(true);
+
+    fake.handlers.get("reconnecting")?.();
+    fake.remoteParticipants.delete(owner.identity);
+    fake.handlers.get("reconnected")?.();
+    await Promise.resolve();
+    expect(call.getView().screenShares).toEqual([]);
+    expect(video.setSubscribed).toHaveBeenLastCalledWith(false);
+    await call.leave();
+  });
+
   it("does not override adaptiveStream when a publication is already paused before leaving the call screen", async () => {
     const video = remotePublication("screen_share", "video");
     let enabled = false;
@@ -1404,6 +1474,8 @@ describe("voice call", () => {
     });
     fake.remoteParticipants.set(peerPublisher.identity, peerPublisher);
     fake.remoteParticipants.set(peer2Publisher.identity, peer2Publisher);
+    fake.remoteParticipants.set("peer-1", createEmitterParticipant({ identity: "peer-1", metadata: "u-peer" }));
+    fake.remoteParticipants.set("peer-2", createEmitterParticipant({ identity: "peer-2", metadata: "u-peer-2" }));
     fake.handlers.get("trackPublished")?.(watchedPub, peerPublisher);
     fake.handlers.get("trackPublished")?.(unwatchedPub, peer2Publisher);
     const peerStream = call.getView().screenShares.find((stream) => stream.userId === "u-peer")!;
@@ -1437,6 +1509,7 @@ describe("voice call", () => {
       identity: "screen:peer-3", metadata: "u-peer-3", trackPublications: new Map([["quiet-screen", quietPub]]),
     });
     fake.remoteParticipants.set(quietPublisher.identity, quietPublisher);
+    fake.remoteParticipants.set("peer-3", createEmitterParticipant({ identity: "peer-3", metadata: "u-peer-3" }));
     fake.handlers.get("trackPublished")?.(quietPub, quietPublisher);
     const quietStream = call.getView().screenShares.find((stream) => stream.userId === "u-peer-3")!;
     call.setStreamViewing(quietStream.id, true);
