@@ -1,4 +1,4 @@
-import { ArrowUpRight, CornerDownRight, Hash, Search, X } from "lucide-react";
+import { ArrowUpRight, ChevronDown, CornerDownRight, Hash, Search, X } from "lucide-react";
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import { useStore } from "zustand";
@@ -250,12 +250,15 @@ function SearchPopover({
       {criteria && (
         <header className="pins-popover-header server-search-results-header">
           <span role="status">{results.page && `Найдено: ${results.page.total_count}`}</span>
-          <select aria-label="Сортировка результатов поиска" value={sort}
-            onChange={(event) => updateDraft({ sort: event.target.value as MessageSearchSort })}>
-            <option value="newest">Новые</option>
-            <option value="oldest">Старые</option>
-            <option value="relevant" disabled={!q}>Релевантные</option>
-          </select>
+          <div className="field select-wrap server-search-sort">
+            <select aria-label="Сортировка результатов поиска" value={sort}
+              onChange={(event) => updateDraft({ sort: event.currentTarget.value as MessageSearchSort })}>
+              <option value="newest">Новые</option>
+              <option value="oldest">Старые</option>
+              <option value="relevant" disabled={!q}>Релевантные</option>
+            </select>
+            <ChevronDown className="select-chevron" size={14} aria-hidden="true" />
+          </div>
         </header>
       )}
       <div className="pins-popover-body server-search-body">

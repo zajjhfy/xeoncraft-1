@@ -1535,19 +1535,27 @@ button.server-choice:hover:not(:disabled), .server-choice[aria-pressed="true"] {
 .server-search-chip button { color: var(--server-muted); cursor: pointer; }
 .server-search-chip button:hover { color: var(--server-text); }
 .server-search-chip .server-avatar { --avatar-size: 14px; font-size: 9px; }
-.server-search-results-header {
+.pins-popover-header.server-search-results-header {
   flex: none;
   justify-content: space-between;
   gap: 8px;
+  padding: 10px 12px 4px;
   color: var(--server-muted);
   font-size: 13px;
 }
-.server-search-results-header select {
-  padding: 3px 6px;
-  border: 1px solid var(--server-border);
-  border-radius: var(--radius-control);
-  background: var(--server-sidebar);
-  color: var(--server-text);
+.server-search-sort {
+  flex: none;
+}
+.server-search-sort select {
+  min-height: 32px;
+  padding: 5px 30px 5px 10px;
+  line-height: 1.25;
+}
+.server-search-sort select:hover {
+  border-color: var(--server-selected-border);
+}
+.server-search-sort .select-chevron {
+  right: 9px;
 }
 .pins-popover-body.server-search-body { padding-top: 8px; }
 .server-search-options { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; }
