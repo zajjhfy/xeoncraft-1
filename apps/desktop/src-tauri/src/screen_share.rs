@@ -1,5 +1,4 @@
 mod audio;
-mod monitor_capture;
 mod picker;
 mod preview;
 mod video;
@@ -35,11 +34,9 @@ use std::{
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, Webview};
 use tokio::sync::watch;
 use windows::{
-    Foundation::Metadata::ApiInformation,
     Graphics::Capture::{GraphicsCaptureAccess, GraphicsCaptureAccessKind},
     Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus,
     Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
-    core::HSTRING,
 };
 use windows_capture::{
     capture::{CaptureControl, Context, GraphicsCaptureApiHandler},
@@ -234,13 +231,7 @@ struct Share {
     cancel: watch::Sender<bool>,
     done: watch::Receiver<bool>,
     finished: watch::Sender<bool>,
-    selection: Option<(Selection, CaptureMethod)>,
-}
-
-#[derive(Clone, Copy)]
-enum CaptureMethod {
-    GraphicsCapture(DrawBorderSettings),
-    MonitorWithoutBorder,
+    selection: Option<(Selection, DrawBorderSettings)>,
 }
 
 fn clear(slot: &Mutex<Option<Share>>, id: &str) {
@@ -315,13 +306,13 @@ pub(crate) async fn pick_screen_share(
             has_audio: selection.preferences.sound,
         };
         // Ask before the WebView requests the short-lived LiveKit token.
-        let method = capture_method(selection.source, &mut cancel).await;
+        let border = capture_border(&mut cancel).await;
         let mut slot = sharing.slot.lock().map_err(|_| BUSY)?;
         if let Some(share) = slot
             .as_mut()
             .filter(|share| share.id == id && !*share.cancel.borrow())
         {
-            share.selection = Some((selection, method));
+            share.selection = Some((selection, border));
             return Ok(Some(info));
         }
         return Ok(None);
@@ -330,26 +321,14 @@ pub(crate) async fn pick_screen_share(
     selected.map(|_| None)
 }
 
-async fn capture_method(source: Source, cancel: &mut watch::Receiver<bool>) -> CaptureMethod {
-    let default = CaptureMethod::GraphicsCapture(DrawBorderSettings::Default);
+async fn capture_border(cancel: &mut watch::Receiver<bool>) -> DrawBorderSettings {
     if *cancel.borrow() {
-        return default;
+        return DrawBorderSettings::Default;
     }
 
     let request = unsafe {
         if RoInitialize(RO_INIT_MULTITHREADED).is_err() {
-            return default;
-        }
-        let border_property = ApiInformation::IsPropertyPresent(
-            &HSTRING::from("Windows.Graphics.Capture.GraphicsCaptureSession"),
-            &HSTRING::from("IsBorderRequired"),
-        );
-        if matches!(border_property, Ok(false)) {
-            RoUninitialize();
-            return match source {
-                Source::Monitor(_) => CaptureMethod::MonitorWithoutBorder,
-                Source::Window { .. } => default,
-            };
+            return DrawBorderSettings::Default;
         }
         let request =
             GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless);
@@ -357,20 +336,20 @@ async fn capture_method(source: Source, cancel: &mut watch::Receiver<bool>) -> C
         request
     };
     let Ok(access) = request else {
-        return default;
+        return DrawBorderSettings::Default;
     };
 
     tokio::select! {
         biased;
         () = stopped(cancel) => {
             let _ = access.Cancel();
-            default
+            DrawBorderSettings::Default
         }
         status = async { access.clone().await } => {
             if matches!(status, Ok(AppCapabilityAccessStatus::Allowed)) {
-                CaptureMethod::GraphicsCapture(DrawBorderSettings::WithoutBorder)
+                DrawBorderSettings::WithoutBorder
             } else {
-                default
+                DrawBorderSettings::Default
             }
         }
     }
@@ -423,7 +402,7 @@ impl Sharing {
         token: String,
         webview: Webview,
     ) -> Result<(), &'static str> {
-        let ((selection, method), cancel) = {
+        let ((selection, border), cancel) = {
             let mut slot = self.slot.lock().map_err(|_| BUSY)?;
             let Some(share) = slot
                 .as_mut()
@@ -443,7 +422,7 @@ impl Sharing {
         // Keep cleanup alive if the WebView that invoked this command is destroyed.
         tauri::async_runtime::spawn(async move {
             let _active = active;
-            publish(selection, method, origin, token, id, webview, cancel).await
+            publish(selection, border, origin, token, id, webview, cancel).await
         })
         .await
         .map_err(|_| CAPTURE_ERROR)?
@@ -464,7 +443,7 @@ fn emit_notice(app: &AppHandle, share_id: &str, message: &str, audio_stopped: bo
 
 async fn publish(
     selection: Selection,
-    method: CaptureMethod,
+    border: DrawBorderSettings,
     origin: String,
     token: String,
     share_id: String,
@@ -510,17 +489,7 @@ async fn publish(
     let (screen, mut frames) = watch::channel(None);
     let source = selection.source;
     let frame_interval = selection.preferences.preset.frame_interval();
-    let capture = tauri::async_runtime::spawn_blocking(move || -> Result<_, &'static str> {
-        if let (CaptureMethod::MonitorWithoutBorder, Source::Monitor(monitor)) = (method, source)
-            && let Ok(capture) =
-                monitor_capture::Capture::start(monitor, frame_interval, screen.clone())
-        {
-            return Ok(RunningCapture::Monitor(capture));
-        }
-        let border = match method {
-            CaptureMethod::GraphicsCapture(border) => border,
-            CaptureMethod::MonitorWithoutBorder => DrawBorderSettings::Default,
-        };
+    let capture = tauri::async_runtime::spawn_blocking(move || {
         let color_info = match source {
             Source::Window { window, .. } => {
                 video::display_color_info_for_window(window.as_raw_hwnd() as usize)
@@ -539,14 +508,13 @@ async fn publish(
             frame_interval,
             color_info,
         };
-        let capture = match source {
+        match source {
             Source::Window { window, pid } if window.process_id().ok() == Some(pid) => {
                 begin_capture(window, border, color_format, flags)
             }
             Source::Window { .. } => Err(CAPTURE_ERROR),
             Source::Monitor(monitor) => begin_capture(monitor, border, color_format, flags),
-        }?;
-        Ok(RunningCapture::GraphicsCapture(capture))
+        }
     })
     .await
     .map_err(|_| CAPTURE_ERROR)?
@@ -870,7 +838,7 @@ async fn wait_for_first_frame(frames: &mut watch::Receiver<ScreenFrame>) -> Scre
 }
 
 async fn forward_frames(
-    capture: &RunningCapture,
+    capture: &CaptureControl<Capture, &'static str>,
     output: NativeVideoSource,
     mut frames: watch::Receiver<ScreenFrame>,
     events: &mut tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
@@ -915,29 +883,6 @@ async fn forward_frames(
             ));
         }
         keepalive.reset();
-    }
-}
-
-enum RunningCapture {
-    GraphicsCapture(CaptureControl<Capture, &'static str>),
-    Monitor(monitor_capture::Capture),
-}
-
-impl RunningCapture {
-    fn is_finished(&self) -> bool {
-        match self {
-            Self::GraphicsCapture(capture) => capture.is_finished(),
-            Self::Monitor(capture) => capture.is_finished(),
-        }
-    }
-
-    fn stop(self) {
-        match self {
-            Self::GraphicsCapture(capture) => {
-                let _ = capture.stop();
-            }
-            Self::Monitor(capture) => capture.stop(),
-        }
     }
 }
 
