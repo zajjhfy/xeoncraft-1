@@ -467,18 +467,21 @@ pub(crate) fn window_event(window: &Window, event: &WindowEvent) {
         return;
     }
     match event {
-        WindowEvent::CloseRequested { api, .. }
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => crate::window_placement::record(window),
+        WindowEvent::CloseRequested { api, .. } => {
+            crate::window_placement::save(window);
             if window.try_state::<Background>().is_some_and(|background| {
                 background.tray.is_some()
                     && background
                         .close_to_tray
                         .lock()
                         .is_ok_and(|enabled| *enabled)
-            }) && window.hide().is_ok() =>
-        {
-            #[cfg(windows)]
-            set_webview_visibility(window, false);
-            api.prevent_close();
+            }) && window.hide().is_ok()
+            {
+                #[cfg(windows)]
+                set_webview_visibility(window, false);
+                api.prevent_close();
+            }
         }
         WindowEvent::Destroyed => {
             #[cfg(windows)]

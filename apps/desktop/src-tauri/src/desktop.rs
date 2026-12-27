@@ -2,6 +2,7 @@ use crate::{
     background, probe,
     profile::{self, SavedProfile},
     updater::{self, UpdaterState},
+    window_placement,
 };
 use protocol::native::{DesktopBootstrap, NativeError, ProbeResult, ServerProfile, SetupInfo};
 use std::{
@@ -546,12 +547,13 @@ pub fn run() {
                     resumed_session: None,
                 }),
             });
-            WindowBuilder::new(app, SHELL)
+            let window = WindowBuilder::new(app, SHELL)
                 .title(app.package_info().name.as_str())
                 .inner_size(980.0, 660.0)
                 .min_inner_size(570.0, 490.0)
                 .visible(false)
                 .build()?;
+            window_placement::restore(&window, config_dir.join("window-placement.json"));
             let initial_icon = crate::app_icon::setup(app, config_dir.join("app-icon.json"));
             background::setup(app, config_dir.join("close-to-tray.json"), &initial_icon);
             let handle = app.handle().clone();
@@ -600,11 +602,15 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("build Xeoncraft desktop")
-        .run(|_app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                #[cfg(windows)]
-                stop_screen_share_all(_app);
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { .. } => {
+                if let Some(window) = app.get_window(SHELL) {
+                    window_placement::save(&window);
+                }
             }
+            #[cfg(windows)]
+            tauri::RunEvent::Exit => stop_screen_share_all(app),
+            _ => {}
         });
 }
 

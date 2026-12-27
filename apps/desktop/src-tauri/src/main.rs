@@ -10,6 +10,7 @@ mod profile;
 #[cfg(windows)]
 mod screen_share;
 mod updater;
+mod window_placement;
 
 fn main() {
     desktop::run();
