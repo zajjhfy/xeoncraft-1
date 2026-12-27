@@ -3417,6 +3417,12 @@ button.chat-reply:hover { color: var(--server-text); }
   border-top: 1px solid var(--server-border);
   background: var(--server-surface);
 }
+.voice-stream-card:fullscreen .voice-stream-footer,
+.voice-stream-card[data-fullscreen="true"] .voice-stream-footer {
+  order: -1;
+  border-top: 0;
+  border-bottom: 1px solid var(--server-border);
+}
 .voice-stream-meta {
   display: flex;
   min-width: 0;
