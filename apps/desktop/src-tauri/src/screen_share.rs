@@ -32,7 +32,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, EventTarget, State, Webview};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, State, Webview};
 use tokio::sync::watch;
 use windows::{
     Foundation::Metadata::ApiInformation,
@@ -63,6 +63,8 @@ const BUSY: &str = "Демонстрация экрана уже запуска�
 const AUDIO_UNSUPPORTED_NOTICE: &str =
     "Захват звука не поддерживается в этой версии Windows — демонстрация идёт без звука.";
 const AUDIO_START_FAILED_NOTICE: &str = "Не удалось захватить звук — демонстрация идёт без звука.";
+const AUDIO_FILTER_UNAVAILABLE_NOTICE: &str =
+    "Не удалось исключить звук Xeoncraft. Демонстрация идёт без звука.";
 const AUDIO_STOPPED_NOTICE: &str = "Захват звука прервался — демонстрация продолжается без звука.";
 // Capture callbacks near a frame boundary can arrive a little early.
 const CAPTURE_JITTER: Duration = Duration::from_millis(2);
@@ -419,7 +421,7 @@ impl Sharing {
         id: String,
         origin: String,
         token: String,
-        app: AppHandle,
+        webview: Webview,
     ) -> Result<(), &'static str> {
         let ((selection, method), cancel) = {
             let mut slot = self.slot.lock().map_err(|_| BUSY)?;
@@ -441,7 +443,7 @@ impl Sharing {
         // Keep cleanup alive if the WebView that invoked this command is destroyed.
         tauri::async_runtime::spawn(async move {
             let _active = active;
-            publish(selection, method, origin, token, id, app, cancel).await
+            publish(selection, method, origin, token, id, webview, cancel).await
         })
         .await
         .map_err(|_| CAPTURE_ERROR)?
@@ -466,14 +468,23 @@ async fn publish(
     origin: String,
     token: String,
     share_id: String,
-    app: AppHandle,
+    webview: Webview,
     mut cancel: watch::Receiver<bool>,
 ) -> Result<(), &'static str> {
+    let app = webview.app_handle().clone();
     let audio_target = if selection.preferences.sound {
-        audio::Target::from_source(selection.source)
+        tokio::select! {
+            biased;
+            () = stopped(&mut cancel) => return Ok(()),
+            target = audio::Target::from_source(selection.source, &webview) => target,
+        }
     } else {
         None
     };
+    let audio_filter_unavailable = selection.preferences.sound
+        && matches!(selection.source, Source::Monitor(_))
+        && audio_target.is_none();
+    drop(webview);
     let window_hwnd = match selection.source {
         Source::Window { window, pid } => {
             if window.process_id().ok() != Some(pid) {
@@ -598,6 +609,9 @@ async fn publish(
             ) => {
                 match result {
                     Ok(Ok(_)) => {
+                        if audio_filter_unavailable {
+                            emit_notice(&app, &share_id, AUDIO_FILTER_UNAVAILABLE_NOTICE, true);
+                        }
                         let (preview_stop_tx, preview_stop_rx) = watch::channel(false);
                         let preview_task = tokio::spawn(preview::run_preview_loop(
                             app.clone(),
@@ -689,7 +703,7 @@ impl AudioBackend for LiveKitAudioBackend {
     type Sid = TrackSid;
 
     async fn start_capture(&mut self) -> Result<Self::Capture, audio::AudioError> {
-        audio::Capture::start(self.target, self.source.clone()).await
+        audio::Capture::start(self.target.clone(), self.source.clone()).await
     }
 
     async fn publish(&mut self) -> Option<Self::Sid> {

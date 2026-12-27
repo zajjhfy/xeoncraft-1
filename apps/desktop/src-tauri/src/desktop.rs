@@ -63,7 +63,7 @@ pub(crate) fn stop_screen_share_all(app: &AppHandle) {
 async fn start_screen_share(
     id: String,
     token: String,
-    app: AppHandle,
+    webview: tauri::Webview,
     runtime: State<'_, Runtime>,
     sharing: State<'_, crate::screen_share::Sharing>,
 ) -> Result<(), &'static str> {
@@ -77,7 +77,7 @@ async fn start_screen_share(
                 .map(|settings| settings.server.origin.clone())
         })
         .ok_or("Сервер для демонстрации недоступен.")?;
-    sharing.start(id, origin, token, app).await
+    sharing.start(id, origin, token, webview).await
 }
 
 #[tauri::command]

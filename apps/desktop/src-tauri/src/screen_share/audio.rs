@@ -3,20 +3,29 @@ use livekit::webrtc::{
     audio_source::native::NativeAudioSource,
     prelude::{AudioFrame, AudioSourceOptions},
 };
-use std::{mem::ManuallyDrop, ptr::null_mut, sync::mpsc as blocking, time::Duration};
+use std::{
+    mem::ManuallyDrop,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr::null_mut,
+    sync::{Arc, mpsc as blocking},
+    time::Duration,
+};
+use tauri::Webview;
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
 };
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, E_NOINTERFACE, E_NOTIMPL, ERROR_NOT_FOUND, HANDLE},
+        Foundation::{
+            CloseHandle, E_NOINTERFACE, E_NOTIMPL, ERROR_NOT_FOUND, HANDLE, WAIT_TIMEOUT,
+        },
         Media::Audio::*,
         System::{
             Com::{
                 BLOB, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize, StructuredStorage::*,
             },
-            Threading::{CreateEventW, WaitForSingleObject},
+            Threading::{CreateEventW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
             Variant::VT_BLOB,
         },
     },
@@ -88,28 +97,57 @@ impl Drop for Capture {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Target {
     pid: u32,
     mode: PROCESS_LOOPBACK_MODE,
+    excluded_process: Option<Arc<OwnedHandle>>,
 }
 
 impl Target {
-    pub fn from_source(source: Source) -> Option<Self> {
-        let own_process = std::process::id();
-        let (pid, mode) = match source {
-            Source::Window { pid, .. } => {
-                if pid == own_process {
-                    return None;
-                }
-                (pid, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE)
+    pub async fn from_source(source: Source, webview: &Webview) -> Option<Self> {
+        match source {
+            Source::Window { pid, .. } => (pid != std::process::id()).then_some(Self {
+                pid,
+                mode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+                excluded_process: None,
+            }),
+            Source::Monitor(_) => {
+                let (send, receive) = oneshot::channel();
+                webview
+                    .with_webview(move |platform| {
+                        let target = (|| unsafe {
+                            let core = platform.controller().CoreWebView2().ok()?;
+                            let mut pid = 0;
+                            core.BrowserProcessId(&mut pid).ok()?;
+                            Self::exclude_process(pid)
+                        })();
+                        let _ = send.send(target);
+                    })
+                    .ok()?;
+                tokio::time::timeout(Duration::from_secs(2), receive)
+                    .await
+                    .ok()?
+                    .ok()?
             }
-            Source::Monitor(_) => (
-                own_process,
-                PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
-            ),
-        };
-        Some(Self { pid, mode })
+        }
+    }
+
+    fn exclude_process(pid: u32) -> Option<Self> {
+        let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.ok()?;
+        // Keep the process object alive so a replacement browser cannot reuse this PID.
+        let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
+        Some(Self {
+            pid,
+            mode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+            excluded_process: Some(Arc::new(process)),
+        })
+    }
+
+    fn filter_valid(&self) -> bool {
+        self.excluded_process.as_ref().is_none_or(|process| unsafe {
+            WaitForSingleObject(HANDLE(process.as_raw_handle()), 0) == WAIT_TIMEOUT
+        })
     }
 }
 
@@ -124,7 +162,7 @@ impl Capture {
         std::thread::Builder::new()
             .name("screen-share-audio".into())
             .spawn(move || {
-                record(target.pid, target.mode, tx, ready, ended_tx);
+                record(target, tx, ready, ended_tx);
             })
             .map_err(|_| AudioError::Failed)?;
         match tokio::time::timeout(Duration::from_secs(2), is_ready).await {
@@ -241,14 +279,17 @@ fn activate(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> windows::core::Result<IAud
 }
 
 fn record(
-    pid: u32,
-    mode: PROCESS_LOOPBACK_MODE,
+    target: Target,
     samples: mpsc::Sender<[i16; FRAME_SAMPLES]>,
     ready: oneshot::Sender<Result<(), AudioError>>,
     ended: oneshot::Sender<AudioError>,
 ) {
+    if !target.filter_valid() {
+        let _ = ready.send(Err(AudioError::Failed));
+        return;
+    }
     let build = os_build_number();
-    let started = unsafe { start_client(pid, mode) };
+    let started = unsafe { start_client(target.pid, target.mode) };
     let (_apartment, event, client, capture) = match started {
         Ok(session) => session,
         Err(error) => {
@@ -262,7 +303,7 @@ fn record(
         }
         return;
     }
-    let packet_result = packets(&capture, &event, &samples);
+    let packet_result = packets(&capture, &event, &target, &samples);
     unsafe {
         let _ = client.Stop();
     }
@@ -314,14 +355,15 @@ unsafe fn start_client(
 fn packets(
     capture: &IAudioCaptureClient,
     event: &Event,
+    target: &Target,
     output: &mpsc::Sender<[i16; FRAME_SAMPLES]>,
 ) -> windows::core::Result<()> {
     let mut batch = [0; FRAME_SAMPLES];
     let mut index = 0;
     unsafe {
-        while !output.is_closed() {
+        while !output.is_closed() && target.filter_valid() {
             WaitForSingleObject(event.0, 100);
-            while capture.GetNextPacketSize()? > 0 {
+            while target.filter_valid() && capture.GetNextPacketSize()? > 0 {
                 let (mut data, mut frames, mut flags) = (null_mut(), 0, 0);
                 capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
                 let count = frames as usize * CHANNELS as usize;
@@ -349,6 +391,25 @@ fn packets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{os::windows::process::CommandExt, process::Command};
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    #[test]
+    fn monitor_audio_rejects_an_exited_excluded_process() {
+        let mut process = Command::new("cmd.exe")
+            .args(["/D", "/C", "exit", "0"])
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+            .unwrap();
+        let target = Target::exclude_process(process.id()).unwrap();
+        assert_eq!(target.pid, process.id());
+        assert_eq!(
+            target.mode,
+            PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
+        );
+        assert!(process.wait().unwrap().success());
+        assert!(!target.filter_valid());
+    }
 
     #[test]
     fn classifies_activate_errors_by_build_and_hresult() {
