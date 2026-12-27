@@ -13,6 +13,7 @@ SQLite работает на локальном томе (WAL, `FOREIGN KEY`, `b
 | `channels` | `id`, `slug`, `name`, `kind`, `position`, `last_message_seq` | `slug` уникален. `kind`: `text` \| `voice`. Сортировка: `(position, id)`. У `voice` `last_message_seq = 0`. |
 | `messages` | `id`, `channel_id`, `author_id`, `client_message_id`, `seq`, `body`, `created_at`, `edited_at`, `original_body_hash`, `pinned_at`, `pinned_by`, `reply_to_id`, `is_pin_notice`, `original_images_hash`, `revision` | Только `text`-каналы. Уникальны `(channel_id, seq)` и `(channel_id, author_id, client_message_id)`. Первый `seq = 1`. Индексы: `(channel_id, seq)`, частичный `idx_messages_channel_pinned` и покрывающий частичный `idx_messages_unread (channel_id, seq, author_id) WHERE is_pin_notice = 0`. При наличии вложений `body` может быть пустым. |
 | `message_images` | `id`, `message_id`, `position`, `mime`, `width`, `height`, `contents` | Порядок уникален в сообщении. Каскадное удаление с сообщением. Новые вложения пишутся как неизменяемые файлы `<db_dir>/media/<id>` (`contents = NULL`); устаревшие встроенные BLOB автоматически переносятся на диск при старте. |
+| `messages_fts` | `rowid`, `body` | Внешний FTS5-индекс `messages` по `rowid` с токенизатором `trigram case_sensitive 0`. Индексируются обычные сообщения (`is_pin_notice = 0`). |
 | `message_reactions` | `message_id`, `emoji`, `user_id` | Составной PK (одна реакция данного эмодзи на аккаунт). Каскадное удаление с сообщением. |
 | `deleted_message_attempts` | `channel_id`, `author_id`, `client_message_id` | Блокирует повторную отправку удалённого сообщения. Удаляется с каналом. |
 | `message_send_rate` | `channel_id`, `author_id`, `sent_at` | Скользящее окно: 5 новых сообщений за 5000 мс на пару `(channel_id, author_id)`. Сохраняется при удалении сообщения, удаляется с каналом/аккаунтом. |
@@ -64,9 +65,11 @@ SQLite работает на локальном томе (WAL, `FOREIGN KEY`, `b
 
 Опубликованные миграции ([crates/server/migrations](../crates/server/migrations)) неизменяемы и применяются SQLx при старте до готовности сервера:
 
-`0001_identity_and_channels` · `0002_messages` · `0003_account_profiles` · `0004_message_crud` · `0005_message_send_retries` · `0006_message_pin_notices` · `0007_activity_mode` · `0008_message_images_and_reactions` · `0009_channel_read_states` · `0010_message_send_rate` · `0011_messages_unread_index` · `0012_external_message_images` · `0013_founder_and_access` · `0014_message_history_cache`.
+`0001_identity_and_channels` · `0002_messages` · `0003_account_profiles` · `0004_message_crud` · `0005_message_send_retries` · `0006_message_pin_notices` · `0007_activity_mode` · `0008_message_images_and_reactions` · `0009_channel_read_states` · `0010_message_send_rate` · `0011_messages_unread_index` · `0012_external_message_images` · `0013_founder_and_access` · `0014_message_history_cache` · `0015_message_search`.
 
 Миграция 0014 добавляет версии истории. Правки, реакции, закрепления и удаления меняют версию канала в транзакции. Изменения имени или ID аватара меняют общую версию профилей, поскольку ответы истории содержат эти поля автора и участников цитат. Добавление нового сообщения сохраняет прежнюю версию.
+
+Миграция [0015](../crates/server/migrations/0015_message_search.sql) заполняет `messages_fts` из существующих обычных сообщений. Триггеры `AFTER INSERT`, `AFTER UPDATE OF body, is_pin_notice` и `AFTER DELETE` синхронизируют индекс в той же транзакции, включая удаление сообщений вместе с каналом. Частичные индексы `idx_messages_search_created`, `idx_messages_search_author` и `idx_messages_search_channel` ускоряют выдачу по времени и фильтрам. Поиск вычисляет страницу и счётчик на одном снимке пула чтения.
 
 Миграция 0013 заменяет ограничение роли через промежуточный столбец, сохраняя UUID, историю и сессии. Один раз при обновлении SQLx назначает роли по нормализованному уникальному нику (`zajjhfy` → `founder`, `mcdead` → `admin`). Отсутствующие аккаунты пропускаются. Сидирование создаёт только каналы. Последующая регистрация с этими никами прав не даёт.
 

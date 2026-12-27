@@ -11,10 +11,12 @@ use protocol::channels::{
     MAX_CHANNEL_NAME_LENGTH, MarkChannelReadRequest, UpdateChannelRequest,
 };
 use protocol::messages::{
-    MAX_CHANNEL_PINS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_IMAGE_BYTES, MAX_MESSAGE_IMAGES,
-    MAX_MESSAGE_IMAGES_BYTES, MAX_MESSAGE_REACTIONS, Message, MessageImage, MessageKind,
-    MessagePage, MessagePageQuery, MessageReaction, MessageReply, SendMessageRequest,
-    SetMessageReactionRequest, UpdateMessageRequest,
+    DEFAULT_SEARCH_LIMIT, MAX_CHANNEL_PINS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_IMAGE_BYTES,
+    MAX_MESSAGE_IMAGES, MAX_MESSAGE_IMAGES_BYTES, MAX_MESSAGE_REACTIONS, MAX_SEARCH_FILTERS,
+    MAX_SEARCH_LIMIT, MAX_SEARCH_OFFSET, MAX_SEARCH_QUERY_BYTES, Message, MessageImage,
+    MessageKind, MessagePage, MessagePageQuery, MessageReaction, MessageReply, MessageSearchPage,
+    MessageSearchQuery, MessageSearchSort, SendMessageRequest, SetMessageReactionRequest,
+    UpdateMessageRequest,
 };
 use protocol::native::{
     AppIconId, AppIconPreference, AppIconShortcutRefresh, BackgroundInfo, CHECK_UPDATES_EVENT,
@@ -100,6 +102,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         declaration::<MessageKind>(),
         declaration::<Message>(),
         declaration::<MessagePage>(),
+        format!("export const DEFAULT_SEARCH_LIMIT = {DEFAULT_SEARCH_LIMIT};"),
+        format!("export const MAX_SEARCH_LIMIT = {MAX_SEARCH_LIMIT};"),
+        format!("export const MAX_SEARCH_QUERY_BYTES = {MAX_SEARCH_QUERY_BYTES};"),
+        format!("export const MAX_SEARCH_FILTERS = {MAX_SEARCH_FILTERS};"),
+        format!("export const MAX_SEARCH_OFFSET = {MAX_SEARCH_OFFSET};"),
+        declaration::<MessageSearchSort>(),
+        declaration::<MessageSearchQuery>(),
+        declaration::<MessageSearchPage>(),
         format!("export const MAX_SCREEN_SHARE_TITLE_LENGTH = {MAX_SCREEN_SHARE_TITLE_LENGTH};"),
         format!(
             "export const MAX_SCREEN_SHARE_QUALITY_LENGTH = {MAX_SCREEN_SHARE_QUALITY_LENGTH};"

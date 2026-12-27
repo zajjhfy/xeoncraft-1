@@ -1,11 +1,12 @@
 import type {
   AccountProfile, AccessToken, AdminAction, AdminResult, AdminSnapshot, ApiError, Bootstrap, Channel, ChannelReadState, CreateChannelRequest, MarkChannelReadRequest,
-  MemberSummary, Message, MessagePage, MessageImage, MessagePageQuery, MessageReaction, MessageReply, RedeemRequest,
+  MemberSummary, Message, MessagePage, MessageImage, MessagePageQuery, MessageReaction, MessageReply,
+  MessageSearchPage, MessageSearchQuery, RedeemRequest,
   SendMessageRequest, ServerProfile, SessionGrant, SetMessageReactionRequest, UpdateChannelRequest,
   UpdateMessageRequest, UpdateProfileRequest, User, VoiceDeafenRequest, VoiceScreenMetaRequest,
   VoiceScreenWatchingRequest, VoiceToken,
 } from "../generated/protocol";
-import { MAX_MESSAGE_IMAGES, MAX_MESSAGE_REACTIONS } from "../generated/protocol";
+import { DEFAULT_SEARCH_LIMIT, MAX_MESSAGE_IMAGES, MAX_MESSAGE_REACTIONS, MAX_SEARCH_OFFSET } from "../generated/protocol";
 
 export const messageImageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 export const screenPreviewTypes = ["image/jpeg", "image/webp"];
@@ -22,7 +23,7 @@ type VoiceRoute = `/api/v1/channels/${string}/${"voice-token" | "screen-share-to
   | `/api/v1/channels/${string}/screen-share/preview/${string}`;
 type Route = "/api/v1/admin" | "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap" | "/api/v1/profile"
   | "/api/v1/users" | `/api/v1/users/${string}` | `/api/v1/avatars/${string}` | "/api/v1/channels"
-  | "/api/v1/read-states" | `/api/v1/message-images/${string}` | MessageReactionRoute
+  | "/api/v1/read-states" | "/api/v1/messages/search" | `/api/v1/message-images/${string}` | MessageReactionRoute
   | ChannelRoute | ChannelReadRoute | MessageRoute | MessageItemRoute | MessagePinRoute | ChannelPinsRoute | VoiceRoute;
 
 export class HttpError extends Error {
@@ -448,6 +449,33 @@ export async function readMessages(
     messages: result.messages, snapshot_seq: result.snapshot_seq,
     next_before: result.next_before, next_after: result.next_after,
     ...(result.history_version === undefined ? {} : { history_version: result.history_version }),
+  };
+}
+
+export async function searchMessages(
+  profile: ServerProfile, token: string, search: MessageSearchQuery, signal?: AbortSignal,
+): Promise<MessageSearchPage> {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(search)) {
+    if (value !== undefined) query.set(key, String(value));
+  }
+  const response = await request(profile, "/api/v1/messages/search", { token, query, signal });
+  const result = await response.json() as Partial<MessageSearchPage> | null;
+  const offset = search.offset ?? 0;
+  const limit = search.limit ?? DEFAULT_SEARCH_LIMIT;
+  if (!result || !Array.isArray(result.messages) || result.messages.length > limit
+    || !result.messages.every((message) => isMessage(message) && message.kind === undefined)
+    || typeof result.total_count !== "number" || !Number.isSafeInteger(result.total_count) || result.total_count < 0
+    || result.messages.length !== Math.max(0, Math.min(limit, result.total_count - offset))) {
+    throw new Error("Сервер вернул некорректную страницу поиска.");
+  }
+  const next = offset + result.messages.length;
+  const hasMore = next < result.total_count;
+  if (result.has_more !== hasMore || result.next_offset !== (hasMore && next <= MAX_SEARCH_OFFSET ? next : null)) {
+    throw new Error("Сервер вернул некорректную страницу поиска.");
+  }
+  return {
+    messages: result.messages, total_count: result.total_count, has_more: hasMore, next_offset: result.next_offset,
   };
 }
 

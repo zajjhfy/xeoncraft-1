@@ -15,7 +15,7 @@ use protocol::{
     },
     messages::{
         MAX_CHANNEL_PINS, MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_IMAGES, Message, MessageKind,
-        MessagePage, MessageReply, SendMessageRequest,
+        MessagePage, MessageReply, MessageSearchPage, SendMessageRequest,
     },
 };
 use serde::de::DeserializeOwned;
@@ -188,6 +188,337 @@ fn sequence(page: &MessagePage) -> Vec<i64> {
         .iter()
         .map(|message| message.seq.parse().unwrap())
         .collect()
+}
+
+async fn search_response(app: &Router, token: Option<&str>, params: &[(&str, &str)]) -> Response {
+    let query: String = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(params)
+        .finish();
+    app.clone()
+        .oneshot(request(
+            "GET",
+            format!("/api/v1/messages/search?{query}"),
+            token,
+            None,
+        ))
+        .await
+        .unwrap()
+}
+
+async fn search(test: &TestServer, params: &[(&str, &str)]) -> MessageSearchPage {
+    let response = search_response(&test.app, Some(&test.token), params).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    read_json(response).await
+}
+
+async fn search_message(test: &TestServer, channel: Uuid, token: &str, body: &str) -> Message {
+    let response = send(&test.app, channel, token, Uuid::new_v4(), body).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    read_json(response).await
+}
+
+#[tokio::test]
+async fn message_search_matches_unicode_substrings_and_literal_terms() {
+    let test = TestServer::new().await;
+    let message = search_message(&test, test.text, &test.token, "Привет ДА Я Xeoncraft").await;
+    let other = search_message(
+        &test,
+        test.text,
+        &test.token,
+        "ДА ДА \"тест\" foo-bar test* a:b OR",
+    )
+    .await;
+    for query in ["пРИВ", "CRAFT", "крафт", "я", "да прив"] {
+        let result = search(&test, &[("q", query)]).await;
+        assert_eq!(result.total_count, 1, "{query}");
+        assert_eq!(result.messages, std::slice::from_ref(&message), "{query}");
+    }
+    for query in [
+        "\"тест\"",
+        "foo-bar",
+        "test*",
+        "a:b",
+        "OR",
+        "\"",
+        "*",
+        "-",
+        ":",
+    ] {
+        let result = search(&test, &[("q", query)]).await;
+        assert_eq!(result.total_count, 1, "{query}");
+        assert_eq!(result.messages, std::slice::from_ref(&other), "{query}");
+    }
+    assert_eq!(search(&test, &[("q", "Прив foo")]).await.total_count, 0);
+    assert_eq!(search(&test, &[("q", "NEAR")]).await.total_count, 0);
+    let short = search(&test, &[("q", "да"), ("sort", "relevant"), ("limit", "1")]).await;
+    assert_eq!(short.total_count, 2);
+    assert_eq!(short.messages, [other]);
+    assert!(short.has_more);
+    assert_eq!(short.next_offset, Some(1));
+    let short_next = search(
+        &test,
+        &[
+            ("q", "да"),
+            ("sort", "relevant"),
+            ("limit", "1"),
+            ("offset", "1"),
+        ],
+    )
+    .await;
+    assert_eq!(short_next.total_count, 2);
+    assert_eq!(short_next.messages, [message]);
+    assert!(!short_next.has_more);
+    assert_eq!(short_next.next_offset, None);
+}
+
+#[tokio::test]
+async fn message_search_combines_filters_and_paginates_in_each_order() {
+    let test = TestServer::new().await;
+    let bob = new_user(&test.pool, "Борис").await;
+    let first = search_message(&test, test.text, &test.token, "signal signal signal").await;
+    let second = search_message(&test, test.other, &bob, "signal aside").await;
+    let last = search_message(&test, test.text, &bob, "separate note").await;
+    for (time, message) in [(1_i64, &first), (2, &second), (3, &last)] {
+        sqlx::query("UPDATE messages SET created_at = ? WHERE id = ?")
+            .bind(time)
+            .bind(message.id.to_string())
+            .execute(&test.pool)
+            .await
+            .unwrap();
+    }
+    let channel = test.text.to_string();
+    let author = second.author.id.to_string();
+    let channels = format!("{},{},{}", test.text, test.other, test.text);
+    let authors = format!("{},{}", first.author.id, second.author.id);
+    for (params, count) in [
+        (vec![("channel_ids", channel.as_str())], 2),
+        (vec![("channel_ids", channels.as_str())], 3),
+        (vec![("author_ids", author.as_str())], 2),
+        (vec![("author_ids", authors.as_str())], 3),
+        (
+            vec![
+                ("channel_ids", channel.as_str()),
+                ("author_ids", author.as_str()),
+            ],
+            1,
+        ),
+    ] {
+        let page = search(&test, &params).await;
+        assert_eq!(page.total_count, count);
+        assert_eq!(page.messages.len(), count as usize);
+    }
+    let combined = search(
+        &test,
+        &[
+            ("channel_ids", &channels),
+            ("author_ids", &author),
+            ("q", "SIGnal"),
+        ],
+    )
+    .await;
+    assert_eq!(combined.total_count, 1);
+    assert_eq!(combined.messages[0].id, second.id);
+
+    // Search remains available during a write transaction and sees a consistent read snapshot.
+    let writer = test.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    for (sort, expected) in [
+        ("newest", second.id),
+        ("oldest", first.id),
+        ("relevant", first.id),
+    ] {
+        let page = search(&test, &[("sort", sort), ("q", "signal"), ("limit", "1")]).await;
+        assert_eq!(page.messages[0].id, expected, "{sort}");
+        assert_eq!(page.total_count, 2);
+        assert!(page.has_more);
+        assert_eq!(page.next_offset, Some(1));
+        let next = search(
+            &test,
+            &[
+                ("sort", sort),
+                ("q", "signal"),
+                ("limit", "1"),
+                ("offset", "1"),
+            ],
+        )
+        .await;
+        assert_ne!(next.messages[0].id, expected, "{sort}");
+        assert_eq!(next.total_count, 2);
+        assert!(!next.has_more);
+        assert_eq!(next.next_offset, None);
+    }
+    writer.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn message_search_index_tracks_edits_deletes_and_anonymized_authors() {
+    let test = TestServer::new().await;
+    let admin = auth::session_user(&test.pool, &test.token)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    assert!(
+        auth::set_role(&test.pool, admin, Role::Admin)
+            .await
+            .unwrap()
+    );
+    let bob = new_user(&test.pool, "Борис").await;
+    let original = search_message(&test, test.text, &bob, "before edit").await;
+    let channel_message = search_message(&test, test.other, &bob, "remove with channel").await;
+    let item = path(test.text, &format!("/{}", original.id));
+    let edited = test
+        .app
+        .clone()
+        .oneshot(
+            Request::patch(&item)
+                .header("Authorization", format!("Bearer {bob}"))
+                .header("Origin", "https://tauri.localhost")
+                .header("Content-Type", "application/json")
+                .body(Body::from(r#"{"body":"after edit"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(edited.status(), StatusCode::OK);
+    assert_eq!(search(&test, &[("q", "before")]).await.total_count, 0);
+
+    let pin = test
+        .app
+        .clone()
+        .oneshot(request(
+            "POST",
+            format!("{item}/pin"),
+            Some(&test.token),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(pin.status(), StatusCode::OK);
+    let history = page(&test.app, test.text, &test.token, "").await;
+    assert!(
+        history
+            .messages
+            .iter()
+            .any(|message| message.kind == Some(MessageKind::PinNotice))
+    );
+    let count = search(&test, &[("channel_ids", &test.text.to_string())]).await;
+    assert_eq!(count.total_count, 1);
+
+    let deleted_user = test
+        .app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/admin")
+                .header("Authorization", format!("Bearer {}", test.token))
+                .header("Origin", "https://tauri.localhost")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"action":"delete_user","user_id": original.author.id})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(deleted_user.status(), StatusCode::OK);
+    let history = page(&test.app, test.text, &test.token, "").await;
+    let result = search(
+        &test,
+        &[("q", "after"), ("channel_ids", &test.text.to_string())],
+    )
+    .await;
+    assert_eq!(result.messages, std::slice::from_ref(&history.messages[0]));
+    assert_eq!(result.messages[0].author.id, original.author.id);
+    assert_ne!(
+        result.messages[0].author.display_name,
+        original.author.display_name
+    );
+
+    let deleted = test
+        .app
+        .clone()
+        .oneshot(request("DELETE", item, Some(&test.token), None))
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    let deleted_channel = channel_mutation_request(
+        &test.app,
+        "DELETE",
+        &test.other.to_string(),
+        Some(&test.token),
+        None,
+    )
+    .await;
+    assert_eq!(deleted_channel.status(), StatusCode::NO_CONTENT);
+    for term in ["after", "remove"] {
+        assert_eq!(search(&test, &[("q", term)]).await.total_count, 0);
+        let indexed: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH ?")
+                .bind(term)
+                .fetch_one(&test.pool)
+                .await
+                .unwrap();
+        assert_eq!(indexed, 0);
+    }
+    assert_eq!(
+        search(
+            &test,
+            &[("channel_ids", &channel_message.channel_id.to_string())]
+        )
+        .await
+        .total_count,
+        0
+    );
+}
+
+#[tokio::test]
+async fn message_search_rejects_invalid_requests() {
+    let test = TestServer::new().await;
+    for token in [None, Some("bad-token")] {
+        assert_error(
+            search_response(&test.app, token, &[("q", "text")]).await,
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::SessionInvalid,
+        )
+        .await;
+    }
+    let too_many = (0..21)
+        .map(|_| Uuid::new_v4().to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let long = "я".repeat(129);
+    let channel_id = test.text.to_string();
+    for params in [
+        vec![],
+        vec![("q", "  \t")],
+        vec![("q", &long)],
+        vec![("q", "x"), ("sort", "invalid")],
+        vec![("q", "x"), ("limit", "0")],
+        vec![("q", "x"), ("limit", "51")],
+        vec![("q", "x"), ("offset", "-1")],
+        vec![("q", "x"), ("offset", "100001")],
+        vec![("channel_ids", "invalid")],
+        vec![("author_ids", &too_many)],
+        vec![("channel_ids", &channel_id), ("sort", "relevant")],
+    ] {
+        assert_error(
+            search_response(&test.app, Some(&test.token), &params).await,
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+        )
+        .await;
+    }
+    assert_error(
+        search_response(
+            &test.app,
+            Some(&test.token),
+            &[("channel_ids", &test.voice.to_string())],
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        ErrorCode::ChannelNotText,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1048,6 +1379,12 @@ async fn media_migration_preserves_edited_text_pins_notices_and_send_retries() {
     assert_eq!(history.messages[1].kind, Some(MessageKind::PinNotice));
     assert!(matches!(&history.messages[1].reply_to,
         Some(MessageReply::Available { id, body, .. }) if *id == original && body == "edited"));
+    let indexed: MessageSearchPage =
+        read_json(search_response(&app, Some(&token), &[("q", "edited")]).await).await;
+    let notice_search: MessageSearchPage =
+        read_json(search_response(&app, Some(&token), &[("q", "notice")]).await).await;
+    assert_eq!(indexed.messages, std::slice::from_ref(saved));
+    assert_eq!(notice_search.total_count, 0);
     let retry = send(&app, channel, &token, attempt, "original").await;
     assert_eq!(retry.status(), StatusCode::OK);
     assert_eq!(&read_json::<Message>(retry).await, saved);

@@ -1,12 +1,13 @@
-import { ArrowDownToLine, ArrowRight, ChevronDown, Hash, KeyRound, LogOut, Plus, Search, Server, Settings, ShieldCheck, Users } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, ChevronDown, Hash, KeyRound, LogOut, Plus, Server, Settings, ShieldCheck, Users } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, FormEvent, KeyboardEvent, PointerEvent } from "react";
+import { createStore } from "zustand";
 import { ServerLogo } from "./appearance/server-logo";
 import { Button } from "../components/ui/button";
 import { HttpError, readProfile } from "../api/client";
 import { ChatConnection } from "../api/realtime";
 import type {
-  AccountProfile, Bootstrap, Channel, ChannelKind, RedeemRequest, ServerProfile, UpdateProfileRequest,
+  AccountProfile, Bootstrap, Channel, ChannelKind, Message, RedeemRequest, ServerProfile, UpdateProfileRequest,
   VoiceShortcuts,
 } from "../generated/protocol";
 import { nativeMessage, setVoiceShortcuts, switchServer } from "../native/desktop";
@@ -25,6 +26,8 @@ import { ProfileFields } from "./profile-fields";
 import { formatUnreadCount, useReadStates } from "./read-states";
 import type { ChannelUnreadState } from "./read-states";
 import { ServerAvatar } from "./server-avatar";
+import { ServerSearch } from "./server-search";
+import type { ServerSearchDraft } from "./server-search-model";
 import { useSession } from "./session";
 import { DEFAULT_SETTINGS_SECTION, loadLastSettingsSection, saveLastSettingsSection, SettingsDialog } from "./settings-dialog";
 import type { SettingsSection } from "./settings-dialog";
@@ -34,7 +37,7 @@ import {
 } from "./sidebar-width";
 import { SoundEffects } from "./sound-effects";
 import { TextChannel } from "./text-channel";
-import type { TextChannelDraft } from "./text-channel";
+import type { TextChannelDraft, TextChannelJump } from "./text-channel";
 import { useTypingTracker } from "./typing";
 import { UpdateCompactBanner, UpdateToolbarButton, useTrayUpdateCheck } from "./update-controls";
 import { VoiceCallScreen } from "./voice/call-screen";
@@ -240,6 +243,12 @@ function ChannelWorkspace({
   const [cachedProfiles] = useState(() => new Map<string, AccountProfile>());
   const typing = useTypingTracker(connection, data.user.id);
   const [channelDrafts] = useState(() => new Map<string, TextChannelDraft>());
+  const [searchDraft] = useState(() => createStore<ServerSearchDraft | null>(() => null));
+  const [searchJump, setSearchJump] = useState<TextChannelJump & { channelId: string }>();
+  const jumpNonce = useRef(0);
+  const consumeSearchJump = useCallback((nonce: number) => {
+    setSearchJump((target) => target?.nonce === nonce ? undefined : target);
+  }, []);
   const { channels, upsertChannel, removeChannelById } = useChannelDirectory(data.channels, profile, token, connection);
   const liveReadingChannelsRef = useRef(new Set<string>());
   const isChannelLiveReading = useCallback(
@@ -446,9 +455,15 @@ function ChannelWorkspace({
   function select(id: string) {
     closeProfile();
     setPendingWatch(null);
+    setSearchJump(undefined);
     setCenterView("text");
     setActiveId(id);
     setOpenedIds((opened) => opened.includes(id) ? opened : [...opened, id]);
+  }
+  function jumpToSearchResult(message: Message) {
+    if (message.channel_id !== activeTextChannelId) select(message.channel_id);
+    else closeProfile();
+    setSearchJump({ channelId: message.channel_id, messageId: message.id, nonce: ++jumpNonce.current });
   }
   function handleCreatedChannel(channel: Channel) {
     upsertChannel(channel);
@@ -562,6 +577,10 @@ function ChannelWorkspace({
     "--members-width": `${membersWidth}px`,
   } as CSSProperties;
   const showMembersPanel = !viewingVoiceCall && membersOpen;
+  const search = (
+    <ServerSearch profile={profile} token={token} channels={channels} members={members} store={searchDraft}
+      textChannelId={activeTextChannelId} openProfile={openProfile} onJump={jumpToSearchResult} />
+  );
   const textToolbar = (
     <>
       <Button
@@ -571,16 +590,7 @@ function ChannelWorkspace({
       >
         <Users size={17} aria-hidden="true" />
       </Button>
-      <Button variant="ghost" className="server-search" aria-label="Поиск по серверу" title="Поиск по серверу" disabled>
-        <Search size={16} aria-hidden="true" /><span>Поиск по серверу</span>
-      </Button>
-    </>
-  );
-  const voiceToolbar = (
-    <>
-      <Button variant="ghost" className="server-search" aria-label="Поиск по серверу" title="Поиск по серверу" disabled>
-        <Search size={16} aria-hidden="true" /><span>Поиск по серверу</span>
-      </Button>
+      {search}
     </>
   );
 
@@ -747,7 +757,7 @@ function ChannelWorkspace({
           members={members}
           self={self}
           disabled={disabled}
-          toolbar={voiceToolbar}
+          toolbar={search}
           focusedStreamId={streamFocus?.streamId ?? null}
           setFocusedStreamId={setFocusedStreamId}
           openProfile={openProfile}
@@ -774,6 +784,8 @@ function ChannelWorkspace({
           active={!viewingVoiceCall && channel.id === effectiveActiveId} disabled={disabled} connection={connection} notifications={notifications}
           typing={typing}
           toolbar={!viewingVoiceCall && channel.id === effectiveActiveId ? textToolbar : null}
+          jumpTarget={searchJump?.channelId === channel.id ? searchJump : undefined}
+          onJumpConsumed={consumeSearchJump}
           openProfile={openProfile}
         />
       ))}

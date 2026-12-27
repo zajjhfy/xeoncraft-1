@@ -25,8 +25,8 @@ use protocol::{
         MarkChannelReadRequest, UpdateChannelRequest,
     },
     messages::{
-        MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, SendMessageRequest,
-        SetMessageReactionRequest, UpdateMessageRequest,
+        MAX_MESSAGE_BODY_BYTES, Message, MessagePage, MessagePageQuery, MessageSearchPage,
+        MessageSearchQuery, SendMessageRequest, SetMessageReactionRequest, UpdateMessageRequest,
     },
     voice::{
         MAX_SCREEN_SHARE_PREVIEW_BYTES, VoiceDeafenRequest, VoiceScreenMetaRequest,
@@ -180,6 +180,7 @@ async fn build_router(
             ),
         )
         .route("/api/v1/channels/{channel_id}/pins", get(list_pins))
+        .route("/api/v1/messages/search", get(search_messages))
         .route(
             "/api/v1/channels/{channel_id}/messages/{message_id}/pin",
             post(pin_message).delete(unpin_message),
@@ -716,6 +717,18 @@ async fn list_messages(
     let Query(query) = query.map_err(|_| ApiFailure::invalid_request())?;
     Ok(Json(
         messages::page(&state.db.read_pool, token, channel_id, query).await?,
+    ))
+}
+
+async fn search_messages(
+    State(state): State<AppState>,
+    query: Result<Query<MessageSearchQuery>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Json<MessageSearchPage>, ApiFailure> {
+    let token = bearer(&headers)?;
+    let Query(query) = query.map_err(|_| ApiFailure::invalid_request())?;
+    Ok(Json(
+        messages::search(&state.db.read_pool, token, query).await?,
     ))
 }
 

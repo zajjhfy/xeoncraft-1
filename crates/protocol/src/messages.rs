@@ -9,6 +9,45 @@ pub const MAX_MESSAGE_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_MESSAGE_IMAGES_BYTES: usize = 24 * 1024 * 1024;
 pub const MAX_MESSAGE_REACTIONS: usize = 20;
 pub const MAX_CHANNEL_PINS: usize = 50;
+pub const DEFAULT_SEARCH_LIMIT: u16 = 25;
+pub const MAX_SEARCH_LIMIT: u16 = 50;
+pub const MAX_SEARCH_QUERY_BYTES: usize = 256;
+pub const MAX_SEARCH_FILTERS: usize = 20;
+pub const MAX_SEARCH_OFFSET: u32 = 100_000;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageSearchSort {
+    #[default]
+    Newest,
+    Oldest,
+    Relevant,
+}
+
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct MessageSearchQuery {
+    #[ts(optional)]
+    pub q: Option<String>,
+    #[ts(optional)]
+    pub channel_ids: Option<String>,
+    #[ts(optional)]
+    pub author_ids: Option<String>,
+    #[ts(optional)]
+    pub sort: Option<MessageSearchSort>,
+    #[ts(optional)]
+    pub limit: Option<u16>,
+    #[ts(optional)]
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS)]
+pub struct MessageSearchPage {
+    pub messages: Vec<Message>,
+    pub total_count: u32,
+    pub has_more: bool,
+    pub next_offset: Option<u32>,
+}
 
 #[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]

@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, CheckCheck, Copy, CornerDownRight, Hash, LoaderCircle, Paperclip, Pencil, Pin, PinOff, Reply, Send, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, Fragment } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, Fragment } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { deleteMessage, HttpError, listPins, pinMessage, readMessages, sendMessage, setMessageReaction, unpinMessage, updateMessage } from "../api/client";
 import type { ChatConnection } from "../api/realtime";
@@ -64,8 +64,9 @@ export type TextChannelDraft = {
   images: DraftImage[];
   replyId?: string;
 };
+export type TextChannelJump = { messageId: string; nonce: number };
 
-export function TextChannel({ channel, profile, token, members, readState, onMarkRead, onLiveReadingChange, drafts, active, disabled, connection, notifications, typing, toolbar, openProfile }: {
+export function TextChannel({ channel, profile, token, members, readState, onMarkRead, onLiveReadingChange, drafts, active, disabled, connection, notifications, typing, toolbar, openProfile, jumpTarget, onJumpConsumed }: {
   channel: Channel;
   profile: ServerProfile;
   token: string;
@@ -81,6 +82,8 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
   typing: TypingTracker;
   toolbar: ReactNode;
   openProfile: OpenProfile;
+  jumpTarget?: TextChannelJump;
+  onJumpConsumed: (nonce: number) => void;
 }) {
   const expireSession = useSession((state) => state.expireSession);
   const self = useSession((state) => state.data?.user);
@@ -793,6 +796,17 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
     else if (history?.nextBefore) void loadEarlier(history.nextBefore, { messageId: id, highlight });
     else setHistoryError("Сообщение больше недоступно.");
   }
+
+  const lastSearchJump = useRef<number | null>(null);
+  const runSearchJump = useEffectEvent((target: TextChannelJump) => {
+    if (historyInFlight.current || lastSearchJump.current === target.nonce) return;
+    lastSearchJump.current = target.nonce;
+    onJumpConsumed(target.nonce);
+    jumpToMessage(target.messageId, true);
+  });
+  useEffect(() => {
+    if (active && history && !validatingCachedHistory && !loadingEarlier && jumpTarget) runSearchJump(jumpTarget);
+  }, [active, history, jumpTarget, loadingEarlier, validatingCachedHistory]);
 
   function closePins() {
     setPinsOpen(false);

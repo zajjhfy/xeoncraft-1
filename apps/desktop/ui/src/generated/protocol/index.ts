@@ -94,6 +94,22 @@ export type Message = { id: string, channel_id: string, author: User, client_mes
 
 export type MessagePage = { messages: Array<Message>, snapshot_seq: string, next_before: string | null, next_after: string | null, history_version?: string, };
 
+export const DEFAULT_SEARCH_LIMIT = 25;
+
+export const MAX_SEARCH_LIMIT = 50;
+
+export const MAX_SEARCH_QUERY_BYTES = 256;
+
+export const MAX_SEARCH_FILTERS = 20;
+
+export const MAX_SEARCH_OFFSET = 100000;
+
+export type MessageSearchSort = "newest" | "oldest" | "relevant";
+
+export type MessageSearchQuery = { q?: string, channel_ids?: string, author_ids?: string, sort?: MessageSearchSort, limit?: number, offset?: number, };
+
+export type MessageSearchPage = { messages: Array<Message>, total_count: number, has_more: boolean, next_offset: number | null, };
+
 export const MAX_SCREEN_SHARE_TITLE_LENGTH = 120;
 
 export const MAX_SCREEN_SHARE_QUALITY_LENGTH = 32;

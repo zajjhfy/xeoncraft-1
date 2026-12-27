@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   adminAction, adminSnapshot, bootstrap, createChannel, deleteChannel, HttpError, listChannels, listReadStates,
   markChannelRead, publishScreenShareMeta, publishScreenSharePreview, publishScreenShareWatching,
-  readScreenSharePreview, redeem, updateChannel,
+  readScreenSharePreview, redeem, searchMessages, updateChannel,
 } from "./client";
 
 const profile = {
@@ -11,6 +11,47 @@ const profile = {
 };
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("message search", () => {
+  const message = {
+    id: "m-1", channel_id: "ch-1", author: { id: "u-1", display_name: "Лена" },
+    client_message_id: "draft-1", seq: "1", body: "Привет", created_at: "2026-12-27T00:00:00Z",
+  };
+  const page = { messages: [message], total_count: 2, has_more: true, next_offset: 1 };
+
+  it("encodes search parameters, sends the bearer token and forwards cancellation", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(page));
+    vi.stubGlobal("fetch", fetch);
+    const controller = new AbortController();
+    await expect(searchMessages(profile, "secret", {
+      q: "Прив & я", channel_ids: "ch-1,ch-2", author_ids: "u-1,u-2", sort: "relevant", limit: 1, offset: 0,
+    }, controller.signal)).resolves.toEqual(page);
+    const [url, options] = fetch.mock.calls[0] as [URL, RequestInit];
+    expect(url.pathname).toBe("/api/v1/messages/search");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      q: "Прив & я", channel_ids: "ch-1,ch-2", author_ids: "u-1,u-2", sort: "relevant", limit: "1", offset: "0",
+    });
+    expect(new Headers(options.headers).get("Authorization")).toBe("Bearer secret");
+    controller.abort();
+    expect(options.signal?.aborted).toBe(true);
+  });
+
+  it("rejects malformed rows and pagination and reports expiry", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ...page, messages: [{ ...message, seq: 1 }] }))
+      .mockResolvedValueOnce(Response.json({ ...page, messages: [{ ...message, kind: "pin_notice" }] }))
+      .mockResolvedValueOnce(Response.json({ ...page, total_count: "2" }))
+      .mockResolvedValueOnce(Response.json({ ...page, has_more: false, next_offset: null }))
+      .mockResolvedValueOnce(Response.json({ ...page, next_offset: 2 }))
+      .mockResolvedValueOnce(Response.json({ code: "SESSION_INVALID" }, { status: 401 }));
+    vi.stubGlobal("fetch", fetch);
+    const query = { q: "прив", limit: 1 };
+    for (let index = 0; index < 5; index++) {
+      await expect(searchMessages(profile, "secret", query)).rejects.toThrow("некорректную страницу");
+    }
+    await expect(searchMessages(profile, "secret", query)).rejects.toMatchObject({ status: 401, code: "SESSION_INVALID" });
+  });
+});
 
 describe("app API calls", () => {
   it("recognizes founder profiles and checks admin responses without caching codes", async () => {
