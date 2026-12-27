@@ -5,6 +5,7 @@ mod background;
 mod desktop;
 mod file_save;
 mod idle;
+mod notifications;
 mod probe;
 mod profile;
 #[cfg(windows)]

@@ -14,7 +14,6 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
-use tauri_plugin_notification::NotificationExt;
 
 pub(crate) const TRAY: &str = "xeoncraft";
 const TITLE: &str = "title";
@@ -484,6 +483,7 @@ pub(crate) fn window_event(window: &Window, event: &WindowEvent) {
             }
         }
         WindowEvent::Destroyed => {
+            crate::notifications::dismiss_all(window.app_handle());
             #[cfg(windows)]
             crate::desktop::stop_screen_share_all(window.app_handle());
         }
@@ -510,6 +510,7 @@ pub(crate) fn background_info(background: State<'_, Background>) -> BackgroundIn
             .lock()
             .is_ok_and(|enabled| *enabled),
         global_shortcuts_available: background.global_shortcuts_available,
+        custom_notifications_available: cfg!(windows),
         mute_shortcut,
         deafen_shortcut,
     }
@@ -589,40 +590,6 @@ pub(crate) fn clear_tray_voice(app: &AppHandle) {
     if let Some(background) = app.try_state::<Background>() {
         let _ = set_tray_voice(None, app.clone(), background);
     }
-}
-
-#[tauri::command]
-pub(crate) fn notify_chat_message(
-    window: Window,
-    channel: String,
-    mention: bool,
-) -> Result<(), NativeError> {
-    if !mention {
-        let visible = window.is_visible().map_err(|_| NativeError::Window)?;
-        let minimized = window.is_minimized().map_err(|_| NativeError::Window)?;
-        let focused = window.is_focused().map_err(|_| NativeError::Window)?;
-        if visible && !minimized && focused {
-            return Ok(());
-        }
-    }
-    let channel: String = channel
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(80)
-        .collect();
-    let body = if mention {
-        format!("Вас упомянули в канале «{channel}»")
-    } else {
-        format!("Новое сообщение в канале «{channel}»")
-    };
-    window
-        .app_handle()
-        .notification()
-        .builder()
-        .title("xeoncraft")
-        .body(body)
-        .show()
-        .map_err(|_| NativeError::Notification)
 }
 
 #[cfg(test)]

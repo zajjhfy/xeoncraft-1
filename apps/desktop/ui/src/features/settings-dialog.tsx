@@ -5,17 +5,18 @@ import { HttpError } from "../api/client";
 import { Button } from "../components/ui/button";
 import { Switch } from "../components/ui/switch";
 import { showToast } from "../components/ui/toast";
-import type { AccountProfile, BackgroundInfo, UpdateProfileRequest, VoiceShortcuts } from "../generated/protocol";
+import type { AccountProfile, BackgroundInfo, Channel, UpdateProfileRequest, VoiceShortcuts } from "../generated/protocol";
 import { backgroundInfo, openDevtools, setCloseToTray } from "../native/desktop";
 import type { AppUpdater } from "./app-updater";
 import { AppearanceControls } from "./appearance/appearance-controls";
+import type { AppearanceSectionId } from "./appearance/appearance-model";
 import { clearLocalCache, localCacheSize } from "./local-cache";
 import type { CacheKind } from "./local-cache";
 import { avatarImageCache, messageImageCache } from "./message-image-cache";
+import { NotificationAndSoundControls } from "./notification-controls";
 import { ProfileFields } from "./profile-fields";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
-import { SoundControls } from "./sound-controls";
 import type { SoundEffects } from "./sound-effects";
 import { UpdateControls } from "./update-controls";
 import { AudioControls } from "./voice/audio-controls";
@@ -24,7 +25,7 @@ import type { VoiceCall } from "./voice/call";
 const sections = {
   profile: { title: "Профиль", description: "Аватар, имя, статус и описание для участников сервера", Icon: Users },
   voice: { title: "Голос", description: "Устройства ввода и вывода, громкость и шумоподавление", Icon: Mic },
-  sounds: { title: "Звуки", description: "Громкость и выбор пользовательских звуковых эффектов", Icon: Volume2 },
+  sounds: { title: "Звуки и уведомления", description: "Поведение уведомлений, правила каналов, громкость и звуковые эффекты", Icon: Volume2 },
   appearance: { title: "Внешний вид", description: "Темы, цвета, шрифты, чат, фон и пресеты", Icon: Palette },
   storage: { title: "Память", description: "Кэш приложения на этом устройстве", Icon: HardDrive },
   other: { title: "Прочее", description: "Прочие настройки приложения", Icon: Ellipsis },
@@ -59,6 +60,8 @@ type AccountSettings = {
   call: VoiceCall;
   view: ReturnType<VoiceCall["getView"]>;
   sounds: SoundEffects;
+  textChannels: readonly Channel[];
+  customNotificationsAvailable: boolean;
   shortcuts: VoiceShortcuts;
   setShortcuts: (next: VoiceShortcuts) => void;
   shortcutStorageError: boolean;
@@ -67,11 +70,19 @@ type AccountSettings = {
   onCacheCleared: () => void;
 };
 
-export function SettingsDialog({ account, updater, selectedSection = "updates", selectSection, close }: {
+export function SettingsDialog({
+  account,
+  updater,
+  selectedSection = "updates",
+  appearanceTab,
+  selectSection,
+  close,
+}: {
   account?: AccountSettings;
   updater: AppUpdater;
   selectedSection?: SettingsSection;
-  selectSection?: (section: SettingsSection) => void;
+  appearanceTab?: AppearanceSectionId;
+  selectSection?: (section: SettingsSection, options?: { appearanceTab?: AppearanceSectionId }) => void;
   close: () => void;
 }) {
   const panel = useRef<HTMLDialogElement>(null);
@@ -158,8 +169,20 @@ export function SettingsDialog({ account, updater, selectedSection = "updates", 
                 disabled={account.view.phase !== "idle" && account.view.phase !== "connected"}
               />
             )}
-            {account && section === "sounds" && <SoundControls sounds={account.sounds} />}
-            {account && section === "appearance" && <AppearanceControls />}
+            {account && section === "sounds" && (
+              <NotificationAndSoundControls
+                sounds={account.sounds}
+                textChannels={account.textChannels}
+                customNotificationsAvailable={account.customNotificationsAvailable}
+                onOpenAppearanceNotifications={() => selectSection?.("appearance", { appearanceTab: "notifications" })}
+              />
+            )}
+            {account && section === "appearance" && (
+              <AppearanceControls
+                initialTab={appearanceTab}
+                customNotificationsAvailable={account.customNotificationsAvailable}
+              />
+            )}
             {account && section === "storage" && <StorageControls onBusy={setBusy} onCleared={account.onCacheCleared} />}
             {section === "other" && <OtherControls onBusy={setBusy} />}
             {section === "updates" && <UpdateControls updater={updater} />}

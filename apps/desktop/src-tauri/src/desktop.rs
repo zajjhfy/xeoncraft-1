@@ -257,6 +257,7 @@ fn replace_inspected_view(
         .clone();
     webview.close().map_err(|_| NativeError::Window)?;
     background::clear_tray_voice(app);
+    crate::notifications::dismiss_all(app);
     #[cfg(windows)]
     stop_screen_share_all(app);
     state.devtools_enabled = enabled;
@@ -480,6 +481,7 @@ fn transition(
     }
     if previous == Some(MAIN) {
         background::clear_tray_voice(app);
+        crate::notifications::dismiss_all(app);
         #[cfg(windows)]
         stop_screen_share_all(app);
     }
@@ -530,6 +532,9 @@ pub fn run() {
                 Err(error) => (None, Some(error)),
             };
             app.manage(UpdaterState::default());
+            app.manage(crate::notifications::NotificationManager::new(
+                app.handle().clone(),
+            ));
             #[cfg(windows)]
             app.manage(crate::screen_share::Sharing::new(
                 config_dir.join("screen-share-preferences.json"),
@@ -581,7 +586,8 @@ pub fn run() {
             background::set_voice_shortcuts,
             background::set_close_to_tray,
             background::set_tray_voice,
-            background::notify_chat_message,
+            crate::notifications::notify_chat_message,
+            crate::notifications::dismiss_notifications,
             crate::app_icon::get_app_icon,
             crate::app_icon::set_app_icon,
             #[cfg(windows)]
@@ -604,12 +610,16 @@ pub fn run() {
         .expect("build Xeoncraft desktop")
         .run(|app, event| match event {
             tauri::RunEvent::ExitRequested { .. } => {
+                crate::notifications::dismiss_all(app);
                 if let Some(window) = app.get_window(SHELL) {
                     window_placement::save(&window);
                 }
             }
-            #[cfg(windows)]
-            tauri::RunEvent::Exit => stop_screen_share_all(app),
+            tauri::RunEvent::Exit => {
+                crate::notifications::shutdown(app);
+                #[cfg(windows)]
+                stop_screen_share_all(app);
+            }
             _ => {}
         });
 }

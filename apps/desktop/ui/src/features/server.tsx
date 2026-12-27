@@ -1,8 +1,9 @@
-import { ArrowDownToLine, ArrowRight, ChevronDown, Hash, KeyRound, LogOut, Plus, Server, Settings, ShieldCheck, Users } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, BellOff, ChevronDown, Hash, KeyRound, LogOut, Plus, Server, Settings, ShieldCheck, Users } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, FormEvent, KeyboardEvent, PointerEvent } from "react";
 import { createStore } from "zustand";
 import { ServerLogo } from "./appearance/server-logo";
+import type { AppearanceSectionId } from "./appearance/appearance-model";
 import { Button } from "../components/ui/button";
 import { HttpError, readProfile } from "../api/client";
 import { ChatConnection } from "../api/realtime";
@@ -10,16 +11,21 @@ import type {
   AccountProfile, Bootstrap, Channel, ChannelKind, Message, RedeemRequest, ServerProfile, UpdateProfileRequest,
   VoiceShortcuts,
 } from "../generated/protocol";
-import { nativeMessage, setVoiceShortcuts, switchServer } from "../native/desktop";
+import {
+  backgroundInfo, nativeMessage, onOpenNotificationChannel, setVoiceShortcuts, switchServer,
+} from "../native/desktop";
 import { visibleSelfStatus } from "./activity-status";
 import { AdminDialog } from "./admin-dialog";
 import type { AppUpdater } from "./app-updater";
 import { useChannelDirectory } from "./channel-directory";
+import { ChannelNotificationMenu } from "./channel-notification-menu";
 import { ChatNotifications } from "./chat-notifications";
 import { CreateChannelDialog } from "./create-channel-dialog";
 import { EditChannelDialog } from "./edit-channel-dialog";
 import { useMemberDirectory } from "./member-directory";
 import { MembersPanel } from "./members-panel";
+import { resolveChannelNotificationMode, useNotificationSettingsStore } from "./notification-settings";
+import type { ChannelNotificationMode } from "./notification-settings";
 import { ProfileDialog } from "./profile-dialog";
 import type { OpenProfile } from "./profile-dialog";
 import { ProfileFields } from "./profile-fields";
@@ -156,12 +162,16 @@ function SignIn({ updater }: { updater: AppUpdater }) {
   );
 }
 
-function TextChannels({ title, channels, activeId, readStates, select, disabled, onCreate, onEdit }: {
+function TextChannels({
+  title, channels, activeId, readStates, channelOverrides, select, onChannelContextMenu, disabled, onCreate, onEdit,
+}: {
   title: string;
   channels: Channel[];
   activeId?: string;
   readStates: ReadonlyMap<string, ChannelUnreadState>;
+  channelOverrides: Readonly<Record<string, Exclude<ChannelNotificationMode, "inherit">>>;
   select: (id: string) => void;
+  onChannelContextMenu: (channel: Channel, x: number, y: number) => void;
   disabled?: boolean;
   onCreate?: () => void;
   onEdit?: (channel: Channel) => void;
@@ -183,12 +193,18 @@ function TextChannels({ title, channels, activeId, readStates, select, disabled,
         <ul className="channel-list">
           {channels.map((channel) => {
             const unreadLabel = formatUnreadCount(readStates.get(channel.id)?.unreadCount ?? 0);
+            const muted = resolveChannelNotificationMode(channel.id, channelOverrides) === "muted";
             return (
               <li key={channel.id}>
                 <div
                   className="channel-row"
                   data-active={channel.id === activeId ? "true" : undefined}
                   data-unread={unreadLabel ? "true" : undefined}
+                  data-muted={muted ? "true" : undefined}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    onChannelContextMenu(channel, event.clientX, event.clientY);
+                  }}
                 >
                   <button
                     type="button" className="channel-item" aria-pressed={channel.id === activeId}
@@ -196,6 +212,13 @@ function TextChannels({ title, channels, activeId, readStates, select, disabled,
                   >
                     <Hash size={16} aria-hidden="true" />
                     <span className="channel-name">{channel.name}</span>
+                    {muted && (
+                      <BellOff
+                        size={13}
+                        className="channel-muted-icon"
+                        aria-label="Уведомления канала выключены"
+                      />
+                    )}
                     {unreadLabel && (
                       <span
                         className="channel-unread-badge"
@@ -223,7 +246,7 @@ function TextChannels({ title, channels, activeId, readStates, select, disabled,
   );
 }
 
-type SettingsModal = { section: SettingsSection; anchor?: HTMLElement };
+type SettingsModal = { section: SettingsSection; appearanceTab?: AppearanceSectionId; anchor?: HTMLElement };
 
 function ChannelWorkspace({
   data, profile, token, disabled, signOut, updater, settingsModal, setSettingsModal,
@@ -264,12 +287,20 @@ function ChannelWorkspace({
   );
   const firstText = channels.find((channel) => channel.kind === "text");
   const [sounds] = useState(() => new SoundEffects());
+  const [customNotificationsAvailable, setCustomNotificationsAvailable] = useState(
+    () => /Windows/i.test(navigator.userAgent),
+  );
   const [notifications] = useState(() => new ChatNotifications(
     data.user,
     data.channels,
-    undefined,
-    () => { void sounds.play("notification"); },
+    {
+      playSound: () => { void sounds.play("notification"); },
+    },
   ));
+  const channelOverrides = useNotificationSettingsStore((state) => state.channelOverrides);
+  const loadNotificationSettings = useNotificationSettingsStore((state) => state.loadForServer);
+  const setChannelNotificationMode = useNotificationSettingsStore((state) => state.setChannelMode);
+  const [channelContextMenu, setChannelContextMenu] = useState<{ channel: Channel; x: number; y: number }>();
   const status = useSyncExternalStore(connection.subscribeStatus, connection.getStatus);
   const presence = useSyncExternalStore(connection.subscribePresence, connection.getPresence);
   const updateState = useSyncExternalStore(updater.subscribe, updater.getState);
@@ -308,7 +339,7 @@ function ChannelWorkspace({
     ? [...openedIds, effectiveActiveId]
     : openedIds;
   const [adminOpen, setAdminOpen] = useState(false);
-  const closeAdmin = useCallback(() => setAdminOpen(false), []);
+  const closeAdmin = useCallback(() => setAdminOpen(false), [setAdminOpen]);
   const isAdmin = data.user.role === "founder" || data.user.role === "admin";
   const editingChannel = isAdmin ? channels.find((channel) => channel.id === editingChannelId) : undefined;
   const voice = useVoiceRooms(connection, profile, token, data.user, sounds);
@@ -324,12 +355,16 @@ function ChannelWorkspace({
   }
   const setFocusedStreamId = useCallback((streamId: string | null) => {
     setStreamFocus(streamId && voiceChannelId ? { channelId: voiceChannelId, streamId } : undefined);
-  }, [voiceChannelId]);
+  }, [voiceChannelId, setStreamFocus]);
   if (centerView === "voice" && voice.callView.phase === "idle" && !pendingWatch) {
     setCenterView("text");
   }
   const activeTextChannelId = viewingVoiceCall ? undefined : effectiveActiveId;
   const activeChannelIdRef = useRef(activeTextChannelId);
+  const textChannelsRef = useRef(textChannels);
+  useEffect(() => {
+    textChannelsRef.current = textChannels;
+  }, [textChannels]);
   const openVoiceCall = useCallback(() => {
     closeProfile();
     membersDrag.current = null;
@@ -340,7 +375,7 @@ function ChannelWorkspace({
     setPendingWatch({ channelId, userId, sawTarget: false });
     openVoiceCall();
     void voice.call.join(channelId);
-  }, [openVoiceCall, voice.call]);
+  }, [openVoiceCall, voice.call, setPendingWatch]);
   useEffect(() => {
     if (!pendingWatch) return;
     const resolution = resolvePendingWatch(pendingWatch, voice.callView);
@@ -403,6 +438,47 @@ function ChannelWorkspace({
     return () => document.removeEventListener("visibilitychange", syncVisibility);
   }, [voice.call, viewingVoiceCall]);
   useEffect(() => notifications.syncChannels(channels), [channels, notifications]);
+  useEffect(() => notifications.syncMembers(members), [members, notifications]);
+  useEffect(() => {
+    loadNotificationSettings(profile.server_id);
+  }, [loadNotificationSettings, profile.server_id]);
+  useEffect(() => {
+    notifications.setCustomAvailable(customNotificationsAvailable);
+  }, [customNotificationsAvailable, notifications]);
+  useEffect(() => {
+    let active = true;
+    void backgroundInfo().then(
+      (info) => {
+        if (active) setCustomNotificationsAvailable(info.custom_notifications_available);
+      },
+      () => undefined,
+    );
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void onOpenNotificationChannel((target) => {
+      if (!active) return;
+      if (!textChannelsRef.current.some((channel) => channel.id === target.channel_id)) return;
+      closeProfile();
+      setPendingWatch(null);
+      setSearchJump(undefined);
+      setCenterView("text");
+      setActiveId(target.channel_id);
+      setOpenedIds((opened) => (opened.includes(target.channel_id) ? opened : [...opened, target.channel_id]));
+    }).then(
+      (fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      },
+      () => undefined,
+    );
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [closeProfile]);
   useEffect(() => {
     if (voice.callView.phase !== "idle" && voice.callView.channelId
       && !voiceChannels.some((channel) => channel.id === voice.callView.channelId)) {
@@ -668,13 +744,17 @@ function ChannelWorkspace({
           {informationChannels.length > 0 && (
             <TextChannels
               title="Информация" channels={informationChannels} activeId={activeTextChannelId}
-              readStates={readStates} select={select}
+              readStates={readStates} channelOverrides={channelOverrides} select={select}
+              onChannelContextMenu={(channel, x, y) => setChannelContextMenu({ channel, x, y })}
               disabled={disabled} onEdit={isAdmin ? (channel) => setEditingChannelId(channel.id) : undefined}
             />
           )}
           <TextChannels
             title="Текстовые каналы" channels={textChannels.filter((channel) => !informationSlugs.has(channel.slug))}
-            activeId={activeTextChannelId} readStates={readStates} select={select} disabled={disabled}
+            activeId={activeTextChannelId} readStates={readStates} channelOverrides={channelOverrides}
+            select={select}
+            onChannelContextMenu={(channel, x, y) => setChannelContextMenu({ channel, x, y })}
+            disabled={disabled}
             onCreate={isAdmin ? () => setCreateKind("text") : undefined}
             onEdit={isAdmin ? (channel) => setEditingChannelId(channel.id) : undefined}
           />
@@ -843,14 +923,18 @@ function ChannelWorkspace({
       )}
       {settingsModal && (
         <SettingsDialog
-          updater={updater} selectedSection={settingsModal.section}
-          selectSection={(section) => {
+          updater={updater}
+          selectedSection={settingsModal.section}
+          appearanceTab={settingsModal.appearanceTab}
+          selectSection={(section, options) => {
             setLastSettingsSection(section);
             saveLastSettingsSection(section);
-            setSettingsModal({ ...settingsModal, section });
+            setSettingsModal({ ...settingsModal, section, appearanceTab: options?.appearanceTab });
           }}
           account={{
             user: data.user, call: voice.call, view: voice.callView, sounds,
+            textChannels,
+            customNotificationsAvailable,
             onCacheCleared: () => cachedProfiles.clear(),
             shortcuts: voiceShortcuts, setShortcuts: updateVoiceShortcuts, shortcutStorageError,
             onShortcutRecordingChange: setRecordingShortcut,
@@ -867,6 +951,17 @@ function ChannelWorkspace({
             setSettingsModal(undefined);
             anchor?.focus();
           }}
+        />
+      )}
+      {channelContextMenu && (
+        <ChannelNotificationMenu
+          channel={channelContextMenu.channel}
+          currentMode={resolveChannelNotificationMode(channelContextMenu.channel.id, channelOverrides)}
+          x={channelContextMenu.x}
+          y={channelContextMenu.y}
+          onSelectMode={(mode) => setChannelNotificationMode(channelContextMenu.channel.id, mode)}
+          onEditChannel={isAdmin ? () => setEditingChannelId(channelContextMenu.channel.id) : undefined}
+          close={() => setChannelContextMenu(undefined)}
         />
       )}
       {createKind && isAdmin && (

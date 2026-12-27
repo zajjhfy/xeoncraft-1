@@ -172,7 +172,7 @@ export const UPDATE_PROGRESS_EVENT = "xeoncraft://update-progress";
 
 export type VoiceShortcuts = { mute: string | null, deafen: string | null, };
 
-export type BackgroundInfo = { tray_available: boolean, close_to_tray: boolean, global_shortcuts_available: boolean, mute_shortcut: string | null, deafen_shortcut: string | null, };
+export type BackgroundInfo = { tray_available: boolean, close_to_tray: boolean, global_shortcuts_available: boolean, custom_notifications_available: boolean, mute_shortcut: string | null, deafen_shortcut: string | null, };
 
 export type TrayVoice = { muted: boolean, deafened: boolean, speaking: boolean, };
 
@@ -188,6 +188,8 @@ export const SCREEN_SHARE_NOTICE_EVENT = "xeoncraft://screen-share-notice";
 
 export const SCREEN_SHARE_PREVIEW_EVENT = "xeoncraft://screen-share-preview";
 
+export const OPEN_NOTIFICATION_CHANNEL_EVENT = "xeoncraft://open-notification-channel";
+
 export type ScreenShareNotice = { id: string, message: string, audio_stopped?: boolean, };
 
 export type ScreenShareSelectionInfo = { title: string, quality: string, has_audio: boolean, };
@@ -195,6 +197,28 @@ export type ScreenShareSelectionInfo = { title: string, quality: string, has_aud
 export type ScreenSharePreview = { id: string, mime: string, data_base64: string, };
 
 export type ScreenSharePickerTheme = { dark: boolean, bg: string, bar: string, sidebar: string, surface: string, raised: string, border: string, selected: string, selected_border: string, accent: string, accent_hover: string, ink: string, text: string, body: string, muted: string, dim: string, radius_control: number, radius_panel: number, radius_card: number, font_family: string, };
+
+export type NotificationChannelTarget = { channel_id: string, message_id?: string, };
+
+export type NotificationMode = "custom" | "system";
+
+export type NotificationCategory = "message" | "mention" | "reply";
+
+export type NotificationPosition = "bottom_right" | "bottom_left" | "top_right" | "top_left";
+
+export type NotificationMonitor = "primary" | "app_window";
+
+export type NotificationLayout = "standard" | "compact";
+
+export type NotificationAnimation = "slide" | "fade" | "none";
+
+export type NotificationAvatarShape = "rounded" | "circle";
+
+export type NotificationTheme = { dark: boolean, bg: string, surface: string, raised: string, border: string, accent: string, warning: string, ink: string, text: string, body: string, muted: string, dim: string, font_family: string, radius_card: number, radius_control: number, radius_badge: number, avatar_shape: NotificationAvatarShape, layout: NotificationLayout, width: number, opacity: number, accent_bar: boolean, highlight_mentions: boolean, show_avatar: boolean, show_progress: boolean, animation: NotificationAnimation, reduced_motion: boolean, };
+
+export type NotificationPresentation = { mode: NotificationMode, position: NotificationPosition, monitor: NotificationMonitor, duration_ms: number, max_visible: number, theme: NotificationTheme, };
+
+export type ChatNotificationPayload = { channel_id: string, message_id?: string, channel_name: string, author_id: string, author_name: string, body: string, category: NotificationCategory, private_mode: boolean, image_count?: number, avatar_png_base64?: string, allow_when_focused: boolean, force: boolean, presentation: NotificationPresentation, };
 
 export type AppIconId = "forest" | "contrast" | "oled" | "graphite" | "midnight" | "amber" | "light-forest" | "light-contrast";
 

@@ -19,6 +19,7 @@ fn main() {
             "set_close_to_tray",
             "set_tray_voice",
             "notify_chat_message",
+            "dismiss_notifications",
             "get_app_icon",
             "set_app_icon",
             "refresh_app_icon_shortcuts",

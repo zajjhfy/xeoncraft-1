@@ -55,6 +55,7 @@ import {
   type LightPresetId,
   type ThemePaletteTokens,
 } from "./appearance-model";
+import { AppearanceNotificationsTab } from "./appearance-notifications-tab";
 import { AppearancePreview } from "./appearance-preview";
 import { useAppearanceStore } from "./appearance-store";
 import { WALLPAPER_ACCEPT } from "./appearance-wallpaper";
@@ -64,6 +65,7 @@ const TABS: readonly { id: AppearanceSectionId; label: string }[] = [
   { id: "colors", label: "Темы и цвета" },
   { id: "typography", label: "Шрифт и чат" },
   { id: "background", label: "Фон и эффекты" },
+  { id: "notifications", label: "Уведомления" },
   { id: "presets", label: "Пресеты" },
 ];
 
@@ -88,9 +90,21 @@ function formatBytes(bytes: number): string {
   return `${bytes} Б`;
 }
 
-export function AppearanceControls() {
-  const [activeTab, setActiveTab] = useState<AppearanceSectionId>("colors");
+export function AppearanceControls({
+  initialTab = "colors",
+  customNotificationsAvailable = true,
+}: {
+  initialTab?: AppearanceSectionId;
+  customNotificationsAvailable?: boolean;
+}) {
+  const [activeTab, setActiveTab] = useState<AppearanceSectionId>(initialTab);
+  const [prevInitialTab, setPrevInitialTab] = useState<AppearanceSectionId>(initialTab);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
+
+  if (initialTab !== prevInitialTab) {
+    setPrevInitialTab(initialTab);
+    setActiveTab(initialTab);
+  }
 
   const config = useAppearanceStore((state) => state.config);
   const userPresets = useAppearanceStore((state) => state.userPresets);
@@ -117,7 +131,7 @@ export function AppearanceControls() {
 
   return (
     <div className="appearance-settings">
-      <AppearancePreview />
+      {activeTab !== "notifications" && <AppearancePreview />}
 
       {storageError && (
         <p className="error" role="alert">
@@ -177,6 +191,19 @@ export function AppearanceControls() {
           aria-labelledby="appearance-tab-background"
         >
           <BackgroundTab />
+        </div>
+      )}
+
+      {activeTab === "notifications" && (
+        <div
+          id="appearance-panel-notifications"
+          className="appearance-tabpanel"
+          role="tabpanel"
+          aria-labelledby="appearance-tab-notifications"
+        >
+          <AppearanceNotificationsTab
+            customNotificationsAvailable={customNotificationsAvailable}
+          />
         </div>
       )}
 

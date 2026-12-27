@@ -27,6 +27,14 @@ describe("appearance-codec", () => {
       logoFgColor: "#7dd3fc",
       logoFontFamily: "nunito" as const,
       logoRadius: 40,
+      notificationLayout: "compact" as const,
+      notificationWidth: 380,
+      notificationOpacity: 80,
+      notificationAccentBar: false,
+      notificationHighlightMentions: false,
+      notificationShowAvatar: false,
+      notificationShowProgress: false,
+      notificationAnimation: "fade" as const,
     };
 
     const { code, strippedWallpaper, strippedLogo } = encodeThemeCode(custom);
@@ -79,6 +87,32 @@ describe("appearance-codec", () => {
     expect(importThemeJson(JSON.stringify({ format: "other", version: 1 })).ok).toBe(false);
     expect(importThemeJson(JSON.stringify({ format: "xeoncraft-theme", version: 99 })).ok).toBe(false);
     expect(importThemeJson(" ".repeat(MAX_IMPORT_BYTES + 10)).ok).toBe(false);
+  });
+
+  it("decodes legacy v1 theme codes and JSON without notification fields using defaults", () => {
+    const legacyPayload = { version: 1, presetId: "graphite", uiScale: 105 };
+    const legacyCode = `${THEME_CODE_PREFIX}${btoa(JSON.stringify(legacyPayload)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "")}`;
+    const fromCode = decodeThemeCode(legacyCode);
+    expect(fromCode.ok).toBe(true);
+    if (fromCode.ok) {
+      expect(fromCode.config.presetId).toBe("graphite");
+      expect(fromCode.config.notificationLayout).toBe("standard");
+      expect(fromCode.config.notificationWidth).toBe(340);
+      expect(fromCode.config.notificationOpacity).toBe(95);
+      expect(fromCode.config.notificationAnimation).toBe("slide");
+    }
+
+    const fromJson = importThemeJson(JSON.stringify({
+      format: "xeoncraft-theme",
+      version: 1,
+      config: legacyPayload,
+    }));
+    expect(fromJson.ok).toBe(true);
+    if (fromJson.ok) {
+      expect(fromJson.config.notificationShowAvatar).toBe(true);
+      expect(fromJson.config.notificationShowProgress).toBe(true);
+      expect(fromJson.config.notificationAccentBar).toBe(true);
+    }
   });
 
   it("ignores unknown fields and clamps invalid values inside imported payloads", () => {

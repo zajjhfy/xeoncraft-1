@@ -22,6 +22,14 @@ export const MIN_GLASS_OPACITY = 55;
 export const MAX_GLASS_OPACITY = 95;
 export const GLASS_OPACITY_STEP = 5;
 
+export const MIN_NOTIFICATION_WIDTH = 280;
+export const MAX_NOTIFICATION_WIDTH = 420;
+export const NOTIFICATION_WIDTH_STEP = 20;
+
+export const MIN_NOTIFICATION_OPACITY = 65;
+export const MAX_NOTIFICATION_OPACITY = 100;
+export const NOTIFICATION_OPACITY_STEP = 5;
+
 export type ColorScheme = "dark" | "light";
 export type ThemeMode = "manual" | "system";
 
@@ -57,12 +65,14 @@ export type PatternId =
   | "waves";
 export type MotionPreference = "system" | "full" | "reduced";
 export type LogoMode = "accent" | "classic" | "custom-color" | "image";
+export type NotificationLayoutStyle = "standard" | "compact";
+export type NotificationAnimationStyle = "slide" | "fade" | "none";
 
 export const DEFAULT_LOGO_BG = "#d0f789";
 export const DEFAULT_LOGO_FG = "#172112";
 export const MAX_LOGO_RADIUS = 50;
 
-export type AppearanceSectionId = "colors" | "typography" | "background" | "presets";
+export type AppearanceSectionId = "colors" | "typography" | "background" | "notifications" | "presets";
 
 export interface ThemePaletteTokens {
   bg: string;
@@ -439,6 +449,14 @@ export interface AppearanceConfig {
   logoFgColor: string;
   logoFontFamily: FontFamilyId;
   logoRadius: number;
+  notificationLayout: NotificationLayoutStyle;
+  notificationWidth: number;
+  notificationOpacity: number;
+  notificationAccentBar: boolean;
+  notificationHighlightMentions: boolean;
+  notificationShowAvatar: boolean;
+  notificationShowProgress: boolean;
+  notificationAnimation: NotificationAnimationStyle;
 }
 
 export interface UserAppearancePreset {
@@ -479,6 +497,14 @@ export const DEFAULT_APPEARANCE_CONFIG: AppearanceConfig = {
   logoFgColor: DEFAULT_LOGO_FG,
   logoFontFamily: "golos",
   logoRadius: 26,
+  notificationLayout: "standard",
+  notificationWidth: 340,
+  notificationOpacity: 95,
+  notificationAccentBar: true,
+  notificationHighlightMentions: true,
+  notificationShowAvatar: true,
+  notificationShowProgress: true,
+  notificationAnimation: "slide",
 };
 
 const VALID_THEME_MODES = new Set<ThemeMode>(["manual", "system"]);
@@ -502,6 +528,8 @@ const VALID_GRADIENT_IDS = new Set<GradientId>(GRADIENT_PRESETS.map((gradient) =
 const VALID_PATTERN_IDS = new Set<PatternId>(PATTERN_PRESETS.map((pattern) => pattern.id));
 const VALID_MOTION_PREFS = new Set<MotionPreference>(["system", "full", "reduced"]);
 const VALID_LOGO_MODES = new Set<LogoMode>(["accent", "classic", "custom-color", "image"]);
+const VALID_NOTIFICATION_LAYOUTS = new Set<NotificationLayoutStyle>(["standard", "compact"]);
+const VALID_NOTIFICATION_ANIMATIONS = new Set<NotificationAnimationStyle>(["slide", "fade", "none"]);
 
 const HEX_6_RE = /^#?([0-9a-f]{6})$/i;
 const HEX_3_RE = /^#?([0-9a-f]{3})$/i;
@@ -649,6 +677,42 @@ export function normalizeAppearanceConfig(raw: unknown): AppearanceConfig {
     logoFgColor: normalizeHexColor(source.logoFgColor) ?? defaults.logoFgColor,
     logoFontFamily: pickEnum(source.logoFontFamily, VALID_FONT_IDS, defaults.logoFontFamily),
     logoRadius: clampSteppedNumber(source.logoRadius, 0, MAX_LOGO_RADIUS, 1, defaults.logoRadius),
+    notificationLayout: pickEnum(
+      source.notificationLayout,
+      VALID_NOTIFICATION_LAYOUTS,
+      defaults.notificationLayout,
+    ),
+    notificationWidth: clampSteppedNumber(
+      source.notificationWidth,
+      MIN_NOTIFICATION_WIDTH,
+      MAX_NOTIFICATION_WIDTH,
+      NOTIFICATION_WIDTH_STEP,
+      defaults.notificationWidth,
+    ),
+    notificationOpacity: clampSteppedNumber(
+      source.notificationOpacity,
+      MIN_NOTIFICATION_OPACITY,
+      MAX_NOTIFICATION_OPACITY,
+      NOTIFICATION_OPACITY_STEP,
+      defaults.notificationOpacity,
+    ),
+    notificationAccentBar: typeof source.notificationAccentBar === "boolean"
+      ? source.notificationAccentBar
+      : defaults.notificationAccentBar,
+    notificationHighlightMentions: typeof source.notificationHighlightMentions === "boolean"
+      ? source.notificationHighlightMentions
+      : defaults.notificationHighlightMentions,
+    notificationShowAvatar: typeof source.notificationShowAvatar === "boolean"
+      ? source.notificationShowAvatar
+      : defaults.notificationShowAvatar,
+    notificationShowProgress: typeof source.notificationShowProgress === "boolean"
+      ? source.notificationShowProgress
+      : defaults.notificationShowProgress,
+    notificationAnimation: pickEnum(
+      source.notificationAnimation,
+      VALID_NOTIFICATION_ANIMATIONS,
+      defaults.notificationAnimation,
+    ),
   };
 }
 
@@ -747,6 +811,18 @@ export function resetAppearanceSection(
         glassOpacity: defaults.glassOpacity,
         motionPreference: defaults.motionPreference,
       };
+    case "notifications":
+      return {
+        ...config,
+        notificationLayout: defaults.notificationLayout,
+        notificationWidth: defaults.notificationWidth,
+        notificationOpacity: defaults.notificationOpacity,
+        notificationAccentBar: defaults.notificationAccentBar,
+        notificationHighlightMentions: defaults.notificationHighlightMentions,
+        notificationShowAvatar: defaults.notificationShowAvatar,
+        notificationShowProgress: defaults.notificationShowProgress,
+        notificationAnimation: defaults.notificationAnimation,
+      };
   }
 }
 
@@ -785,5 +861,13 @@ export function areAppearanceConfigsEqual(a: AppearanceConfig, b: AppearanceConf
     && a.logoFgColor === b.logoFgColor
     && a.logoFontFamily === b.logoFontFamily
     && a.logoRadius === b.logoRadius
+    && a.notificationLayout === b.notificationLayout
+    && a.notificationWidth === b.notificationWidth
+    && a.notificationOpacity === b.notificationOpacity
+    && a.notificationAccentBar === b.notificationAccentBar
+    && a.notificationHighlightMentions === b.notificationHighlightMentions
+    && a.notificationShowAvatar === b.notificationShowAvatar
+    && a.notificationShowProgress === b.notificationShowProgress
+    && a.notificationAnimation === b.notificationAnimation
   );
 }

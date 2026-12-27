@@ -1,11 +1,13 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  CHECK_UPDATES_EVENT, LEAVE_VOICE_EVENT, SCREEN_SHARE_NOTICE_EVENT, SCREEN_SHARE_PREVIEW_EVENT,
-  TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT, UPDATE_PROGRESS_EVENT,
+  CHECK_UPDATES_EVENT, LEAVE_VOICE_EVENT, OPEN_NOTIFICATION_CHANNEL_EVENT,
+  SCREEN_SHARE_NOTICE_EVENT, SCREEN_SHARE_PREVIEW_EVENT, TOGGLE_DEAFEN_EVENT,
+  TOGGLE_MICROPHONE_EVENT, UPDATE_PROGRESS_EVENT,
 } from "../generated/protocol";
 import type {
-  AppIconPreference, AppIconShortcutRefresh, BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, ScreenShareNotice,
+  AppIconPreference, AppIconShortcutRefresh, BackgroundInfo, ChatNotificationPayload,
+  DesktopBootstrap, NativeError, NotificationChannelTarget, ProbeResult, ScreenShareNotice,
   ScreenSharePreview, ScreenShareSelectionInfo, SetupInfo, TrayVoice, UpdateCheckResult,
   UpdateProgress, VoiceShortcuts,
 } from "../generated/protocol";
@@ -46,7 +48,15 @@ export const pickScreenShare = (id: string) =>
   });
 export const startScreenShare = (id: string, token: string) => invoke<void>("start_screen_share", { id, token });
 export const stopScreenShare = (id: string) => invoke<void>("stop_screen_share", { id });
-export const notifyChatMessage = (channel: string, mention: boolean) => invoke<void>("notify_chat_message", { channel, mention });
+export const notifyChatMessage = (payload: ChatNotificationPayload) =>
+  invoke<void>("notify_chat_message", { payload });
+export const dismissNotifications = () => invoke<void>("dismiss_notifications");
+export const onOpenNotificationChannel = (listener: (target: NotificationChannelTarget) => void) =>
+  listen<NotificationChannelTarget>(
+    OPEN_NOTIFICATION_CHANNEL_EVENT,
+    (event) => listener(event.payload),
+    { target: { kind: "Webview", label: "main" } },
+  );
 export const appVersion = () => invoke<string>("app_version");
 export const checkUpdate = () => invoke<UpdateCheckResult>("check_update");
 export const downloadUpdate = (version: string) => invoke<void>("download_update", { version });

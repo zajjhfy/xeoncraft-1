@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { ScreenSharePickerTheme } from "../../generated/protocol";
+import type { NotificationTheme, ScreenSharePickerTheme } from "../../generated/protocol";
 import {
   adjustColorForContrast,
   resolveEffectivePalette,
@@ -748,4 +748,48 @@ export function buildScreenSharePickerTheme(
 export function getCurrentScreenSharePickerTheme(): ScreenSharePickerTheme {
   const { config, systemPrefersDark } = useAppearanceStore.getState();
   return buildScreenSharePickerTheme(config, systemPrefersDark);
+}
+
+export function buildNotificationTheme(
+  config: AppearanceConfig,
+  systemPrefersDark: boolean,
+  systemReducedMotion: boolean,
+): NotificationTheme {
+  const palette = resolveEffectivePalette(config, systemPrefersDark);
+  const radius = RADIUS_PRESET_MAP.get(config.radiusPreset) ?? RADIUS_PRESET_MAP.get("standard")!;
+  const reducedMotion = config.motionPreference === "reduced"
+    || (config.motionPreference === "system" && systemReducedMotion);
+  return {
+    dark: palette.colorScheme === "dark",
+    bg: palette.base.bg,
+    surface: palette.base.surface,
+    raised: palette.base.raised,
+    border: palette.base.border,
+    accent: palette.base.accent,
+    warning: palette.base.warning,
+    ink: palette.derived.ink,
+    text: palette.base.text,
+    body: palette.derived.body,
+    muted: palette.base.muted,
+    dim: palette.derived.dim,
+    font_family: config.fontFamily,
+    radius_card: radius.card,
+    radius_control: radius.control,
+    radius_badge: radius.badge,
+    avatar_shape: config.avatarShape,
+    layout: config.notificationLayout,
+    width: config.notificationWidth,
+    opacity: config.notificationOpacity,
+    accent_bar: config.notificationAccentBar,
+    highlight_mentions: config.notificationHighlightMentions,
+    show_avatar: config.notificationShowAvatar,
+    show_progress: config.notificationShowProgress,
+    animation: config.notificationAnimation,
+    reduced_motion: reducedMotion,
+  };
+}
+
+export function getCurrentNotificationTheme(): NotificationTheme {
+  const { config, systemPrefersDark, systemReducedMotion } = useAppearanceStore.getState();
+  return buildNotificationTheme(config, systemPrefersDark, systemReducedMotion);
 }

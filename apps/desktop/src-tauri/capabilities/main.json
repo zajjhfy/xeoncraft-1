@@ -15,6 +15,7 @@
     "allow-set-close-to-tray",
     "allow-set-tray-voice",
     "allow-notify-chat-message",
+    "allow-dismiss-notifications",
     "allow-get-app-icon",
     "allow-set-app-icon",
     "allow-refresh-app-icon-shortcuts",

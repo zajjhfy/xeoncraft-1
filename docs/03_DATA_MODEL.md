@@ -45,11 +45,13 @@ SQLite работает на локальном томе (WAL, `FOREIGN KEY`, `b
   - `xeoncraft.voice.participant-volumes.<server_id>` — персональная громкость участников
   - `xeoncraft.voice.shortcuts` — пользовательские хоткеи
   - `xeoncraft.sounds.volumes` — общая и индивидуальная громкость звуковых эффектов
+  - `xeoncraft.notifications.settings` — локальные настройки уведомлений (режим доставки `custom` \| `system`, глобальная фильтрация `all` \| `mentions_and_replies` \| `off`, показ из других каналов при фокусе, поведение DND `suppress_all` \| `mentions_and_replies`, скрытие текста сообщений, переключатель звука уведомлений, угол экрана, целевой монитор `primary` \| `app_window`, длительность показа `3–15` с, максимум видимых карточек `1–5`)
+  - `xeoncraft.notifications.channels.<server_id>` — локальные переопределения уведомлений по текстовым каналам (`all` \| `mentions_and_replies` \| `muted`; каналы в режиме `inherit` не сохраняются)
   - `xeoncraft.sidebarWidth` — ширина панели каналов (288–432 px)
   - `xeoncraft.settingsSection` — последняя вкладка, выбранная в списке настроек. Иконка рядом с профилем открывает её, а при отсутствии доступного сохранённого выбора открывает «Голос». Прямые переходы в «Профиль» и «Обновления» открывают соответствующие вкладки.
   - `lastNotifiedVersion` — последняя версия, для которой показано уведомление
   - `xeoncraft.lastSeenVersion` — версия клиента, до которой включительно просмотрены или пропущены заметки «Что нового». Общая для установки, независимо от аккаунта. При закрытии окна версия сохраняется в памяти WebView и по возможности в `localStorage`. При откате сохраняется старшая версия. Если значение повреждено или новых записей нет, текущая версия записывается без показа окна.
-  - `xeoncraft.appearance` — конфигурация внешнего вида (версия схемы `1`: тема, палитра, типографика, стиль сообщений, фон, анимации, шрифт и скругление логотипа)
+  - `xeoncraft.appearance` — конфигурация внешнего вида (версия схемы `1`: тема, палитра, типографика, стиль сообщений, фон, анимации, шрифт и скругление логотипа, а также стиль карточек уведомлений: `notificationLayout`, `notificationWidth`, `notificationOpacity`, `notificationAccentBar`, `notificationHighlightMentions`, `notificationShowAvatar`, `notificationShowProgress`, `notificationAnimation`)
   - `xeoncraft.appearance.presets` — пользовательские именованные пресеты оформления (до 50 штук)
   - `xeoncraft.theme` — устаревший ключ (`"contrast"` \| `"forest"`), автоматически мигрируется в `xeoncraft.appearance` при первом запуске
   - При отсутствии `xeoncraft.lastSeenVersion` клиент до запуска уведомлений проверяет наличие `lastNotifiedVersion`, `xeoncraft.appearance`, `xeoncraft.sidebarWidth`, `xeoncraft.sounds.volumes`, `xeoncraft.voice.*` или `xeoncraft.theme`. При наличии любого из этих ключей после входа показываются заметки только установленной версии. На чистой установке первый вход молча фиксирует версию.

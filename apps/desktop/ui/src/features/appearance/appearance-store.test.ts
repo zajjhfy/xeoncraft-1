@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_APPEARANCE_CONFIG } from "./appearance-model";
 import {
   applyAppearanceToDocument,
+  buildNotificationTheme,
   buildScreenSharePickerTheme,
   isSafeBlobUrl,
   type StyleTarget,
@@ -192,5 +193,65 @@ describe("appearance-store applyAppearanceToDocument", () => {
     expect(customTheme.selected).not.toBe(defaultTheme.selected);
     expect(customTheme.selected_border).not.toBe(defaultTheme.selected_border);
     expect(customTheme.ink).toMatch(/^#[0-9a-f]{6}$/i);
+  });
+
+  it("builds notification theme from appearance config and reduced motion state", () => {
+    const defaultTheme = buildNotificationTheme(DEFAULT_APPEARANCE_CONFIG, true, false);
+    expect(defaultTheme).toMatchObject({
+      dark: true,
+      bg: "#141916",
+      accent: "#d0f789",
+      font_family: "golos",
+      radius_card: 12,
+      radius_control: 8,
+      radius_badge: 6,
+      avatar_shape: "rounded",
+      layout: "standard",
+      width: 340,
+      opacity: 95,
+      accent_bar: true,
+      highlight_mentions: true,
+      show_avatar: true,
+      show_progress: true,
+      animation: "slide",
+      reduced_motion: false,
+    });
+
+    const customized = buildNotificationTheme(
+      {
+        ...DEFAULT_APPEARANCE_CONFIG,
+        themeMode: "system",
+        systemLightPresetId: "light-forest",
+        fontFamily: "jetbrains-mono",
+        avatarShape: "circle",
+        radiusPreset: "soft",
+        motionPreference: "system",
+        notificationLayout: "compact",
+        notificationWidth: 400,
+        notificationOpacity: 80,
+        notificationAccentBar: false,
+        notificationHighlightMentions: false,
+        notificationShowAvatar: false,
+        notificationShowProgress: false,
+        notificationAnimation: "fade",
+      },
+      false,
+      true,
+    );
+    expect(customized).toMatchObject({
+      dark: false,
+      font_family: "jetbrains-mono",
+      avatar_shape: "circle",
+      radius_card: 18,
+      layout: "compact",
+      width: 400,
+      opacity: 80,
+      accent_bar: false,
+      highlight_mentions: false,
+      show_avatar: false,
+      show_progress: false,
+      animation: "fade",
+      reduced_motion: true,
+    });
   });
 });
