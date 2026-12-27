@@ -2262,39 +2262,58 @@ button.chat-reply:hover { color: var(--server-text); }
   position: relative;
   overflow: hidden;
   width: 100%;
-  border: 1px solid color-mix(in srgb, var(--server-accent) 28%, var(--server-border));
+  border: 1px solid color-mix(in srgb, var(--server-accent) 42%, var(--server-border));
   border-radius: var(--radius-control);
-  background: linear-gradient(
-    125deg,
-    color-mix(in srgb, var(--server-accent) 18%, var(--server-surface)) 0%,
-    color-mix(in srgb, var(--server-accent) 36%, var(--server-surface)) 45%,
-    color-mix(in srgb, var(--server-accent-hover) 28%, var(--server-surface)) 70%,
-    color-mix(in srgb, var(--server-accent) 16%, var(--server-surface)) 100%
-  );
-  background-size: 220% 220%;
-  animation: chat-image-placeholder-shift 2.4s ease-in-out infinite;
+  background:
+    radial-gradient(
+      circle at 14% 16%,
+      color-mix(in srgb, var(--server-accent-hover) 95%, #ffffff) 0%,
+      transparent 54%
+    ),
+    linear-gradient(
+      135deg,
+      var(--server-accent) 0%,
+      color-mix(in srgb, var(--server-accent) 52%, var(--server-surface)) 54%,
+      color-mix(in srgb, var(--server-accent) 12%, var(--server-bg)) 100%
+    );
   color: var(--server-muted);
   font-size: 12px;
 }
-@keyframes chat-image-placeholder-shift {
-  0%, 100% { background-position: 0% 50%; }
-  50% { background-position: 100% 50%; }
+.chat-image[data-loading="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    110deg,
+    transparent 20%,
+    color-mix(in srgb, var(--server-accent-hover) 32%, rgba(255, 255, 255, 0.24)) 50%,
+    transparent 80%
+  );
+  transform: translateX(-100%);
+  animation: chat-image-placeholder-shimmer 1.8s ease-in-out infinite;
+}
+@keyframes chat-image-placeholder-shimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
 }
 .chat-image[data-error="true"] {
   min-height: 72px;
   border-color: var(--server-border);
   background: var(--server-surface);
-  animation: none;
 }
 .chat-image[data-loaded="true"] {
   border: 0;
   background: transparent;
-  animation: none;
+}
+.chat-image[data-loaded="true"]::after,
+.chat-image[data-error="true"]::after {
+  display: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .chat-image { animation: none; }
+  .chat-image[data-loading="true"]::after { animation: none; display: none; }
 }
-.chat-image img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.chat-image img { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; object-fit: contain; }
 .chat-image-dialog {
   position: fixed;
   inset: 0;

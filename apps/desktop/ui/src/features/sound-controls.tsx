@@ -8,7 +8,7 @@ import type { SoundEffect, SoundEffects } from "./sound-effects";
 export function SoundControls({ sounds }: { sounds: SoundEffects }) {
   const {
     volumes, outputVolume, storageError, customSounds, customSoundError, busyEffect,
-  } = useSyncExternalStore(sounds.subscribe, sounds.getSettings);
+  } = useSyncExternalStore(sounds.subscribe, sounds.getSettings, sounds.getSettings);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingEffectRef = useRef<SoundEffect | null>(null);
   const canResetVolumes = !isDefaultSoundVolumes(volumes);
@@ -129,24 +129,18 @@ export function SoundControls({ sounds }: { sounds: SoundEffects }) {
           </fieldset>
         ))}
       </div>
-      {(canResetCustom || canResetVolumes) && (
-        <div className="sound-reset-row">
-          {canResetCustom && (
-            <Button
-              variant="ghost"
-              disabled={busy}
-              onClick={() => { void sounds.resetAllCustomSounds(); }}
-            >
-              <RotateCcw size={14} aria-hidden="true" />Сбросить свои звуки
-            </Button>
-          )}
-          {canResetVolumes && (
-            <Button variant="ghost" onClick={sounds.resetVolumes}>
-              <RotateCcw size={14} aria-hidden="true" />Сбросить громкость
-            </Button>
-          )}
-        </div>
-      )}
+      <div className="sound-reset-row">
+        <Button
+          variant="ghost"
+          disabled={!canResetCustom || busy}
+          onClick={() => { void sounds.resetAllCustomSounds(); }}
+        >
+          <RotateCcw size={14} aria-hidden="true" />Сбросить все пользовательские звуки
+        </Button>
+        <Button variant="ghost" disabled={!canResetVolumes} onClick={sounds.resetVolumes}>
+          <RotateCcw size={14} aria-hidden="true" />Сбросить громкость
+        </Button>
+      </div>
       {customSoundError && <p className="error" role="alert">{customSoundError}</p>}
       {storageError && <p className="error" role="alert">Не удалось сохранить громкость звуков.</p>}
     </div>
