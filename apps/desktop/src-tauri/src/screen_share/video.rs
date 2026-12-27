@@ -1072,24 +1072,33 @@ impl FrameProcessor {
             .ok_or(CAPTURE_ERROR)?;
         let pixels = unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), byte_len) };
 
-        let mut yuv = I420Buffer::new(dst_width, dst_height);
-        let (stride_y, stride_u, stride_v) = yuv.strides();
-        let (y, u, v) = yuv.data_mut();
-        // libyuv's ARGB naming refers to register order. BGRA bytes are ARGB on Windows.
-        argb_to_i420(
+        Ok(Some(bgra_to_i420(
             pixels,
             mapped.RowPitch,
-            y,
-            stride_y,
-            u,
-            stride_u,
-            v,
-            stride_v,
-            dst_width as i32,
-            dst_height as i32,
-        );
-        Ok(Some(yuv))
+            dst_width,
+            dst_height,
+        )))
     }
+}
+
+pub(super) fn bgra_to_i420(pixels: &[u8], stride: u32, width: u32, height: u32) -> I420Buffer {
+    let mut yuv = I420Buffer::new(width, height);
+    let (stride_y, stride_u, stride_v) = yuv.strides();
+    let (y, u, v) = yuv.data_mut();
+    // libyuv names ARGB in register order. Windows stores these pixels as BGRA bytes.
+    argb_to_i420(
+        pixels,
+        stride,
+        y,
+        stride_y,
+        u,
+        stride_u,
+        v,
+        stride_v,
+        width as i32,
+        height as i32,
+    );
+    yuv
 }
 
 #[cfg(test)]

@@ -31,6 +31,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 keyring = { version = "3.6.3", features = ["windows-native"] }
 livekit = { version = "=0.15.0", features = ["native-tls"] }
 windows = { version = "0.62.2", features = [
+    "Foundation_Metadata",
     "Graphics_Capture",
     "Security_Authorization_AppCapabilityAccess",
     "Win32_Foundation",
