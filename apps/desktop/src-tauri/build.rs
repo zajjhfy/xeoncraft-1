@@ -23,6 +23,7 @@ fn main() {
             "set_app_icon",
             "system_idle",
             "save_chat_image",
+            "save_theme_json",
             "app_version",
             "check_update",
             "download_update",

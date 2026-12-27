@@ -19,6 +19,7 @@
     "allow-set-app-icon",
     "allow-system-idle",
     "allow-save-chat-image",
+    "allow-save-theme-json",
     "allow-app-version",
     "allow-check-update",
     "allow-download-update",

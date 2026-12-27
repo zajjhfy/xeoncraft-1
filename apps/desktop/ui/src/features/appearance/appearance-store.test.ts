@@ -41,6 +41,8 @@ describe("appearance-store applyAppearanceToDocument", () => {
         fontFamily: "inter",
         radiusPreset: "soft",
         avatarShape: "circle",
+        logoFontFamily: "nunito",
+        logoRadius: 5,
         messageStyle: "cards",
         chatWidth: "comfortable",
         groupedTimestamps: "always",
@@ -75,6 +77,8 @@ describe("appearance-store applyAppearanceToDocument", () => {
     expect(target.props.get("--chat-font-size")).toBe("17px");
     expect(target.props.get("--radius-card")).toBe("18px");
     expect(target.props.get("--app-font-family")).toContain("Inter Variable");
+    expect(target.props.get("--server-logo-font")).toContain("Nunito Variable");
+    expect(target.props.get("--server-logo-radius")).toBe("5%");
     expect(target.props.has("--appearance-wallpaper-url")).toBe(false);
   });
 

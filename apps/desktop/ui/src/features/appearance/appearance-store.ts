@@ -133,6 +133,9 @@ export function applyAppearanceToDocument(
       : palette.derived.ink;
   style.setProperty("--server-logo-bg", logoBg);
   style.setProperty("--server-logo-fg", logoFg);
+  style.setProperty("--server-logo-radius", `${config.logoRadius}%`);
+  const logoFont = FONT_FAMILY_MAP.get(config.logoFontFamily);
+  style.setProperty("--server-logo-font", logoFont?.stack ?? null);
 
   style.setProperty("--radius-badge", `${radius.badge}px`);
   style.setProperty("--radius-control", `${radius.control}px`);

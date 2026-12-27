@@ -32,7 +32,7 @@ export function AppearancePreview() {
       <div className="appearance-preview-sidebar" aria-hidden="true">
         <div className="appearance-preview-brand">
           <ServerLogo size={18} />
-          <span>xeoncraft</span>
+          <span className="server-wordmark">xeoncraft</span>
         </div>
         <div className="appearance-preview-channels">
           <div className="appearance-preview-channel" data-active="true">

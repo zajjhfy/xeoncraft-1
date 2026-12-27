@@ -60,6 +60,7 @@ export type LogoMode = "accent" | "classic" | "custom-color" | "image";
 
 export const DEFAULT_LOGO_BG = "#d0f789";
 export const DEFAULT_LOGO_FG = "#172112";
+export const MAX_LOGO_RADIUS = 50;
 
 export type AppearanceSectionId = "colors" | "typography" | "background" | "presets";
 
@@ -436,6 +437,8 @@ export interface AppearanceConfig {
   logoMode: LogoMode;
   logoBgColor: string;
   logoFgColor: string;
+  logoFontFamily: FontFamilyId;
+  logoRadius: number;
 }
 
 export interface UserAppearancePreset {
@@ -474,6 +477,8 @@ export const DEFAULT_APPEARANCE_CONFIG: AppearanceConfig = {
   logoMode: "accent",
   logoBgColor: DEFAULT_LOGO_BG,
   logoFgColor: DEFAULT_LOGO_FG,
+  logoFontFamily: "golos",
+  logoRadius: 26,
 };
 
 const VALID_THEME_MODES = new Set<ThemeMode>(["manual", "system"]);
@@ -642,6 +647,8 @@ export function normalizeAppearanceConfig(raw: unknown): AppearanceConfig {
     logoMode: pickEnum(source.logoMode, VALID_LOGO_MODES, defaults.logoMode),
     logoBgColor: normalizeHexColor(source.logoBgColor) ?? defaults.logoBgColor,
     logoFgColor: normalizeHexColor(source.logoFgColor) ?? defaults.logoFgColor,
+    logoFontFamily: pickEnum(source.logoFontFamily, VALID_FONT_IDS, defaults.logoFontFamily),
+    logoRadius: clampSteppedNumber(source.logoRadius, 0, MAX_LOGO_RADIUS, 1, defaults.logoRadius),
   };
 }
 
@@ -712,6 +719,8 @@ export function resetAppearanceSection(
         logoMode: defaults.logoMode,
         logoBgColor: defaults.logoBgColor,
         logoFgColor: defaults.logoFgColor,
+        logoFontFamily: defaults.logoFontFamily,
+        logoRadius: defaults.logoRadius,
       };
     case "typography":
       return {
@@ -774,5 +783,7 @@ export function areAppearanceConfigsEqual(a: AppearanceConfig, b: AppearanceConf
     && a.logoMode === b.logoMode
     && a.logoBgColor === b.logoBgColor
     && a.logoFgColor === b.logoFgColor
+    && a.logoFontFamily === b.logoFontFamily
+    && a.logoRadius === b.logoRadius
   );
 }

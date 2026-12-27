@@ -25,6 +25,8 @@ describe("appearance-codec", () => {
       logoMode: "custom-color" as const,
       logoBgColor: "#1e293b",
       logoFgColor: "#7dd3fc",
+      logoFontFamily: "nunito" as const,
+      logoRadius: 40,
     };
 
     const { code, strippedWallpaper, strippedLogo } = encodeThemeCode(custom);
@@ -44,6 +46,8 @@ describe("appearance-codec", () => {
       ...DEFAULT_APPEARANCE_CONFIG,
       backgroundType: "image" as const,
       logoMode: "image" as const,
+      logoFontFamily: "inter" as const,
+      logoRadius: 8,
     };
     const codeResult = encodeThemeCode(withImages);
     expect(codeResult.strippedWallpaper).toBe(true);
@@ -61,6 +65,8 @@ describe("appearance-codec", () => {
       expect(imported.name).toBe("Моя тема");
       expect(imported.config.backgroundType).toBe("theme");
       expect(imported.config.logoMode).toBe("accent");
+      expect(imported.config.logoFontFamily).toBe("inter");
+      expect(imported.config.logoRadius).toBe(8);
     }
   });
 
@@ -82,6 +88,8 @@ describe("appearance-codec", () => {
       config: {
         presetId: "amber",
         uiScale: 999,
+        logoFontFamily: "original",
+        logoRadius: 100,
         evilField: "javascript:alert(1)",
         customColors: { accent: "red", bg: "#010203" },
       },
@@ -91,6 +99,8 @@ describe("appearance-codec", () => {
     if (result.ok) {
       expect(result.config.presetId).toBe("amber");
       expect(result.config.uiScale).toBe(125);
+      expect(result.config.logoRadius).toBe(50);
+      expect(result.config.logoFontFamily).toBe("golos");
       expect(result.config.customColors).toEqual({ bg: "#010203" });
       expect("evilField" in result.config).toBe(false);
     }

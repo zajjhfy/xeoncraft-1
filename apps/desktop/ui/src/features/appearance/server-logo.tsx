@@ -15,7 +15,7 @@ export function ServerLogo({ size = 38, className }: { size?: number; className?
         <img className="server-logo-img" src={logoUrl} alt="" />
       ) : (
         <svg className="server-logo-svg" viewBox="0 0 38 38" fill="none" aria-hidden="true">
-          <rect width="38" height="38" rx="10" fill="var(--server-logo-bg, var(--server-accent))" />
+          <rect width="38" height="38" fill="var(--server-logo-bg, var(--server-accent))" />
           <path
             transform="translate(9.031 9.031)"
             d="M0 0L5.438 0L5.438 3.625L9.063 3.625L9.063 7.25L12.688 7.25L12.688 10.875L16.313 10.875L16.313 14.5L19.938 14.5L19.938 19.938L14.5 19.938L14.5 16.313L10.875 16.313L10.875 12.688L7.25 12.688L7.25 9.063L3.625 9.063L3.625 5.438L0 5.438L0 0Z"

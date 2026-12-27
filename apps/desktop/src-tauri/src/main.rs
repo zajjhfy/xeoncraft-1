@@ -3,8 +3,8 @@
 mod app_icon;
 mod background;
 mod desktop;
+mod file_save;
 mod idle;
-mod image_download;
 mod probe;
 mod profile;
 #[cfg(windows)]

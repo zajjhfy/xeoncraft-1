@@ -16,7 +16,7 @@ import type { KeyboardEvent } from "react";
 import { Button } from "../../components/ui/button";
 import { showToast } from "../../components/ui/toast";
 import type { AppIconId, AppIconPreference } from "../../generated/protocol";
-import { getAppIcon, nativeMessage, setAppIcon } from "../../native/desktop";
+import { getAppIcon, nativeMessage, saveThemeJson, setAppIcon } from "../../native/desktop";
 import { APP_ICON_PRESETS, AppIconGlyph, resolveCustomAppIconColors } from "./app-icon-presets";
 import { decodeThemeCode, encodeThemeCode, exportThemeJson, importThemeJson } from "./appearance-codec";
 import { pickContrastingInk, resolveEffectivePalette } from "./appearance-color";
@@ -36,6 +36,7 @@ import {
   MAX_BACKGROUND_DIM,
   MAX_CHAT_FONT_SIZE,
   MAX_GLASS_OPACITY,
+  MAX_LOGO_RADIUS,
   MAX_PRESET_NAME_LENGTH,
   MAX_UI_SCALE,
   MIN_BACKGROUND_BLUR,
@@ -50,6 +51,7 @@ import {
   UI_SCALE_STEP,
   type AppearanceSectionId,
   type DarkPresetId,
+  type FontFamilyId,
   type LightPresetId,
   type ThemePaletteTokens,
 } from "./appearance-model";
@@ -501,6 +503,33 @@ function ColorsTab() {
               Своё фото
             </button>
           </div>
+
+          <label className="field">
+            Шрифт логотипа сервера
+            <div className="select-wrap">
+              <select
+                value={config.logoFontFamily}
+                onChange={(event) => updateConfig({ logoFontFamily: event.currentTarget.value as FontFamilyId })}
+              >
+                {FONT_FAMILIES.map((font) => (
+                  <option key={font.id} value={font.id}>{font.name}</option>
+                ))}
+              </select>
+              <ChevronDown className="select-chevron" size={16} aria-hidden="true" />
+            </div>
+          </label>
+
+          <label className="volume-control">
+            <span>Скругление углов логотипа сервера</span>
+            <output>{config.logoRadius}%</output>
+            <input
+              type="range"
+              min={0}
+              max={MAX_LOGO_RADIUS}
+              value={config.logoRadius}
+              onChange={(event) => updateConfig({ logoRadius: event.currentTarget.valueAsNumber })}
+            />
+          </label>
 
           {config.logoMode === "custom-color" && (
             <div className="appearance-logo-colors">
@@ -1357,6 +1386,7 @@ function PresetsTab() {
   const [importCode, setImportCode] = useState("");
   const [codecError, setCodecError] = useState("");
   const [codecNotice, setCodecNotice] = useState("");
+  const [exportingJson, setExportingJson] = useState(false);
 
   function handleSavePreset() {
     const saved = saveUserPreset(presetName);
@@ -1397,22 +1427,32 @@ function PresetsTab() {
     showToast("Тема применена");
   }
 
-  function handleExportJson() {
+  async function handleExportJson() {
     setCodecError("");
     setCodecNotice("");
-    const { json, strippedWallpaper, strippedLogo } = exportThemeJson(config);
-    const blob = new Blob([json], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "xeoncraft-theme.json";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    showToast("Файл темы сохранён");
-    if (strippedWallpaper || strippedLogo) {
-      setCodecNotice("Локальные файлы обоев и логотипа не включаются в JSON-файл.");
+    setExportingJson(true);
+    try {
+      const { json, strippedWallpaper, strippedLogo } = exportThemeJson(config);
+      if (isTauri()) {
+        if (!await saveThemeJson(json)) return;
+        showToast("Файл темы сохранён");
+      } else {
+        const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "xeoncraft-theme.json";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+      }
+      if (strippedWallpaper || strippedLogo) {
+        setCodecNotice("Локальные файлы обоев и логотипа не включаются в JSON-файл.");
+      }
+    } catch {
+      setCodecError("Не удалось сохранить файл темы.");
+    } finally {
+      setExportingJson(false);
     }
   }
 
@@ -1579,7 +1619,7 @@ function PresetsTab() {
               <Copy size={14} aria-hidden="true" />
               Копировать код темы
             </Button>
-            <Button variant="ghost" onClick={handleExportJson}>
+            <Button variant="ghost" onClick={() => { void handleExportJson(); }} disabled={exportingJson}>
               <Download size={14} aria-hidden="true" />
               Экспорт JSON
             </Button>

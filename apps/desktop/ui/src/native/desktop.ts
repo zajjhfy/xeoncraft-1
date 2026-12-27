@@ -24,6 +24,8 @@ export const saveChatImage = async (id: string, blob: Blob) =>
   invoke<boolean>("save_chat_image", await blob.arrayBuffer(), {
     headers: { "x-image-id": id, "x-image-type": blob.type },
   });
+export const saveThemeJson = (json: string) =>
+  invoke<boolean>("save_theme_json", new TextEncoder().encode(json));
 export const rememberSession = (token: string) => invoke<void>("remember_session", { token });
 export const forgetSession = () => invoke<void>("forget_session");
 export const switchServer = () => invoke<void>("switch_server");

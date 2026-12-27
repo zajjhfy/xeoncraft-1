@@ -605,7 +605,7 @@ function ChannelWorkspace({
         <details ref={serverMenu} className="server-menu">
           <summary aria-label="Меню сервера">
             <ServerLogo size={38} />
-            <strong>xeoncraft</strong>
+            <strong className="server-wordmark">xeoncraft</strong>
             <ChevronDown size={15} aria-hidden="true" />
           </summary>
           <div className="server-menu-actions">

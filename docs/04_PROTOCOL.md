@@ -114,7 +114,7 @@ LiveKit отправляет подписанные события на внут
 
 Зарегистрированные команды ([build.rs](../apps/desktop/src-tauri/build.rs), типы в [native.rs](../crates/protocol/src/native.rs)):
 - WebView `setup`: `setup_info`, `probe_server`, `activate_server`, `cancel_switch`, `app_version`, `check_update`, `download_update`, `install_update`.
-- WebView `main`: `desktop_bootstrap`, `set_devtools`, `open_devtools`, `open_chat_link`, `remember_session`, `forget_session`, `switch_server`, `background_info`, `set_voice_shortcuts`, `set_close_to_tray`, `set_tray_voice`, `notify_chat_message`, `system_idle`, `save_chat_image`, `app_version`, `check_update`, `download_update`, `install_update`.
+- WebView `main`: `desktop_bootstrap`, `set_devtools`, `open_devtools`, `open_chat_link`, `remember_session`, `forget_session`, `switch_server`, `background_info`, `set_voice_shortcuts`, `set_close_to_tray`, `set_tray_voice`, `notify_chat_message`, `system_idle`, `save_chat_image`, `save_theme_json`, `app_version`, `check_update`, `download_update`, `install_update`.
 - WebView `main`, Windows: `pick_screen_share({ id })` открывает нативную панель и возвращает `ScreenShareSelectionInfo { title, quality, has_audio } | null`. `start_screen_share({ id, token })` использует сохранённый в Rust выбор и JWT экрана, ожидание завершается вместе с публикацией. `stop_screen_share({ id })` отменяет выбор или закрывает публикацию. Идентификатор относится к одной попытке запуска. Сырые пиксели, системные дескрипторы и PCM не проходят через IPC; только сжатые мини-превью `≤ 320×180` JPEG (≤ 64 КиБ) передаются событием `xeoncraft://screen-share-preview`.
 
 - События Tauri → WebView: `xeoncraft://toggle-microphone`, `xeoncraft://toggle-deafen`, `xeoncraft://leave-voice`, `xeoncraft://check-updates`, `xeoncraft://update-progress`, `xeoncraft://screen-share-notice` (`ScreenShareNotice { id, message, audio_stopped? }`), `xeoncraft://screen-share-preview` (`ScreenSharePreview { id, mime, data_base64 }`).
@@ -122,6 +122,8 @@ LiveKit отправляет подписанные события на внут
 Команда `open_chat_link({ url })` передаёт системному браузеру адрес HTTP(S) с хостом и без логина или пароля. Навигация WebView остаётся локальной.
 
 Команда `save_chat_image` доступна WebView `main`. Она принимает исходные байты изображения с заголовками `x-image-id` и `x-image-type` и каждый раз открывает системный диалог сохранения. Возвращает `true` после записи, `false` при отмене. Папка запоминается только после успешной записи.
+
+Команда `save_theme_json` принимает байты JSON-объекта размером до 64 КиБ и открывает системный диалог сохранения. Возвращает `true` после записи в выбранный файл и `false` при отмене. Папка сохраняется в `theme-export-directory.json` в каталоге конфигурации приложения после успешной записи. Если папка недоступна, диалог открывается в «Загрузках» или использует системную папку по умолчанию.
 
 `background_info` возвращает доступность трея и сохранённый флаг `close_to_tray`. Команда `set_close_to_tray({ enabled })` сохраняет флаг. `set_tray_voice({ state })` принимает `{ muted, deafened }` во время голосового соединения и `null` в остальных состояниях. Событие `xeoncraft://check-updates` открывает вкладку «Обновления» в настройках текущего WebView и запускает проверку.
 
