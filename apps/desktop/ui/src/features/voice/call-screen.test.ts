@@ -247,6 +247,60 @@ describe("VoiceCallScreen stream viewing", () => {
     expect(html).toContain('<span class="voice-tile-self">Вы</span>');
     expect(html).not.toContain('class="voice-tile-name truncate"');
   });
+
+  it("renders activity grid cards, dock button, and focuses activity in Stage mutually exclusively with streams", () => {
+    const call = new VoiceCall({ origin: "https://server.example", server_id: "fixture" }, "test", vi.fn());
+    const activity = {
+      id: "act-chess-1",
+      channel_id: "voice",
+      kind: "chess" as const,
+      phase: "lobby" as const,
+      created_by: self.id,
+      created_at: "2026-12-28T00:00:00Z",
+      player_ids: [self.id],
+      max_players: 2,
+      spectator_count: 1,
+      revision: 1,
+      meta: "Blitz 3+0",
+    };
+    const commonProps = {
+      channel: { id: "voice", slug: "voice", name: "Голос", kind: "voice" as const, position: 0 },
+      voice: {
+        call, stale: false, snapshot: undefined,
+        callView: {
+          ...call.getView(), phase: "connected" as const, screenShares: [{ ...stream, viewing: true, track }],
+          screenSharingUserIds: new Set([peer.id]),
+          roomParticipants: [{
+            userId: peer.id, screenSharing: true, microphoneMuted: false,
+            deafened: false, speaking: false, isLocal: false,
+          }],
+        },
+      },
+      self, members: new Map([[self.id, self], [peer.id, peer]]), disabled: false, toolbar: null,
+      activities: [activity],
+      onOpenLauncher: vi.fn(),
+      setFocusedStreamId: vi.fn(), setFocusedActivityId: vi.fn(),
+      openProfile: vi.fn(), closeProfile: vi.fn(),
+    };
+
+    const grid = renderToStaticMarkup(createElement(VoiceCallScreen, {
+      ...commonProps,
+      focusedStreamId: null,
+      focusedActivityId: null,
+    }));
+    expect(grid).toContain("voice-activities-grid");
+    expect(grid).toContain("Шахматы");
+    expect(grid).toContain('aria-label="Активности"');
+
+    const stage = renderToStaticMarkup(createElement(VoiceCallScreen, {
+      ...commonProps,
+      focusedStreamId: stream.id,
+      focusedActivityId: activity.id,
+    }));
+    expect(stage).toContain("activity-stage");
+    expect(stage).toContain("Подключаемся к активности…");
+    expect(stage).not.toContain("voice-stage-video");
+  });
 });
 
 describe("attachSingleScreenTrack", () => {

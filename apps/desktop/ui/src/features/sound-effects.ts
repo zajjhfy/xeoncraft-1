@@ -1,3 +1,9 @@
+import chessCaptureSound from "../assets/sounds/chess_capture.wav?no-inline";
+import chessCastleSound from "../assets/sounds/chess_castle.wav?no-inline";
+import chessCheckSound from "../assets/sounds/chess_check.wav?no-inline";
+import chessGameEndSound from "../assets/sounds/chess_game_end.wav?no-inline";
+import chessGameStartSound from "../assets/sounds/chess_game_start.wav?no-inline";
+import chessMoveSound from "../assets/sounds/chess_move.wav?no-inline";
 import deafenSound from "../assets/sounds/discord_deafen.mp3?no-inline";
 import microMuteSound from "../assets/sounds/discord_micro_mute.mp3?no-inline";
 import microUnmuteSound from "../assets/sounds/discord_micro_unmute.mp3?no-inline";
@@ -30,7 +36,13 @@ export type SoundEffect =
   | "stream_stop"
   | "stream_viewer_join"
   | "stream_viewer_leave"
-  | "notification";
+  | "notification"
+  | "chess_move"
+  | "chess_capture"
+  | "chess_check"
+  | "chess_castle"
+  | "chess_game_start"
+  | "chess_game_end";
 
 export type SoundVolumes = {
   master: number;
@@ -92,11 +104,17 @@ export const SOUND_EFFECT_URLS: Readonly<Record<SoundEffect, string>> = {
   stream_viewer_join: streamViewerJoinSound,
   stream_viewer_leave: streamViewerLeaveSound,
   notification: notificationSound,
+  chess_move: chessMoveSound,
+  chess_capture: chessCaptureSound,
+  chess_check: chessCheckSound,
+  chess_castle: chessCastleSound,
+  chess_game_start: chessGameStartSound,
+  chess_game_end: chessGameEndSound,
 };
 
 export type SoundEffectItem = { effect: SoundEffect; label: string };
 export type SoundEffectCategory = {
-  id: "devices" | "voice_channel" | "screen_share" | "notifications";
+  id: "devices" | "voice_channel" | "screen_share" | "notifications" | "activities";
   title: string;
   items: readonly SoundEffectItem[];
 };
@@ -138,6 +156,18 @@ export const SOUND_EFFECT_CATEGORIES: readonly SoundEffectCategory[] = [
       { effect: "notification", label: "Уведомление о сообщении" },
     ],
   },
+  {
+    id: "activities",
+    title: "Активности",
+    items: [
+      { effect: "chess_move", label: "Шахматы: ход" },
+      { effect: "chess_capture", label: "Шахматы: взятие" },
+      { effect: "chess_castle", label: "Шахматы: рокировка" },
+      { effect: "chess_check", label: "Шахматы: шах" },
+      { effect: "chess_game_start", label: "Шахматы: начало партии" },
+      { effect: "chess_game_end", label: "Шахматы: конец партии" },
+    ],
+  },
 ];
 
 export const SOUND_EFFECT_ITEMS: readonly SoundEffectItem[] = SOUND_EFFECT_CATEGORIES.flatMap(
@@ -167,6 +197,12 @@ export function defaultSoundVolumes(): SoundVolumes {
       stream_viewer_join: 100,
       stream_viewer_leave: 100,
       notification: 100,
+      chess_move: 100,
+      chess_capture: 100,
+      chess_check: 100,
+      chess_castle: 100,
+      chess_game_start: 100,
+      chess_game_end: 100,
     },
   };
 }

@@ -129,6 +129,10 @@ impl TestServer {
         .await;
         assert!(matches!(event(&mut socket).await, ServerFrame::Ready));
         let online_users = presence(&mut socket).await;
+        assert!(matches!(
+            event(&mut socket).await,
+            ServerFrame::ActivitySnapshot { .. }
+        ));
         (socket, online_users)
     }
 
@@ -223,7 +227,7 @@ async fn presence_frame(socket: &mut Socket) -> ServerFrame {
     loop {
         match event(socket).await {
             snapshot @ ServerFrame::PresenceSnapshot { .. } => return snapshot,
-            ServerFrame::MemberUpdated { .. } => {}
+            ServerFrame::MemberUpdated { .. } | ServerFrame::ActivitySnapshot { .. } => {}
             _ => panic!("expected presence snapshot"),
         }
     }
@@ -974,6 +978,10 @@ async fn pre_auth_websocket_per_ip_cap_isolates_attackers_and_releases_on_auth()
         .await;
         assert!(matches!(event(&mut socket).await, ServerFrame::Ready));
         let _ = presence(&mut socket).await;
+        assert!(matches!(
+            event(&mut socket).await,
+            ServerFrame::ActivitySnapshot { .. }
+        ));
         legit_sockets.push(socket);
     }
     assert_eq!(legit_sockets.len(), MAX_PRE_AUTH_PER_IP + 1);

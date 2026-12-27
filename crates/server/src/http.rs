@@ -1,6 +1,6 @@
 use crate::{
-    Database, auth, channels, config::Config, message_images, messages, profiles, read_states,
-    realtime::Realtime, voice::Voice,
+    Database, activities::ActivityManager, auth, channels, config::Config, message_images,
+    messages, profiles, read_states, realtime::Realtime, voice::Voice,
 };
 use axum::{
     Json, Router,
@@ -50,6 +50,7 @@ const MAX_RATE_BUCKETS: usize = 4096;
 const PROFILE_BODY_TIMEOUT: Duration = Duration::from_secs(30);
 const SEND_MESSAGE_BODY_TIMEOUT: Duration = Duration::from_secs(120);
 
+mod activities;
 mod admin;
 #[cfg(test)]
 mod tests;
@@ -62,6 +63,7 @@ struct AppState {
     limiter: Arc<RedeemLimiter>,
     realtime: Realtime,
     voice: Option<Voice>,
+    activities: ActivityManager,
 }
 
 pub async fn router(db: Database, config: &Config) -> anyhow::Result<Router> {
@@ -73,8 +75,17 @@ pub async fn router_with_voice(
     config: &Config,
     voice: Voice,
 ) -> anyhow::Result<Router> {
+    router_with_voice_and_activities(db, config, voice, ActivityManager::default()).await
+}
+
+pub(crate) async fn router_with_voice_and_activities(
+    db: Database,
+    config: &Config,
+    voice: Voice,
+    activities: ActivityManager,
+) -> anyhow::Result<Router> {
     let realtime = Realtime::with_voice(voice.observe(db.read_pool.clone()));
-    build_router(db, config, realtime, Some(voice)).await
+    build_router(db, config, realtime, Some(voice), activities).await
 }
 
 async fn router_with_realtime(
@@ -82,7 +93,7 @@ async fn router_with_realtime(
     config: &Config,
     realtime: Realtime,
 ) -> anyhow::Result<Router> {
-    build_router(db, config, realtime, None).await
+    build_router(db, config, realtime, None, ActivityManager::default()).await
 }
 
 async fn build_router(
@@ -90,9 +101,28 @@ async fn build_router(
     config: &Config,
     realtime: Realtime,
     voice: Option<Voice>,
+    activities: ActivityManager,
 ) -> anyhow::Result<Router> {
     realtime.observe_profiles(db.read_pool.clone()).await?;
     realtime.observe_typing();
+    realtime.set_activity_summaries(activities.list());
+    activities.spawn_ticker(realtime.clone());
+    if let Some(voice) = &voice {
+        let mut presence_rx = voice.observe_presence();
+        let manager = activities.clone();
+        let rt = realtime.clone();
+        tokio::spawn(async move {
+            loop {
+                if presence_rx.changed().await.is_err() {
+                    break;
+                }
+                let update = presence_rx.borrow_and_update().clone();
+                if let Some(update) = update {
+                    manager.sync_voice_presence(update, &rt);
+                }
+            }
+        });
+    }
     let state = AppState {
         db: Arc::new(db),
         allowed_origins: config.allowed_origins.clone().into(),
@@ -103,6 +133,7 @@ async fn build_router(
         }),
         realtime,
         voice,
+        activities,
     };
     let application = Router::new()
         .route(
@@ -164,6 +195,27 @@ async fn build_router(
         .route(
             "/api/v1/channels/{channel_id}/screen-share/watching",
             post(set_screen_share_watching).layer(DefaultBodyLimit::max(2048)),
+        )
+        .route("/api/v1/activities", get(activities::list))
+        .route(
+            "/api/v1/channels/{channel_id}/activities",
+            post(activities::create).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/v1/activities/{activity_id}",
+            get(activities::get).delete(activities::delete),
+        )
+        .route(
+            "/api/v1/activities/{activity_id}/join",
+            post(activities::join).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/api/v1/activities/{activity_id}/leave",
+            post(activities::leave),
+        )
+        .route(
+            "/api/v1/activities/{activity_id}/action",
+            post(activities::action).layer(DefaultBodyLimit::max(4096)),
         )
         .route(
             "/api/v1/channels/{channel_id}/messages",
@@ -525,10 +577,11 @@ async fn delete_channel(
     let Path(channel_id) = path.map_err(|_| ApiFailure::invalid_request())?;
     let channel = channels::delete(&state.db.pool, &state.db.media_dir, token, channel_id).await?;
     state.realtime.channel_deleted(channel.id);
-    if channel.kind == ChannelKind::Voice
-        && let Some(voice) = &state.voice
-    {
-        voice.close_room(channel.id);
+    if channel.kind == ChannelKind::Voice {
+        state.activities.close_channel(channel.id, &state.realtime);
+        if let Some(voice) = &state.voice {
+            voice.close_room(channel.id);
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -537,11 +590,30 @@ async fn logout(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiFailure> {
-    if let Some(session_id) = auth::logout_session(&state.db.pool, bearer(&headers)?)
+    let token = bearer(&headers)?;
+    let owner_id = auth::active_session(&state.db.read_pool, token)
+        .await
+        .map_err(ApiFailure::internal)?
+        .map(|(_, user)| user.id);
+    if let Some(session_id) = auth::logout_session(&state.db.pool, token)
         .await
         .map_err(ApiFailure::internal)?
     {
         state.realtime.revoked(vec![session_id]);
+        state.activities.evict_session(session_id, &state.realtime);
+        if let Some(user_id) = owner_id {
+            let has_other_session = auth::sessions(&state.db.read_pool, user_id)
+                .await
+                .map(|rows| {
+                    let now = crate::now_ms();
+                    rows.iter()
+                        .any(|r| r.revoked_at.is_none() && r.expires_at > now)
+                })
+                .unwrap_or(false);
+            if !has_other_session {
+                state.activities.evict_user(user_id, &state.realtime);
+            }
+        }
         if let Some(voice) = &state.voice {
             voice.evict_session(state.db.read_pool.clone(), session_id);
         }

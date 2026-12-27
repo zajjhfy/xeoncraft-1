@@ -1,12 +1,15 @@
 import {
-  AudioLines, Check, ChevronDown, ChevronUp, Headphones, HeadphoneOff, Mic, MicOff,
+  AudioLines, Check, ChevronDown, ChevronUp, Eye, Gamepad2, Headphones, HeadphoneOff, Mic, MicOff,
   PhoneOff, Plus, Rss, ScreenShare, ScreenShareOff, Settings, Volume2,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatConnection } from "../../api/realtime";
 import { Button } from "../../components/ui/button";
-import type { Channel, MemberSummary, ServerProfile, TrayVoice, User, VoiceScreenShare, VoiceSnapshot } from "../../generated/protocol";
+import type {
+  ActivitySummary, Channel, MemberSummary, ServerProfile, TrayVoice, User, VoiceScreenShare, VoiceSnapshot,
+} from "../../generated/protocol";
 import { onLeaveVoice, onToggleDeafen, onToggleMicrophone, setTrayVoice } from "../../native/desktop";
+import { ACTIVITY_REGISTRY, activityPhaseText } from "../activities/registry";
 import type { OpenProfile } from "../profile-dialog";
 import { ServerAvatar } from "../server-avatar";
 import { useSession } from "../session";
@@ -174,6 +177,7 @@ export function canAdjustParticipantVolume({
 export function VoiceChannels({
   channels, voice, profile, token, members, selfId, viewingCall, onOpenCallScreen,
   focusedStreamId, setFocusedStreamId, onJoinAndWatch, hoverSuppressed = false,
+  activities = [], onOpenActivity, onJoinAndOpenActivity,
   openProfile, closeProfile, profileAnchor, disabled, onCreate, onEdit,
 }: {
   channels: Channel[];
@@ -188,6 +192,9 @@ export function VoiceChannels({
   setFocusedStreamId: (id: string | null) => void;
   onJoinAndWatch: (channelId: string, userId: string) => void;
   hoverSuppressed?: boolean;
+  activities?: readonly ActivitySummary[];
+  onOpenActivity?: (activityId: string) => void;
+  onJoinAndOpenActivity?: (channelId: string, activityId: string) => void;
   openProfile: OpenProfile;
   closeProfile: () => void;
   profileAnchor?: HTMLButtonElement;
@@ -448,6 +455,51 @@ export function VoiceChannels({
                       })}
                     </ul>
                   )}
+                  {(() => {
+                    const channelActivities = activities.filter((item) => item.channel_id === id);
+                    if (channelActivities.length === 0) return null;
+                    return (
+                      <ul className="voice-activities-list" aria-label={`Активности канала ${name}`}>
+                        {channelActivities.map((item) => {
+                          const def = ACTIVITY_REGISTRY[item.kind];
+                          const Icon = def.Icon;
+                          return (
+                            <li key={item.id}>
+                              <button
+                                type="button"
+                                className="voice-activity-item"
+                                disabled={disabled}
+                                title={isCurrent
+                                  ? `Открыть «${def.name}»`
+                                  : `Присоединиться к «${name}» и открыть «${def.name}»`}
+                                onClick={() => {
+                                  hoverController.closeImmediately();
+                                  closeProfile();
+                                  closeVolume();
+                                  if (isCurrent) {
+                                    onOpenActivity?.(item.id);
+                                  } else {
+                                    onJoinAndOpenActivity?.(id, item.id);
+                                  }
+                                }}
+                              >
+                                <span className="voice-activity-item-icon"><Icon size={14} aria-hidden="true" /></span>
+                                <span className="voice-activity-item-text">
+                                  <strong className="truncate">{def.name}</strong>
+                                  <span className="truncate">{activityPhaseText(item)}</span>
+                                </span>
+                                {item.spectator_count > 0 && (
+                                  <span className="voice-activity-item-specs" title="Зрители">
+                                    <Eye size={11} aria-hidden="true" />{item.spectator_count}
+                                  </span>
+                                )}
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    );
+                  })()}
                 </li>
               );
             })}
@@ -718,12 +770,18 @@ function VoiceNoiseMenu({ voice, anchor, trigger, disabled, close }: {
   );
 }
 
-export function VoiceCallStatus({ voice, channels, disabled, viewingCall, onOpenCallScreen }: {
+export function VoiceCallStatus({
+  voice, channels, disabled, viewingCall, onOpenCallScreen,
+  activeActivity, onOpenLauncher, onReturnToActivity,
+}: {
   voice: VoiceRooms;
   channels: Channel[];
   disabled: boolean;
   viewingCall: boolean;
   onOpenCallScreen: () => void;
+  activeActivity?: ActivitySummary;
+  onOpenLauncher?: () => void;
+  onReturnToActivity?: (activityId: string) => void;
 }) {
   const { call, callView } = voice;
   const {
@@ -833,7 +891,29 @@ export function VoiceCallStatus({ voice, channels, disabled, viewingCall, onOpen
             : <ScreenShare size={16} aria-hidden="true" />}
           <span className="truncate">{screenSharing ? "Остановить демонстрацию" : "Демонстрация экрана"}</span>
         </button>
+        {onOpenLauncher && (
+          <button
+            type="button"
+            className="voice-call-tile-btn voice-activity-trigger"
+            aria-label="Активности"
+            title="Активности"
+            disabled={disabled || !connected}
+            onClick={onOpenLauncher}
+          >
+            <Gamepad2 size={16} aria-hidden="true" />
+          </button>
+        )}
       </div>
+      {activeActivity && onReturnToActivity && (
+        <Button
+          variant="ghost"
+          className="voice-play voice-call-banner-btn"
+          disabled={disabled}
+          onClick={() => onReturnToActivity(activeActivity.id)}
+        >
+          Вернуться к активности: {ACTIVITY_REGISTRY[activeActivity.kind].name}
+        </Button>
+      )}
       {watchingInBackground && (
         <Button variant="ghost" className="voice-play voice-call-banner-btn" disabled={disabled} onClick={onOpenCallScreen}>
           К просмотру стрима

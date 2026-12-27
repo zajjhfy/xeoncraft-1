@@ -1,3 +1,4 @@
+pub mod activities;
 pub mod admin;
 pub mod auth;
 pub mod channels;
@@ -41,6 +42,9 @@ pub enum ErrorCode {
     MessageNotFound,
     MessageForbidden,
     MessageConflict,
+    ActivityNotFound,
+    ActivityForbidden,
+    ActivityConflict,
     RateLimited,
     Unavailable,
 }

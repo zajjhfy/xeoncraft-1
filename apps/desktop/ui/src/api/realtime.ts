@@ -1,15 +1,18 @@
 import { HEARTBEAT_SECONDS, PROTOCOL_CLOSED, SESSION_CLOSED } from "../generated/protocol";
 import type {
-  ActivityMode, ClientFrame, PublicActivity, ServerFrame, ServerProfile, VoiceScreenShare, VoiceSnapshot,
+  ActivityCloseReason, ActivityMode, ClientFrame, PublicActivity, ServerFrame, ServerProfile, VoiceScreenShare, VoiceSnapshot,
 } from "../generated/protocol";
 import { systemIdle } from "../native/desktop";
-import { isAccountProfile, isChannel, isChannelReadState, isMemberSummary, isMessage, isUser } from "./client";
+import {
+  isAccountProfile, isActivityState, isActivitySummary, isChannel, isChannelReadState, isMemberSummary, isMessage, isUser,
+} from "./client";
 
 type Status = "connecting" | "ready" | "reconnecting" | "protocol-error";
 type Update = Extract<ServerFrame, {
   type: "ready" | "message.created" | "message.updated" | "message.deleted"
     | "channel.created" | "channel.updated" | "channel.deleted"
     | "read_state.updated" | "member.updated" | "member.deleted" | "voice.snapshot"
+    | "activity.snapshot" | "activity.updated" | "activity.closed"
     | "typing.started" | "typing.stopped";
 }> | { type: "wake" };
 const READY_TIMEOUT = 12_000;
@@ -46,6 +49,10 @@ function isVoiceParticipant(value: unknown): boolean {
   if (!isUser(value)) return false;
   const participant = value as { screen_share?: unknown };
   return participant.screen_share === undefined || isVoiceScreenShare(participant.screen_share);
+}
+
+function isActivityCloseReason(value: unknown): value is ActivityCloseReason {
+  return value === "closed_by_user" || value === "empty" || value === "channel_deleted";
 }
 
 function isVoiceSnapshot(value: unknown): value is VoiceSnapshot {
@@ -110,6 +117,33 @@ export function parseServerFrame(data: unknown): ServerFrame | undefined {
     case "voice.snapshot":
       if ("snapshot" in frame && isVoiceSnapshot(frame.snapshot)) {
         return { type: frame.type, snapshot: frame.snapshot };
+      }
+      break;
+    case "activity.snapshot":
+      if ("activities" in frame && Array.isArray(frame.activities) && frame.activities.every(isActivitySummary)) {
+        return { type: frame.type, activities: frame.activities };
+      }
+      break;
+    case "activity.updated":
+      if ("summary" in frame && isActivitySummary(frame.summary)) {
+        if (!("state" in frame) || frame.state === undefined) {
+          return { type: frame.type, summary: frame.summary };
+        }
+        if (isActivityState(frame.state) && frame.state.id === frame.summary.id) {
+          return { type: frame.type, summary: frame.summary, state: frame.state };
+        }
+      }
+      break;
+    case "activity.closed":
+      if ("activity_id" in frame && typeof frame.activity_id === "string" && frame.activity_id.length > 0
+        && "channel_id" in frame && typeof frame.channel_id === "string" && frame.channel_id.length > 0
+        && "reason" in frame && isActivityCloseReason(frame.reason)) {
+        return {
+          type: frame.type,
+          activity_id: frame.activity_id,
+          channel_id: frame.channel_id,
+          reason: frame.reason,
+        };
       }
       break;
     case "presence.snapshot": {

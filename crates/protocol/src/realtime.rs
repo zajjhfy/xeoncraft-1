@@ -1,3 +1,4 @@
+use crate::activities::{ActivityCloseReason, ActivityState, ActivitySummary};
 use crate::auth::{AccountProfile, MemberSummary};
 use crate::channels::{Channel, ChannelReadState};
 use crate::messages::Message;
@@ -76,6 +77,21 @@ pub enum ServerFrame {
     },
     #[serde(rename = "voice.snapshot")]
     VoiceSnapshot { snapshot: VoiceSnapshot },
+    #[serde(rename = "activity.snapshot")]
+    ActivitySnapshot { activities: Vec<ActivitySummary> },
+    #[serde(rename = "activity.updated")]
+    ActivityUpdated {
+        summary: ActivitySummary,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        state: Option<ActivityState>,
+    },
+    #[serde(rename = "activity.closed")]
+    ActivityClosed {
+        activity_id: Uuid,
+        channel_id: Uuid,
+        reason: ActivityCloseReason,
+    },
     #[serde(rename = "presence.snapshot")]
     PresenceSnapshot {
         online_user_ids: Vec<Uuid>,
@@ -310,6 +326,72 @@ mod tests {
                 channel_id: parsed_channel,
                 user_id: parsed_user,
             } if parsed_channel == channel_id && parsed_user == user_id
+        ));
+    }
+
+    #[test]
+    fn activity_frames_round_trip() {
+        let id = Uuid::new_v4();
+        let channel_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let summary = ActivitySummary {
+            id,
+            channel_id,
+            kind: crate::activities::ActivityKind::Chess,
+            phase: crate::activities::ActivityPhase::Lobby,
+            created_by: user_id,
+            created_at: "2026-12-28T00:00:00Z".into(),
+            player_ids: vec![user_id],
+            max_players: 2,
+            spectator_count: 0,
+            revision: 1,
+            meta: Some("Blitz 3+0".into()),
+        };
+
+        let snapshot_json = to_value(ServerFrame::ActivitySnapshot {
+            activities: vec![summary.clone()],
+        })
+        .unwrap();
+        assert_eq!(snapshot_json["type"], "activity.snapshot");
+        assert!(matches!(
+            from_value::<ServerFrame>(snapshot_json).unwrap(),
+            ServerFrame::ActivitySnapshot { activities } if activities == vec![summary.clone()]
+        ));
+
+        let updated_json = to_value(ServerFrame::ActivityUpdated {
+            summary: summary.clone(),
+            state: None,
+        })
+        .unwrap();
+        assert_eq!(updated_json["type"], "activity.updated");
+        assert!(updated_json.get("state").is_none());
+        assert!(matches!(
+            from_value::<ServerFrame>(updated_json).unwrap(),
+            ServerFrame::ActivityUpdated { summary: parsed, state: None } if parsed == summary
+        ));
+
+        let closed_json = to_value(ServerFrame::ActivityClosed {
+            activity_id: id,
+            channel_id,
+            reason: ActivityCloseReason::ChannelDeleted,
+        })
+        .unwrap();
+        assert_eq!(
+            closed_json,
+            json!({
+                "type": "activity.closed",
+                "activity_id": id,
+                "channel_id": channel_id,
+                "reason": "channel_deleted"
+            })
+        );
+        assert!(matches!(
+            from_value::<ServerFrame>(closed_json).unwrap(),
+            ServerFrame::ActivityClosed {
+                activity_id: parsed_id,
+                channel_id: parsed_channel,
+                reason: ActivityCloseReason::ChannelDeleted,
+            } if parsed_id == id && parsed_channel == channel_id
         ));
     }
 }

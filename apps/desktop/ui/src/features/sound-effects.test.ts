@@ -80,12 +80,16 @@ describe("sound effects", () => {
     sounds.preload();
 
     const effects = Object.keys(SOUND_EFFECT_URLS) as SoundEffect[];
-    expect(effects).toHaveLength(12);
-    expect(SOUND_EFFECT_CATEGORIES).toHaveLength(4);
+    expect(effects).toHaveLength(18);
+    expect(SOUND_EFFECT_CATEGORIES).toHaveLength(5);
     const categorizedEffects = SOUND_EFFECT_CATEGORIES.flatMap((category) => category.items.map((item) => item.effect));
-    expect(categorizedEffects).toHaveLength(12);
+    expect(categorizedEffects).toHaveLength(18);
     expect(new Set(categorizedEffects)).toEqual(new Set(effects));
-    expect(SOUND_EFFECT_ITEMS).toHaveLength(12);
+    expect(SOUND_EFFECT_ITEMS).toHaveLength(18);
+    expect(SOUND_EFFECT_ITEMS).toContainEqual({
+      effect: "chess_move",
+      label: "Шахматы: ход",
+    });
     expect(SOUND_EFFECT_ITEMS).toContainEqual({
       effect: "stream_viewer_join",
       label: "Подключение к демонстрации экрана",
@@ -94,14 +98,14 @@ describe("sound effects", () => {
       effect: "stream_viewer_leave",
       label: "Отключение от демонстрации экрана",
     });
-    expect(created).toHaveLength(12);
+    expect(created).toHaveLength(18);
     for (const audio of created) {
       expect(audio.src.length).toBeGreaterThan(0);
       expect(audio.preload).toBe("auto");
       expect(audio.load).toHaveBeenCalledTimes(1);
     }
     sounds.preload();
-    expect(created).toHaveLength(12);
+    expect(created).toHaveLength(18);
   });
 
   it("plays effects, combines master and per-effect volumes, mutes at 0%, and avoids overlapping toggle sounds", async () => {

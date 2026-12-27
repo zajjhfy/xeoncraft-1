@@ -9,6 +9,7 @@ use axum::{
     response::Response,
 };
 use protocol::{
+    activities::{ActivityCloseReason, ActivityState, ActivitySummary},
     auth::{AccountProfile, MemberSummary},
     channels::{Channel, ChannelReadState},
     messages::Message as ChatMessage,
@@ -17,9 +18,9 @@ use protocol::{
 };
 use sqlx::SqlitePool;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     net::IpAddr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
 use tokio::{
@@ -52,6 +53,11 @@ enum RealtimeEvent {
         user_id: Uuid,
         payload: Utf8Bytes,
     },
+    ActivityUpdated {
+        detail_user_ids: Arc<HashSet<Uuid>>,
+        with_state: Utf8Bytes,
+        summary_only: Utf8Bytes,
+    },
 }
 
 struct PreAuthIpGuard {
@@ -83,6 +89,7 @@ pub(crate) struct Realtime {
     presence: Presence,
     typing: Typing,
     profile_changes: watch::Sender<()>,
+    activities_snapshot: Arc<RwLock<Vec<ActivitySummary>>>,
 }
 
 impl Default for Realtime {
@@ -96,6 +103,7 @@ impl Default for Realtime {
             presence: Presence::default(),
             typing: Typing::default(),
             profile_changes: watch::Sender::default(),
+            activities_snapshot: Arc::new(RwLock::new(Vec::new())),
         }
     }
 }
@@ -146,12 +154,13 @@ impl Realtime {
         let voice = self.voice.clone();
         let presence = self.presence.clone();
         let typing = self.typing.clone();
+        let activities_snapshot = self.activities_snapshot.clone();
         Some(
             upgrade
                 .max_frame_size(MAX_INCOMING_BYTES)
                 .max_message_size(MAX_INCOMING_BYTES)
                 .write_buffer_size(0)
-                .max_write_buffer_size(64 * 1024)
+                .max_write_buffer_size(256 * 1024)
                 .on_upgrade(move |socket| async move {
                     serve(
                         socket,
@@ -161,6 +170,7 @@ impl Realtime {
                         voice,
                         presence,
                         typing,
+                        activities_snapshot,
                         connections,
                         pre_auth_permit,
                         ip_guard,
@@ -243,6 +253,49 @@ impl Realtime {
                     }
                 }
             }
+        });
+    }
+
+    pub(crate) fn set_activity_summaries(&self, summaries: Vec<ActivitySummary>) {
+        *self
+            .activities_snapshot
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = summaries;
+    }
+
+    pub(crate) fn activity_updated(
+        &self,
+        summary: ActivitySummary,
+        state: ActivityState,
+        detail_user_ids: HashSet<Uuid>,
+    ) {
+        if self.events.receiver_count() > 0 {
+            let summary_only = encode(&ServerFrame::ActivityUpdated {
+                summary: summary.clone(),
+                state: None,
+            });
+            let with_state = encode(&ServerFrame::ActivityUpdated {
+                summary,
+                state: Some(state),
+            });
+            let _ = self.events.send(RealtimeEvent::ActivityUpdated {
+                detail_user_ids: Arc::new(detail_user_ids),
+                with_state,
+                summary_only,
+            });
+        }
+    }
+
+    pub(crate) fn activity_closed(
+        &self,
+        activity_id: Uuid,
+        channel_id: Uuid,
+        reason: ActivityCloseReason,
+    ) {
+        self.publish(ServerFrame::ActivityClosed {
+            activity_id,
+            channel_id,
+            reason,
         });
     }
 
@@ -435,6 +488,7 @@ async fn serve(
     mut voice: Option<watch::Receiver<VoiceSnapshot>>,
     presence: Presence,
     typing: Typing,
+    activities_snapshot: Arc<RwLock<Vec<ActivitySummary>>>,
     connections: Arc<Semaphore>,
     pre_auth_permit: OwnedSemaphorePermit,
     ip_guard: Option<PreAuthIpGuard>,
@@ -478,6 +532,20 @@ async fn serve(
         if !send_voice(&mut socket, snapshot).await {
             return;
         }
+    }
+    let initial_activities = activities_snapshot
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if !send(
+        &mut socket,
+        Message::Text(encode(&ServerFrame::ActivitySnapshot {
+            activities: initial_activities,
+        })),
+    )
+    .await
+    {
+        return;
     }
     for frame in typing.active_frames_for(user_id) {
         if !send(&mut socket, Message::Text(encode(&frame))).await {
@@ -585,6 +653,20 @@ async fn serve(
                 }
                 Ok(RealtimeEvent::User { user_id: target, payload }) => {
                     if target == user_id && !send(&mut socket, Message::Text(payload)).await {
+                        return;
+                    }
+                }
+                Ok(RealtimeEvent::ActivityUpdated {
+                    detail_user_ids,
+                    with_state,
+                    summary_only,
+                }) => {
+                    let payload = if detail_user_ids.contains(&user_id) {
+                        with_state
+                    } else {
+                        summary_only
+                    };
+                    if !send(&mut socket, Message::Text(payload)).await {
                         return;
                     }
                 }

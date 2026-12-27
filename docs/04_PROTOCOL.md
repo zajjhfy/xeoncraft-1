@@ -43,6 +43,13 @@
 | `POST /api/v1/channels/{channel_id}/screen-share/preview` | Сессия в этом канале | Сырой JPEG или WebP (`Content-Type: image/jpeg` \| `image/webp`, ≤ 96 КиБ, ≤ 640 px по стороне, проверка magic bytes и декодирования) → `204`. Хранится только в памяти сервера. |
 | `GET /api/v1/channels/{channel_id}/screen-share/preview/{user_id}` | Сессия | Текущий мини-скриншот стрима участника (`Content-Type`, `no-store`, `nosniff`, `404 PREVIEW_NOT_FOUND`). |
 | `POST /api/v1/channels/{channel_id}/screen-share/watching` | Сессия в этом канале | `VoiceScreenWatchingRequest { streamer_user_ids }` (до 64 UUID, до 2 КиБ) → `204`. Сам стример исключается из своих зрителей. |
+| `GET /api/v1/activities` | Сессия | `ActivitySummary[]` всех активных сессий на сервере. |
+| `POST /api/v1/channels/{channel_id}/activities` | Сессия в этом голосовом канале | `CreateActivityRequest { kind, config? }` → `201 ActivityState`. Проверяются лимит `8` активностей на канал и отсутствие активного места игрока у пользователя в другой активности (`409 ACTIVITY_CONFLICT`). |
+| `GET /api/v1/activities/{activity_id}` | Сессия в голосовом канале активности | Полный `ActivityState` (`404 ACTIVITY_NOT_FOUND`, `409 ACTIVITY_CONFLICT` вне канала). |
+| `POST /api/v1/activities/{activity_id}/join` | Сессия в голосовом канале активности | `JoinActivityRequest { role?, slot? }` (или пустое тело → зритель) → `200 ActivityState`. |
+| `POST /api/v1/activities/{activity_id}/leave` | Сессия | Добровольный выход из активности (в т. ч. во время 60 с grace-периода; для игрока в партии — сдача) → `204`. |
+| `POST /api/v1/activities/{activity_id}/action` | Сессия в голосовом канале активности | `ActivityActionRequest { expected_revision?, action }` → `200 ActivityState` (`409 ACTIVITY_CONFLICT` при устаревшем `expected_revision` или конфликте состояния, `403 ACTIVITY_FORBIDDEN` при нарушении прав хода/слота). |
+| `DELETE /api/v1/activities/{activity_id}` | Создатель (вне `playing`) \| `admin` | Закрывает активность → `204` (`403 ACTIVITY_FORBIDDEN`). |
 
 ### Управление сервером
 
@@ -82,9 +89,9 @@
 |---|---|---|
 | `400` | `INVALID_REQUEST`, `INVALID_AVATAR` | Ошибка валидации запроса, изображений или аватара. |
 | `401` | `SESSION_INVALID` | Нет токена, сессия не найдена, истекла или отозвана. |
-| `403` | `ADMIN_REQUIRED`, `ORIGIN_FORBIDDEN`, `CHANNEL_NOT_TEXT`, `CHANNEL_NOT_VOICE`, `MESSAGE_FORBIDDEN` | Недостаточно прав, чужой Origin или неподходящий тип канала. |
-| `404` | `PROFILE_NOT_FOUND`, `AVATAR_NOT_FOUND`, `PREVIEW_NOT_FOUND`, `CHANNEL_NOT_FOUND`, `MESSAGE_NOT_FOUND` | Ресурс не найден. |
-| `409` | `NICKNAME_TAKEN`, `MESSAGE_CONFLICT` | Занят ник или конфликт повтора/удалённого `client_message_id`. |
+| `403` | `ADMIN_REQUIRED`, `ORIGIN_FORBIDDEN`, `CHANNEL_NOT_TEXT`, `CHANNEL_NOT_VOICE`, `MESSAGE_FORBIDDEN`, `ACTIVITY_FORBIDDEN` | Недостаточно прав, чужой Origin, неподходящий тип канала или запрещённое действие в активности. |
+| `404` | `PROFILE_NOT_FOUND`, `AVATAR_NOT_FOUND`, `PREVIEW_NOT_FOUND`, `CHANNEL_NOT_FOUND`, `MESSAGE_NOT_FOUND`, `ACTIVITY_NOT_FOUND` | Ресурс не найден. |
+| `409` | `NICKNAME_TAKEN`, `MESSAGE_CONFLICT`, `ACTIVITY_CONFLICT` | Занят ник, конфликт повтора/удалённого `client_message_id` или конфликт состояния/доступа активности. |
 | `429` | `RATE_LIMITED` | Превышена квота отправки сообщений или погашения кодов. |
 | `503` | `UNAVAILABLE` | Нет проверенного IP для redeem или недоступен LiveKit RoomService. |
 | `400` | `CODE_INVALID` | Неверный, просроченный, отозванный или исчерпанный код (общий код). |
@@ -111,6 +118,9 @@ JSON с полем `type`. Без query-параметров. Лимиты се�
 | Сервер → клиент | `member.deleted` | `{ user_id }` — удалить из каталога. |
 | Сервер → клиент | `member.updated` | `{ member, profile? }`. |
 | Сервер → клиент | `voice.snapshot` | `{ snapshot: { rooms, observed_at, stale } }`; у участника: `microphone_muted`, `deafened`, `screen_sharing`, опц. `screen_share: { title?, quality?, has_audio, preview_version, viewer_ids }`. |
+| Сервер → клиент | `activity.snapshot` | `{ activities: ActivitySummary[] }` — приходит сразу после `ready`, `presence.snapshot` (и `voice.snapshot`, если включён голос). |
+| Сервер → клиент | `activity.updated` | `{ summary: ActivitySummary, state?: ActivityState }` — детальный `state` отправляется участникам голосового канала и самой активности, остальным приходит только `summary`. |
+| Сервер → клиент | `activity.closed` | `{ activity_id, channel_id, reason: "closed_by_user" \| "empty" \| "channel_deleted" }`. |
 | Сервер → клиент | `presence.snapshot` | `{ online_user_ids, activity?, own_mode? }` (`invisible` скрыт из публичных полей). |
 | Сервер → клиент | `typing.started` | `{ channel_id, user_id, expires_in_ms }` — участник печатает в текстовом канале (рассылается всем остальным аккаунтам, включая режим `invisible` отправителя; активные записи приходят сразу после `ready` и начальных снимков). |
 | Сервер → клиент | `typing.stopped` | `{ channel_id, user_id }` — индикатор снят (по `typing.stop`, истечению TTL `6000` мс, отправке обычного сообщения не-`pin_notice`, закрытию последней активной сессии участника в канале, удалению канала или участника). |

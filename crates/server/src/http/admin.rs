@@ -160,6 +160,8 @@ pub(super) async fn apply(
     let (me, role) = actor(&mut tx, &headers).await?;
     let now = now_ms();
     let mut revoked = Vec::new();
+    let mut evicted_users = Vec::new();
+    let mut revoked_session_owners: Vec<Uuid> = Vec::new();
     let mut secret = None;
     let missing = || ApiFailure::new(StatusCode::NOT_FOUND, ErrorCode::TokenNotFound);
     match action {
@@ -248,6 +250,7 @@ pub(super) async fn apply(
             revoked = sqlx::query_scalar::<_, String>("UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL AND expires_at>? RETURNING id")
                 .bind(now).bind(&id).bind(now).fetch_all(&mut *tx).await.map_err(ApiFailure::internal)?
                 .into_iter().map(parse_id).collect::<Result<_,_>>()?;
+            evicted_users.push(user_id);
             if matches!(action, DeleteUser { .. }) {
                 sqlx::query("UPDATE invite_codes SET revoked_at=? WHERE (target_user_id=? OR created_by=?) AND revoked_at IS NULL")
                     .bind(now).bind(&id).bind(&id).execute(&mut *tx).await.map_err(ApiFailure::internal)?;
@@ -303,7 +306,8 @@ pub(super) async fn apply(
                 .await
                 .map_err(ApiFailure::internal)?
                 .ok_or_else(missing)?;
-            target(&mut tx, parse_id(owner)?, role).await?;
+            let owner_id = parse_id(owner)?;
+            target(&mut tx, owner_id, role).await?;
             sqlx::query("UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=?")
                 .bind(now)
                 .bind(id.to_string())
@@ -311,10 +315,30 @@ pub(super) async fn apply(
                 .await
                 .map_err(ApiFailure::internal)?;
             revoked.push(id);
+            revoked_session_owners.push(owner_id);
         }
     }
     tx.commit().await.map_err(ApiFailure::internal)?;
     state.realtime.revoked(revoked.clone());
+    for user_id in evicted_users {
+        state.activities.evict_user(user_id, &state.realtime);
+    }
+    for &id in &revoked {
+        state.activities.evict_session(id, &state.realtime);
+    }
+    for owner_id in revoked_session_owners {
+        let has_other_session = auth::sessions(&state.db.read_pool, owner_id)
+            .await
+            .map(|rows| {
+                let current_ms = now_ms();
+                rows.iter()
+                    .any(|r| r.revoked_at.is_none() && r.expires_at > current_ms)
+            })
+            .unwrap_or(false);
+        if !has_other_session {
+            state.activities.evict_user(owner_id, &state.realtime);
+        }
+    }
     if let Some(voice) = state.voice {
         for id in revoked {
             voice.evict_session(state.db.read_pool.clone(), id);

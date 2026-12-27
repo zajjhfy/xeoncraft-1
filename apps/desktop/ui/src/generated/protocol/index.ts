@@ -2,7 +2,7 @@
 
 export type ServerInfo = { server_id: string, protocol_version: number, };
 
-export type ErrorCode = "INVALID_REQUEST" | "CODE_INVALID" | "NICKNAME_TAKEN" | "INVALID_AVATAR" | "PROFILE_NOT_FOUND" | "AVATAR_NOT_FOUND" | "PREVIEW_NOT_FOUND" | "SESSION_INVALID" | "ADMIN_REQUIRED" | "FOUNDER_REQUIRED" | "PROTECTED_ACCOUNT" | "TOKEN_NOT_FOUND" | "ORIGIN_FORBIDDEN" | "CHANNEL_NOT_FOUND" | "CHANNEL_NOT_TEXT" | "CHANNEL_NOT_VOICE" | "MESSAGE_NOT_FOUND" | "MESSAGE_FORBIDDEN" | "MESSAGE_CONFLICT" | "RATE_LIMITED" | "UNAVAILABLE";
+export type ErrorCode = "INVALID_REQUEST" | "CODE_INVALID" | "NICKNAME_TAKEN" | "INVALID_AVATAR" | "PROFILE_NOT_FOUND" | "AVATAR_NOT_FOUND" | "PREVIEW_NOT_FOUND" | "SESSION_INVALID" | "ADMIN_REQUIRED" | "FOUNDER_REQUIRED" | "PROTECTED_ACCOUNT" | "TOKEN_NOT_FOUND" | "ORIGIN_FORBIDDEN" | "CHANNEL_NOT_FOUND" | "CHANNEL_NOT_TEXT" | "CHANNEL_NOT_VOICE" | "MESSAGE_NOT_FOUND" | "MESSAGE_FORBIDDEN" | "MESSAGE_CONFLICT" | "ACTIVITY_NOT_FOUND" | "ACTIVITY_FORBIDDEN" | "ACTIVITY_CONFLICT" | "RATE_LIMITED" | "UNAVAILABLE";
 
 export type ApiError = { code: ErrorCode, retry_after?: number, };
 
@@ -134,6 +134,60 @@ export type VoiceRoom = { channel_id: string, participants: Array<VoiceParticipa
 
 export type VoiceSnapshot = { rooms: Array<VoiceRoom>, observed_at: string | null, stale: boolean, };
 
+export const MAX_ACTIVITIES_PER_CHANNEL = 8;
+
+export const ACTIVITY_DISCONNECT_GRACE_SECONDS = 60;
+
+export type ActivityKind = "chess";
+
+export type ActivityCatalogEntry = { kind: ActivityKind, name: string, description: string, min_players: number, max_players: number, };
+
+export type ActivityPhase = "lobby" | "playing" | "finished";
+
+export type ActivityCloseReason = "closed_by_user" | "empty" | "channel_deleted";
+
+export type ActivitySeat = { slot: string, user_id: string, disconnected_until?: string, };
+
+export type ActivitySummary = { id: string, channel_id: string, kind: ActivityKind, phase: ActivityPhase, created_by: string, created_at: string, player_ids: Array<string>, max_players: number, spectator_count: number, revision: number, meta?: string, };
+
+export type ActivityState = { id: string, channel_id: string, kind: ActivityKind, phase: ActivityPhase, created_by: string, created_at: string, revision: number, server_now: string, seats: Array<ActivitySeat>, spectator_ids: Array<string>, payload: ActivityPayload, };
+
+export type ActivityPayload = { "kind": "chess", "data": ChessState };
+
+export type CreateActivityConfig = { "kind": "chess", "config": ChessCreateConfig };
+
+export type ChessCreateConfig = { time_control?: ChessTimeControlPreset, side?: ChessSidePreference, };
+
+export type CreateActivityRequest = { kind: ActivityKind, config?: CreateActivityConfig, };
+
+export type ActivityJoinRole = "spectator" | "player";
+
+export type JoinActivityRequest = { role?: ActivityJoinRole, slot?: string, };
+
+export type ActivityAction = { "kind": "chess", "action": ChessAction };
+
+export type ActivityActionRequest = { expected_revision?: number, action: ActivityAction, };
+
+export type ChessColor = "white" | "black";
+
+export type ChessSidePreference = "white" | "black" | "random";
+
+export type ChessTimeControlPreset = "unlimited" | "bullet1_0" | "bullet2_1" | "blitz3_0" | "blitz3_2" | "blitz5_0" | "rapid10_0" | "rapid15_10";
+
+export type ChessPromotion = "queen" | "rook" | "bishop" | "knight";
+
+export type ChessEndReason = "checkmate" | "stalemate" | "timeout" | "timeout_insufficient_material" | "resignation" | "draw_agreement" | "threefold_repetition" | "fifty_move_rule" | "insufficient_material" | "disconnect_forfeit";
+
+export type ChessOutcome = { winner?: ChessColor, reason: ChessEndReason, };
+
+export type ChessLastMove = { from: string, to: string, };
+
+export type ChessMoveRecord = { ply: number, uci: string, san: string, fen_after: string, white_time_ms?: number, black_time_ms?: number, };
+
+export type ChessState = { time_control: ChessTimeControlPreset, random_sides: boolean, white_player_id?: string, black_player_id?: string, fen: string, initial_fen: string, turn: ChessColor, in_check: boolean, checked_king_square?: string, legal_moves: Array<string>, last_move?: ChessLastMove, moves: Array<ChessMoveRecord>, white_time_ms?: number, black_time_ms?: number, clock_running: boolean, turn_started_at?: string, draw_offer_by?: ChessColor, takeback_offer_by?: ChessColor, rematch_requested_by: Array<string>, outcome?: ChessOutcome, };
+
+export type ChessAction = { "type": "set_time_control", time_control: ChessTimeControlPreset, } | { "type": "set_side_preference", side: ChessSidePreference, } | { "type": "take_seat", color: ChessColor, } | { "type": "leave_seat", } | { "type": "swap_sides", } | { "type": "start_game", } | { "type": "make_move", from: string, to: string, promotion?: ChessPromotion, } | { "type": "resign", } | { "type": "offer_draw", } | { "type": "respond_draw", accept: boolean, } | { "type": "offer_takeback", } | { "type": "respond_takeback", accept: boolean, } | { "type": "request_rematch", } | { "type": "return_to_lobby", };
+
 export const HEARTBEAT_SECONDS = 15;
 
 export const TYPING_TTL_MS = 6000;
@@ -148,7 +202,7 @@ export type PublicActivity = "online" | "away" | "do_not_disturb";
 
 export type ClientFrame = { "type": "auth", token: string, } | { "type": "pong", id: string, } | { "type": "presence.set_mode", mode: ActivityMode, } | { "type": "presence.set_idle", idle: boolean, } | { "type": "typing.start", channel_id: string, } | { "type": "typing.stop", channel_id: string, };
 
-export type ServerFrame = { "type": "ready" } | { "type": "message.created", message: Message, } | { "type": "message.updated", message: Message, } | { "type": "message.deleted", channel_id: string, message_id: string, } | { "type": "channel.created", channel: Channel, } | { "type": "channel.updated", channel: Channel, } | { "type": "channel.deleted", channel_id: string, } | { "type": "read_state.updated", read_state: ChannelReadState, } | { "type": "member.deleted", user_id: string, } | { "type": "member.updated", member: MemberSummary, profile?: AccountProfile, } | { "type": "voice.snapshot", snapshot: VoiceSnapshot, } | { "type": "presence.snapshot", online_user_ids: Array<string>, activity?: { [key in string]?: PublicActivity }, own_mode?: ActivityMode, } | { "type": "ping", id: string, } | { "type": "typing.started", channel_id: string, user_id: string, expires_in_ms: number, } | { "type": "typing.stopped", channel_id: string, user_id: string, };
+export type ServerFrame = { "type": "ready" } | { "type": "message.created", message: Message, } | { "type": "message.updated", message: Message, } | { "type": "message.deleted", channel_id: string, message_id: string, } | { "type": "channel.created", channel: Channel, } | { "type": "channel.updated", channel: Channel, } | { "type": "channel.deleted", channel_id: string, } | { "type": "read_state.updated", read_state: ChannelReadState, } | { "type": "member.deleted", user_id: string, } | { "type": "member.updated", member: MemberSummary, profile?: AccountProfile, } | { "type": "voice.snapshot", snapshot: VoiceSnapshot, } | { "type": "activity.snapshot", activities: Array<ActivitySummary>, } | { "type": "activity.updated", summary: ActivitySummary, state?: ActivityState, } | { "type": "activity.closed", activity_id: string, channel_id: string, reason: ActivityCloseReason, } | { "type": "presence.snapshot", online_user_ids: Array<string>, activity?: { [key in string]?: PublicActivity }, own_mode?: ActivityMode, } | { "type": "ping", id: string, } | { "type": "typing.started", channel_id: string, user_id: string, expires_in_ms: number, } | { "type": "typing.stopped", channel_id: string, user_id: string, };
 
 export type ServerProfile = { origin: string, server_id: string, };
 

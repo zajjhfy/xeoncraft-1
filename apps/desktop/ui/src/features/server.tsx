@@ -15,6 +15,10 @@ import {
   backgroundInfo, nativeMessage, onOpenNotificationChannel, setVoiceShortcuts, switchServer,
 } from "../native/desktop";
 import { visibleSelfStatus } from "./activity-status";
+import { ActivityLauncherDialog } from "./activities/activity-launcher-dialog";
+import { ACTIVITY_REGISTRY } from "./activities/registry";
+import { resolvePendingActivityOpen, useActivities } from "./activities/store";
+import type { PendingActivityOpen } from "./activities/types";
 import { AdminDialog } from "./admin-dialog";
 import type { AppUpdater } from "./app-updater";
 import { useChannelDirectory } from "./channel-directory";
@@ -343,8 +347,12 @@ function ChannelWorkspace({
   const isAdmin = data.user.role === "founder" || data.user.role === "admin";
   const editingChannel = isAdmin ? channels.find((channel) => channel.id === editingChannelId) : undefined;
   const voice = useVoiceRooms(connection, profile, token, data.user, sounds);
+  const activities = useActivities(connection, profile, token, data.user.id, expireSession);
   const [streamFocus, setStreamFocus] = useState<{ channelId: string; streamId: string }>();
+  const [activityFocus, setActivityFocus] = useState<{ channelId: string; activityId: string }>();
   const [pendingWatch, setPendingWatch] = useState<PendingWatch | null>(null);
+  const [pendingActivityOpen, setPendingActivityOpen] = useState<PendingActivityOpen | null>(null);
+  const [launcherOpen, setLauncherOpen] = useState(false);
   const activeVoiceChannel = voice.callView.phase !== "idle" && voice.callView.phase !== "leaving" && voice.callView.channelId
     ? voiceChannels.find((channel) => channel.id === voice.callView.channelId)
     : undefined;
@@ -353,10 +361,21 @@ function ChannelWorkspace({
   if (streamFocus && streamFocus.channelId !== voiceChannelId) {
     setStreamFocus(undefined);
   }
-  const setFocusedStreamId = useCallback((streamId: string | null) => {
+  if (activityFocus && (activityFocus.channelId !== voiceChannelId || !activities.summaries.has(activityFocus.activityId))) {
+    setActivityFocus(undefined);
+  }
+  if (launcherOpen && !activeVoiceChannel) {
+    setLauncherOpen(false);
+  }
+  const setFocusedStreamId = (streamId: string | null) => {
+    if (streamId) setActivityFocus(undefined);
     setStreamFocus(streamId && voiceChannelId ? { channelId: voiceChannelId, streamId } : undefined);
-  }, [voiceChannelId, setStreamFocus]);
-  if (centerView === "voice" && voice.callView.phase === "idle" && !pendingWatch) {
+  };
+  const setFocusedActivityId = (activityId: string | null) => {
+    if (activityId) setStreamFocus(undefined);
+    setActivityFocus(activityId && voiceChannelId ? { channelId: voiceChannelId, activityId } : undefined);
+  };
+  if (centerView === "voice" && voice.callView.phase === "idle" && !pendingWatch && !pendingActivityOpen) {
     setCenterView("text");
   }
   const activeTextChannelId = viewingVoiceCall ? undefined : effectiveActiveId;
@@ -372,10 +391,59 @@ function ChannelWorkspace({
     setCenterView("voice");
   }, [closeProfile]);
   const handleJoinAndWatch = useCallback((channelId: string, userId: string) => {
+    setPendingActivityOpen(null);
     setPendingWatch({ channelId, userId, sawTarget: false });
     openVoiceCall();
     void voice.call.join(channelId);
-  }, [openVoiceCall, voice.call, setPendingWatch]);
+  }, [openVoiceCall, voice.call, setPendingWatch, setPendingActivityOpen]);
+  const handleOpenActivity = useCallback((activityId: string) => {
+    const summary = activities.summaries.get(activityId);
+    if (!summary) return;
+    setStreamFocus(undefined);
+    setActivityFocus({ channelId: summary.channel_id, activityId });
+    openVoiceCall();
+    void activities.open(activityId);
+  }, [activities, openVoiceCall, setActivityFocus, setStreamFocus]);
+  const handleJoinAndOpenActivity = useCallback((channelId: string, activityId: string) => {
+    setPendingWatch(null);
+    setPendingActivityOpen({ channelId, activityId, sawChannel: false });
+    openVoiceCall();
+    void voice.call.join(channelId);
+  }, [openVoiceCall, voice.call, setPendingWatch, setPendingActivityOpen]);
+  useEffect(() => {
+    if (!pendingActivityOpen) return;
+    const resolution = resolvePendingActivityOpen(pendingActivityOpen, voice.callView, activities.summaries);
+    if (resolution.type === "open") {
+      const targetId = resolution.activityId;
+      const targetChannel = pendingActivityOpen.channelId;
+      const timer = setTimeout(() => {
+        setStreamFocus(undefined);
+        setActivityFocus({ channelId: targetChannel, activityId: targetId });
+        setCenterView("voice");
+        setPendingActivityOpen(null);
+        void activities.open(targetId);
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+    if (resolution.type === "cancel") {
+      const timer = setTimeout(() => setPendingActivityOpen(null), 0);
+      return () => clearTimeout(timer);
+    }
+    if (resolution.sawChannel && !pendingActivityOpen.sawChannel) {
+      const timer = setTimeout(() => {
+        setPendingActivityOpen((prev) => (
+          prev && prev.channelId === pendingActivityOpen.channelId && prev.activityId === pendingActivityOpen.activityId
+            ? { ...prev, sawChannel: true }
+            : prev
+        ));
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+    if (voice.callView.phase === "connected" && voice.callView.channelId === pendingActivityOpen.channelId) {
+      const timer = setTimeout(() => setPendingActivityOpen(null), 8_000);
+      return () => clearTimeout(timer);
+    }
+  }, [activities, pendingActivityOpen, voice.callView]);
   useEffect(() => {
     if (!pendingWatch) return;
     const resolution = resolvePendingWatch(pendingWatch, voice.callView);
@@ -763,7 +831,10 @@ function ChannelWorkspace({
             selfId={self.id} viewingCall={viewingVoiceCall} onOpenCallScreen={openVoiceCall}
             focusedStreamId={streamFocus?.streamId ?? null} setFocusedStreamId={setFocusedStreamId}
             onJoinAndWatch={handleJoinAndWatch}
-            hoverSuppressed={Boolean(profileCard || settingsModal || adminOpen || createKind || editingChannel)}
+            activities={activities.orderedSummaries}
+            onOpenActivity={handleOpenActivity}
+            onJoinAndOpenActivity={handleJoinAndOpenActivity}
+            hoverSuppressed={Boolean(profileCard || settingsModal || adminOpen || createKind || editingChannel || launcherOpen)}
             openProfile={openProfile} closeProfile={closeProfile} profileAnchor={profileCard?.anchor}
             onCreate={isAdmin ? () => setCreateKind("voice") : undefined}
             onEdit={isAdmin ? (channel) => setEditingChannelId(channel.id) : undefined}
@@ -776,6 +847,15 @@ function ChannelWorkspace({
             disabled={disabled}
             viewingCall={viewingVoiceCall}
             onOpenCallScreen={openVoiceCall}
+            activeActivity={activities.myParticipatingSummary && !(viewingVoiceCall && activityFocus?.activityId === activities.myParticipatingSummary.id)
+              ? activities.myParticipatingSummary
+              : undefined}
+            onOpenLauncher={() => {
+              closeProfile();
+              activities.clearError();
+              setLauncherOpen(true);
+            }}
+            onReturnToActivity={(activityId) => handleOpenActivity(activityId)}
           />
           <div className="server-profile">
             <button
@@ -840,6 +920,25 @@ function ChannelWorkspace({
           toolbar={search}
           focusedStreamId={streamFocus?.streamId ?? null}
           setFocusedStreamId={setFocusedStreamId}
+          activities={activities.activitiesForChannel(activeVoiceChannel.id)}
+          activityStates={activities.states}
+          focusedActivityId={activityFocus?.activityId ?? null}
+          setFocusedActivityId={setFocusedActivityId}
+          busyActivityIds={activities.busyIds}
+          activityError={activities.error}
+          onClearActivityError={activities.clearError}
+          onOpenActivity={handleOpenActivity}
+          onActionActivity={(activityId, action, expectedRevision) => activities.act(activityId, action, expectedRevision)}
+          onJoinSeatActivity={(activityId, slot) => activities.joinSeat(activityId, slot)}
+          onLeaveActivity={(activityId) => activities.leave(activityId)}
+          onCloseActivity={(activityId) => activities.close(activityId)}
+          onOpenLauncher={() => {
+            closeProfile();
+            activities.clearError();
+            setLauncherOpen(true);
+          }}
+          sounds={sounds}
+          isAdmin={isAdmin}
           openProfile={openProfile}
           closeProfile={closeProfile}
           profileAnchor={profileCard?.anchor}
@@ -975,6 +1074,28 @@ function ChannelWorkspace({
           key={editingChannel.id} channel={editingChannel} profile={profile} token={token}
           onUpdated={upsertChannel} onDeleted={handleDeletedChannel}
           close={() => setEditingChannelId(undefined)}
+        />
+      )}
+      {launcherOpen && activeVoiceChannel && (
+        <ActivityLauncherDialog
+          channelName={activeVoiceChannel.name}
+          channelActivities={activities.activitiesForChannel(activeVoiceChannel.id)}
+          mySeatedActivity={activities.mySeatedActivity}
+          creating={activities.creating}
+          error={activities.error}
+          onClearError={activities.clearError}
+          onOpenExisting={(activityId) => handleOpenActivity(activityId)}
+          onStart={(kind) => {
+            const def = ACTIVITY_REGISTRY[kind];
+            void activities.create(activeVoiceChannel.id, kind, def.defaultConfig?.()).then((created) => {
+              if (!created) return;
+              setLauncherOpen(false);
+              setStreamFocus(undefined);
+              setActivityFocus({ channelId: created.channel_id, activityId: created.id });
+              openVoiceCall();
+            });
+          }}
+          close={() => setLauncherOpen(false)}
         />
       )}
       {voice.callView.screenSharePickerOpen && (

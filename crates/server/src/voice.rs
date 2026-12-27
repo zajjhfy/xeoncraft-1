@@ -35,6 +35,14 @@ const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const POLL_TIMEOUT: Duration = Duration::from_secs(5);
 const ORPHANED_SCREEN_GRACE: Duration = Duration::from_secs(12);
 
+#[derive(Clone, Default)]
+pub(crate) struct VoicePresenceUpdate {
+    /// channel_id -> user_id -> active valid voice session IDs
+    pub channel_users: HashMap<Uuid, HashMap<Uuid, HashSet<Uuid>>>,
+    /// (channel_id, session_id) evicted because session was revoked/expired/deleted in SQLite
+    pub evicted_sessions: HashSet<(Uuid, Uuid)>,
+}
+
 struct CachedPresence {
     channels: Vec<Uuid>,
     connected: HashMap<Uuid, Vec<VoiceSession>>,
@@ -49,6 +57,7 @@ pub struct Voice {
     screen_state: ScreenState,
     state_changed: watch::Sender<u64>,
     presence_changed: watch::Sender<()>,
+    presence_updates: watch::Sender<Option<VoicePresenceUpdate>>,
     cached_presence: Arc<RwLock<Option<CachedPresence>>>,
 }
 
@@ -83,11 +92,13 @@ impl Voice {
         );
         let (state_changed, _) = watch::channel(0_u64);
         let (presence_changed, _) = watch::channel(());
+        let (presence_updates, _) = watch::channel(None);
         Ok(Self {
             livekit: LiveKit::new(url, key, secret)?,
             screen_state: ScreenState::default(),
             state_changed,
             presence_changed,
+            presence_updates,
             cached_presence: Arc::new(RwLock::new(None)),
         })
     }
@@ -111,6 +122,11 @@ impl Voice {
     fn notify_state_changed(&self) {
         self.state_changed
             .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn handle_webhook_for_test(&self) {
+        self.presence_changed.send_replace(());
     }
 
     pub(crate) fn handle_webhook(&self, token: &str, body: &[u8]) -> Result<()> {
@@ -149,6 +165,35 @@ impl Voice {
                 .join_screen(channel, session, user, name, now, TOKEN_TTL),
             expires_at: utc_iso((now + TOKEN_TTL) * 1000)?,
         }))
+    }
+
+    pub(crate) fn observe_presence(&self) -> watch::Receiver<Option<VoicePresenceUpdate>> {
+        self.presence_updates.subscribe()
+    }
+
+    pub(crate) async fn is_session_in_voice_channel(
+        &self,
+        channel: Uuid,
+        session: Uuid,
+    ) -> Result<bool> {
+        self.is_session_in_channel(channel, session).await
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn users_in_channel(&self, channel: Uuid) -> HashSet<Uuid> {
+        let guard = self
+            .cached_presence
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(presence) = guard.as_ref() else {
+            return HashSet::new();
+        };
+        presence
+            .valid_voice_sessions
+            .iter()
+            .filter(|(ch, _)| *ch == channel)
+            .filter_map(|(_, sid)| presence.users.get(sid).map(|u| u.id))
+            .collect()
     }
 
     async fn is_session_in_channel(&self, channel: Uuid, session: Uuid) -> Result<bool> {
@@ -402,6 +447,7 @@ impl Voice {
             .collect::<Vec<_>>();
         let users = auth::session_users(pool, &identities).await?;
         let mut evictions = Vec::new();
+        let mut evicted_sessions = HashSet::new();
         let mut current_orphans = HashSet::new();
         let mut valid_voice_sessions = HashSet::new();
         let mut active_sharing_sessions = HashSet::new();
@@ -440,6 +486,7 @@ impl Voice {
                         active_sharing_sessions.insert((channel_id, session.id));
                     }
                 } else {
+                    evicted_sessions.insert((channel_id, session.id));
                     evictions.push((channel_id, session.id.to_string()));
                 }
             }
@@ -459,6 +506,17 @@ impl Voice {
             &valid_voice_sessions,
             &self.screen_state,
         );
+        let mut channel_users: HashMap<Uuid, HashMap<Uuid, HashSet<Uuid>>> = HashMap::new();
+        for &(channel_id, session_id) in &valid_voice_sessions {
+            if let Some(user) = users.get(&session_id) {
+                channel_users
+                    .entry(channel_id)
+                    .or_default()
+                    .entry(user.id)
+                    .or_default()
+                    .insert(session_id);
+            }
+        }
         *self
             .cached_presence
             .write()
@@ -469,6 +527,11 @@ impl Voice {
             observed_at: observed_at.clone(),
             valid_voice_sessions,
         });
+        self.presence_updates
+            .send_replace(Some(VoicePresenceUpdate {
+                channel_users,
+                evicted_sessions,
+            }));
         for (channel_id, session_id) in evictions {
             self.evict_participant(channel_id, session_id);
         }

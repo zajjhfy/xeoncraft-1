@@ -1,5 +1,7 @@
 import type {
-  AccountProfile, AccessToken, AdminAction, AdminResult, AdminSnapshot, ApiError, Bootstrap, Channel, ChannelReadState, CreateChannelRequest, MarkChannelReadRequest,
+  AccountProfile, AccessToken, ActivityActionRequest, ActivityState, ActivitySummary, AdminAction, AdminResult,
+  AdminSnapshot, ApiError, Bootstrap, Channel, ChannelReadState, CreateActivityRequest, CreateChannelRequest,
+  JoinActivityRequest, MarkChannelReadRequest,
   MemberSummary, Message, MessagePage, MessageImage, MessagePageQuery, MessageReaction, MessageReply,
   MessageSearchPage, MessageSearchQuery, RedeemRequest,
   SendMessageRequest, ServerProfile, SessionGrant, SetMessageReactionRequest, UpdateChannelRequest,
@@ -21,10 +23,12 @@ type ChannelPinsRoute = `/api/v1/channels/${string}/pins`;
 type VoiceRoute = `/api/v1/channels/${string}/${"voice-token" | "screen-share-token" | "voice-deafen"
   | "screen-share/meta" | "screen-share/preview" | "screen-share/watching"}`
   | `/api/v1/channels/${string}/screen-share/preview/${string}`;
+type ActivityRoute = "/api/v1/activities" | `/api/v1/channels/${string}/activities`
+  | `/api/v1/activities/${string}` | `/api/v1/activities/${string}/${"join" | "leave" | "action"}`;
 type Route = "/api/v1/admin" | "/api/v1/auth/redeem" | "/api/v1/auth/logout" | "/api/v1/bootstrap" | "/api/v1/profile"
   | "/api/v1/users" | `/api/v1/users/${string}` | `/api/v1/avatars/${string}` | "/api/v1/channels"
   | "/api/v1/read-states" | "/api/v1/messages/search" | `/api/v1/message-images/${string}` | MessageReactionRoute
-  | ChannelRoute | ChannelReadRoute | MessageRoute | MessageItemRoute | MessagePinRoute | ChannelPinsRoute | VoiceRoute;
+  | ChannelRoute | ChannelReadRoute | MessageRoute | MessageItemRoute | MessagePinRoute | ChannelPinsRoute | VoiceRoute | ActivityRoute;
 
 export class HttpError extends Error {
   constructor(
@@ -43,7 +47,8 @@ async function request(
     token?: string;
     body?: AdminAction | RedeemRequest | SendMessageRequest | UpdateMessageRequest | UpdateProfileRequest
       | CreateChannelRequest | UpdateChannelRequest | SetMessageReactionRequest | MarkChannelReadRequest
-      | VoiceDeafenRequest | VoiceScreenMetaRequest | VoiceScreenWatchingRequest;
+      | VoiceDeafenRequest | VoiceScreenMetaRequest | VoiceScreenWatchingRequest
+      | CreateActivityRequest | JoinActivityRequest | ActivityActionRequest;
     method?: "GET" | "POST" | "PATCH" | "DELETE";
     query?: URLSearchParams;
     signal?: AbortSignal;
@@ -576,4 +581,132 @@ export async function unpinMessage(
     throw new Error("Сервер вернул некорректное открепление сообщения.");
   }
   return message;
+}
+
+function isActivityKind(value: unknown): boolean {
+  return value === "chess";
+}
+
+function isActivityPhase(value: unknown): boolean {
+  return value === "lobby" || value === "playing" || value === "finished";
+}
+
+export function isActivitySummary(value: unknown): value is ActivitySummary {
+  if (!value || typeof value !== "object") return false;
+  const entry = value as Partial<ActivitySummary>;
+  return typeof entry.id === "string" && entry.id.length > 0
+    && typeof entry.channel_id === "string" && entry.channel_id.length > 0
+    && isActivityKind(entry.kind)
+    && isActivityPhase(entry.phase)
+    && typeof entry.created_by === "string" && entry.created_by.length > 0
+    && isIsoTime(entry.created_at)
+    && Array.isArray(entry.player_ids) && entry.player_ids.every((id) => typeof id === "string" && id.length > 0)
+    && typeof entry.max_players === "number" && Number.isInteger(entry.max_players) && entry.max_players > 0
+    && typeof entry.spectator_count === "number" && Number.isInteger(entry.spectator_count) && entry.spectator_count >= 0
+    && typeof entry.revision === "number" && Number.isSafeInteger(entry.revision) && entry.revision >= 0
+    && (entry.meta === undefined || typeof entry.meta === "string");
+}
+
+function isActivitySeat(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const seat = value as { slot?: unknown; user_id?: unknown; disconnected_until?: unknown };
+  return typeof seat.slot === "string" && seat.slot.length > 0
+    && typeof seat.user_id === "string" && seat.user_id.length > 0
+    && (seat.disconnected_until === undefined || isIsoTime(seat.disconnected_until));
+}
+
+export function isActivityState(value: unknown): value is ActivityState {
+  if (!value || typeof value !== "object") return false;
+  const state = value as Partial<ActivityState>;
+  return typeof state.id === "string" && state.id.length > 0
+    && typeof state.channel_id === "string" && state.channel_id.length > 0
+    && isActivityKind(state.kind)
+    && isActivityPhase(state.phase)
+    && typeof state.created_by === "string" && state.created_by.length > 0
+    && isIsoTime(state.created_at)
+    && typeof state.revision === "number" && Number.isSafeInteger(state.revision) && state.revision >= 0
+    && isIsoTime(state.server_now)
+    && Array.isArray(state.seats) && state.seats.every(isActivitySeat)
+    && Array.isArray(state.spectator_ids) && state.spectator_ids.every((id) => typeof id === "string" && id.length > 0)
+    && Boolean(state.payload && typeof state.payload === "object"
+      && "kind" in state.payload && isActivityKind((state.payload as { kind?: unknown }).kind)
+      && "data" in state.payload && typeof (state.payload as { data?: unknown }).data === "object"
+      && (state.payload as { data?: unknown }).data !== null);
+}
+
+export async function listActivities(
+  profile: ServerProfile, token: string, signal?: AbortSignal,
+): Promise<ActivitySummary[]> {
+  const response = await request(profile, "/api/v1/activities", { token, signal });
+  const value: unknown = await response.json();
+  if (!Array.isArray(value) || !value.every(isActivitySummary)) {
+    throw new Error("Сервер вернул некорректный список активностей.");
+  }
+  return value;
+}
+
+export async function createActivity(
+  profile: ServerProfile, token: string, channelId: string, body: CreateActivityRequest, signal?: AbortSignal,
+): Promise<ActivityState> {
+  const response = await request(profile, `/api/v1/channels/${encodeURIComponent(channelId)}/activities`, {
+    token, method: "POST", body, signal,
+  });
+  const value: unknown = await response.json();
+  if (!isActivityState(value)) {
+    throw new Error("Сервер вернул некорректную активность.");
+  }
+  return value;
+}
+
+export async function getActivity(
+  profile: ServerProfile, token: string, activityId: string, signal?: AbortSignal,
+): Promise<ActivityState> {
+  const response = await request(profile, `/api/v1/activities/${encodeURIComponent(activityId)}`, { token, signal });
+  const value: unknown = await response.json();
+  if (!isActivityState(value)) {
+    throw new Error("Сервер вернул некорректную активность.");
+  }
+  return value;
+}
+
+export async function joinActivity(
+  profile: ServerProfile, token: string, activityId: string, body: JoinActivityRequest = {}, signal?: AbortSignal,
+): Promise<ActivityState> {
+  const response = await request(profile, `/api/v1/activities/${encodeURIComponent(activityId)}/join`, {
+    token, method: "POST", body, signal,
+  });
+  const value: unknown = await response.json();
+  if (!isActivityState(value)) {
+    throw new Error("Сервер вернул некорректную активность.");
+  }
+  return value;
+}
+
+export async function leaveActivity(
+  profile: ServerProfile, token: string, activityId: string, signal?: AbortSignal,
+): Promise<void> {
+  await request(profile, `/api/v1/activities/${encodeURIComponent(activityId)}/leave`, {
+    token, method: "POST", signal,
+  });
+}
+
+export async function sendActivityAction(
+  profile: ServerProfile, token: string, activityId: string, body: ActivityActionRequest, signal?: AbortSignal,
+): Promise<ActivityState> {
+  const response = await request(profile, `/api/v1/activities/${encodeURIComponent(activityId)}/action`, {
+    token, method: "POST", body, signal,
+  });
+  const value: unknown = await response.json();
+  if (!isActivityState(value)) {
+    throw new Error("Сервер вернул некорректное состояние активности.");
+  }
+  return value;
+}
+
+export async function deleteActivity(
+  profile: ServerProfile, token: string, activityId: string, signal?: AbortSignal,
+): Promise<void> {
+  await request(profile, `/api/v1/activities/${encodeURIComponent(activityId)}`, {
+    token, method: "DELETE", signal,
+  });
 }

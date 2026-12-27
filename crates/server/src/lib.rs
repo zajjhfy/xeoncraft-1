@@ -1,3 +1,4 @@
+mod activities;
 pub mod auth;
 pub mod backup;
 mod channels;

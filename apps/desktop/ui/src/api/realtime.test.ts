@@ -323,4 +323,63 @@ describe("application WebSocket", () => {
     expect(connection.getStatus()).toBe("protocol-error");
     expect(detached).toHaveBeenCalledTimes(2);
   });
+
+  it("parses activity.snapshot, activity.updated, and activity.closed frames strictly", () => {
+    const summary = {
+      id: "act-1",
+      channel_id: "voice-1",
+      kind: "chess",
+      phase: "lobby",
+      created_by: "u-1",
+      created_at: "2026-12-28T00:00:00Z",
+      player_ids: ["u-1"],
+      max_players: 2,
+      spectator_count: 0,
+      revision: 1,
+      meta: "Blitz 3+0",
+    };
+    const state = {
+      id: "act-1",
+      channel_id: "voice-1",
+      kind: "chess",
+      phase: "lobby",
+      created_by: "u-1",
+      created_at: "2026-12-28T00:00:00Z",
+      revision: 1,
+      server_now: "2026-12-28T00:00:00Z",
+      seats: [{ slot: "white", user_id: "u-1" }],
+      spectator_ids: [],
+      payload: { kind: "chess", data: {} },
+    };
+
+    expect(parseServerFrame(JSON.stringify({ type: "activity.snapshot", activities: [summary] })))
+      .toEqual({ type: "activity.snapshot", activities: [summary] });
+    expect(parseServerFrame(JSON.stringify({ type: "activity.updated", summary })))
+      .toEqual({ type: "activity.updated", summary });
+    expect(parseServerFrame(JSON.stringify({ type: "activity.updated", summary, state })))
+      .toEqual({ type: "activity.updated", summary, state });
+    expect(parseServerFrame(JSON.stringify({
+      type: "activity.closed",
+      activity_id: "act-1",
+      channel_id: "voice-1",
+      reason: "channel_deleted",
+    }))).toEqual({
+      type: "activity.closed",
+      activity_id: "act-1",
+      channel_id: "voice-1",
+      reason: "channel_deleted",
+    });
+
+    expect(() => parseServerFrame(JSON.stringify({
+      type: "activity.updated",
+      summary,
+      state: { ...state, id: "mismatch" },
+    }))).toThrow();
+    expect(() => parseServerFrame(JSON.stringify({
+      type: "activity.closed",
+      activity_id: "act-1",
+      channel_id: "voice-1",
+      reason: "invalid",
+    }))).toThrow();
+  });
 });

@@ -1,5 +1,5 @@
 import {
-  EyeOff, HeadphoneOff, Headphones, LayoutGrid, Maximize2, Mic, MicOff, Minimize2,
+  EyeOff, Gamepad2, HeadphoneOff, Headphones, LayoutGrid, Maximize2, Mic, MicOff, Minimize2,
   PhoneOff, ScreenShare, ScreenShareOff, Volume2, VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -7,9 +7,15 @@ import type { ReactNode } from "react";
 import { RemoteVideoTrack, TrackEvent } from "livekit-client";
 import type { LocalVideoTrack } from "livekit-client";
 import { Button } from "../../components/ui/button";
-import type { Channel, MemberSummary, User, VoiceParticipant, VoiceSnapshot } from "../../generated/protocol";
+import type {
+  ActivityAction, ActivitySummary, Channel, MemberSummary, User, VoiceParticipant, VoiceSnapshot,
+} from "../../generated/protocol";
+import { ActivityGridCard, ActivityMiniCard } from "../activities/activity-grid-card";
+import { ActivityStage } from "../activities/activity-stage";
+import type { ActivityComponentProps, ActivityStateSnapshot } from "../activities/types";
 import type { OpenProfile } from "../profile-dialog";
 import { ServerAvatar } from "../server-avatar";
+import type { SoundPlayer } from "../sound-effects";
 import type { RoomParticipantState, ScreenShareStream } from "./call";
 import { canAdjustParticipantVolume, ParticipantVolumeMenu } from "./channels";
 import type { VoiceRooms, VolumeMenuAnchor } from "./channels";
@@ -404,6 +410,21 @@ export function VoiceCallScreen({
   toolbar,
   focusedStreamId,
   setFocusedStreamId,
+  activities = [],
+  activityStates,
+  focusedActivityId = null,
+  setFocusedActivityId,
+  busyActivityIds,
+  activityError,
+  onClearActivityError,
+  onOpenActivity,
+  onActionActivity,
+  onJoinSeatActivity,
+  onLeaveActivity,
+  onCloseActivity,
+  onOpenLauncher,
+  sounds,
+  isAdmin = false,
   openProfile,
   closeProfile,
   profileAnchor,
@@ -416,6 +437,21 @@ export function VoiceCallScreen({
   toolbar: ReactNode;
   focusedStreamId: string | null;
   setFocusedStreamId: (id: string | null) => void;
+  activities?: readonly ActivitySummary[];
+  activityStates?: ReadonlyMap<string, ActivityStateSnapshot>;
+  focusedActivityId?: string | null;
+  setFocusedActivityId?: (id: string | null) => void;
+  busyActivityIds?: ReadonlySet<string>;
+  activityError?: string;
+  onClearActivityError?: () => void;
+  onOpenActivity?: (activityId: string) => void;
+  onActionActivity?: (activityId: string, action: ActivityAction, expectedRevision?: number) => Promise<boolean>;
+  onJoinSeatActivity?: (activityId: string, slot?: string) => Promise<boolean>;
+  onLeaveActivity?: (activityId: string) => Promise<void>;
+  onCloseActivity?: (activityId: string) => Promise<void>;
+  onOpenLauncher?: () => void;
+  sounds?: SoundPlayer;
+  isAdmin?: boolean;
   openProfile: OpenProfile;
   closeProfile: () => void;
   profileAnchor?: HTMLButtonElement;
@@ -442,16 +478,21 @@ export function VoiceCallScreen({
   const stageRef = useRef<HTMLDivElement>(null);
   const closeVolume = useCallback(() => setVolumeMenu(null), []);
 
-  const focusedStream = screenShares.find((stream) => stream.id === focusedStreamId && stream.viewing);
+  const focusedActivity = focusedActivityId
+    ? activities.find((item) => item.id === focusedActivityId)
+    : undefined;
+  const focusedStream = focusedActivity
+    ? undefined
+    : screenShares.find((stream) => stream.id === focusedStreamId && stream.viewing);
 
   const hadFocusedStreamRef = useRef(false);
   useEffect(() => {
     const hadFocused = hadFocusedStreamRef.current;
     hadFocusedStreamRef.current = Boolean(focusedStream);
-    if ((hadFocused && !focusedStream) || focusedStream?.isLocal || screenShares.length === 0) {
+    if (!focusedActivity && ((hadFocused && !focusedStream) || focusedStream?.isLocal || screenShares.length === 0)) {
       exitFullscreenIfOwned(callScreenRef.current);
     }
-  }, [focusedStream, screenShares.length]);
+  }, [focusedActivity, focusedStream, screenShares.length]);
 
   useEffect(() => {
     const container = callScreenRef.current;
@@ -525,11 +566,19 @@ export function VoiceCallScreen({
       void document.exitFullscreen().catch(() => undefined);
     }
     setFocusedStreamId(null);
+    setFocusedActivityId?.(null);
   }
 
   function openStreamStage(stream: ScreenShareStream) {
     if (!stream.viewing) call.setStreamViewing(stream.id, true);
+    setFocusedActivityId?.(null);
     setFocusedStreamId(stream.id);
+  }
+
+  function openActivityStage(activityId: string) {
+    setFocusedStreamId(null);
+    if (onOpenActivity) onOpenActivity(activityId);
+    else setFocusedActivityId?.(activityId);
   }
 
   function renderParticipantTile(entry: CallParticipantCard, compact: boolean) {
@@ -621,9 +670,44 @@ export function VoiceCallScreen({
     );
   }
 
-  const otherStreams = focusedStream
-    ? screenShares.filter((stream) => stream.id !== focusedStream.id)
-    : [];
+  const otherStreams = focusedActivity
+    ? screenShares
+    : focusedStream
+      ? screenShares.filter((stream) => stream.id !== focusedStream.id)
+      : [];
+  const otherActivities = focusedActivity
+    ? activities.filter((item) => item.id !== focusedActivity.id)
+    : activities;
+  const focusedActivitySnapshot = focusedActivity ? activityStates?.get(focusedActivity.id) : undefined;
+  const focusedActivityProps: ActivityComponentProps | undefined = focusedActivity && focusedActivitySnapshot
+    ? {
+      state: focusedActivitySnapshot.state,
+      receivedAtMs: focusedActivitySnapshot.receivedAtMs,
+      selfId: self.id,
+      isAdmin,
+      members,
+      speakingUserIds,
+      deafened,
+      busy: Boolean(busyActivityIds?.has(focusedActivity.id)),
+      error: activityError,
+      sounds,
+      onAction: (action, expectedRevision) => (
+        onActionActivity ? onActionActivity(focusedActivity.id, action, expectedRevision) : Promise.resolve(false)
+      ),
+      onJoinSeat: (slot) => (
+        onJoinSeatActivity ? onJoinSeatActivity(focusedActivity.id, slot) : Promise.resolve(false)
+      ),
+      onLeave: async () => {
+        exitStage();
+        await onLeaveActivity?.(focusedActivity.id);
+      },
+      onClose: async () => {
+        exitStage();
+        await onCloseActivity?.(focusedActivity.id);
+      },
+      onClearError: () => onClearActivityError?.(),
+    }
+    : undefined;
 
   return (
     <section ref={callScreenRef} className="chat-panel voice-call-screen" aria-label={`Голосовой канал ${channel.name}`}>
@@ -658,7 +742,61 @@ export function VoiceCallScreen({
         )}
 
         <div className="voice-call-stage-area">
-          {focusedStream ? (
+          {focusedActivity ? (
+            <div className="voice-stage-layout">
+              <div ref={stageRef} className="activity-stage-host" data-fullscreen={isFullscreen ? "true" : undefined}>
+                <ActivityStage
+                  summary={focusedActivity}
+                  props={focusedActivityProps}
+                  isFullscreen={isFullscreen}
+                  onToggleFullscreen={toggleStageFullscreen}
+                  onMinimize={exitStage}
+                  onLeave={() => {
+                    exitStage();
+                    void onLeaveActivity?.(focusedActivity.id);
+                  }}
+                />
+              </div>
+
+              <div className="voice-stage-strip" aria-label="Участники, активности и трансляции">
+                {otherActivities.map((item) => (
+                  <ActivityMiniCard
+                    key={item.id}
+                    summary={item}
+                    disabled={disabled}
+                    onOpen={() => openActivityStage(item.id)}
+                  />
+                ))}
+                {otherStreams.map((stream) => {
+                  const streamer = resolveUser(stream.userId, stream.name);
+                  return (
+                    <button
+                      key={stream.id}
+                      type="button"
+                      className="voice-stage-mini-stream"
+                      aria-label={stream.isNativePreview && !stream.viewing
+                        ? "Показать предпросмотр"
+                        : `${stream.viewing ? "Переключиться на стрим" : "Смотреть стрим"} ${streamer.display_name}`}
+                      disabled={disabled}
+                      onClick={() => openStreamStage(stream)}
+                    >
+                      {stream.track ? (
+                        <ScreenShareVideo track={stream.track} isLocal={stream.isLocal && !stream.isNativePreview}
+                          label={`Стрим ${streamer.display_name}`} />
+                      ) : (
+                        <span className="voice-stream-placeholder"><ServerAvatar user={streamer} /></span>
+                      )}
+                      <span className="voice-stage-mini-label">
+                        <span className="voice-live-badge">LIVE</span>
+                        <span className="truncate">{streamer.display_name}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+                {participants.map((entry) => renderParticipantTile(entry, true))}
+              </div>
+            </div>
+          ) : focusedStream ? (
             <div className="voice-stage-layout">
               <div
                 ref={stageRef}
@@ -724,6 +862,14 @@ export function VoiceCallScreen({
               </div>
 
               <div className="voice-stage-strip" aria-label="Участники и другие трансляции">
+                {otherActivities.map((item) => (
+                  <ActivityMiniCard
+                    key={item.id}
+                    summary={item}
+                    disabled={disabled}
+                    onOpen={() => openActivityStage(item.id)}
+                  />
+                ))}
                 {otherStreams.map((stream) => {
                   const streamer = resolveUser(stream.userId, stream.name);
                   return (
@@ -755,6 +901,24 @@ export function VoiceCallScreen({
             </div>
           ) : (
             <div className="voice-grid-scroll">
+              {activities.length > 0 && (
+                <div
+                  className="voice-activities-grid"
+                  data-count={activities.length === 1 ? "1" : "many"}
+                  aria-label="Активности в канале"
+                >
+                  {activities.map((item) => (
+                    <ActivityGridCard
+                      key={item.id}
+                      summary={item}
+                      members={members}
+                      selfId={self.id}
+                      disabled={disabled}
+                      onOpen={() => openActivityStage(item.id)}
+                    />
+                  ))}
+                </div>
+              )}
               {screenShares.length > 0 && (
                 <div
                   className="voice-streams-grid"
@@ -779,7 +943,7 @@ export function VoiceCallScreen({
               <div
                 className="voice-participant-grid"
                 data-count={participants.length <= 4 ? String(participants.length) : "many"}
-                data-has-streams={screenShares.length > 0 ? "true" : undefined}
+                data-has-streams={screenShares.length > 0 || activities.length > 0 ? "true" : undefined}
                 aria-label="Участники звонка"
               >
                 {participants.map((entry) => renderParticipantTile(entry, false))}
@@ -825,6 +989,17 @@ export function VoiceCallScreen({
               {screenSharing
                 ? <ScreenShareOff size={20} aria-hidden="true" />
                 : <ScreenShare size={20} aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              className="voice-dock-button"
+              data-accent={focusedActivity ? "true" : undefined}
+              aria-label="Активности"
+              title="Активности"
+              disabled={disabled || !connected || !onOpenLauncher}
+              onClick={onOpenLauncher}
+            >
+              <Gamepad2 size={20} aria-hidden="true" />
             </button>
             <span className="voice-dock-divider" aria-hidden="true" />
             <button
