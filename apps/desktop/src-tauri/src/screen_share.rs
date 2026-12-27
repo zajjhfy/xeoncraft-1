@@ -24,7 +24,10 @@ use livekit::{
 use protocol::native::{
     SCREEN_SHARE_NOTICE_EVENT, ScreenShareNotice, ScreenSharePickerTheme, ScreenShareSelectionInfo,
 };
+use serde::{Deserialize, Serialize};
 use std::{
+    fs,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -98,7 +101,8 @@ fn first_frame_error(still_minimized: bool) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum ScreenSharePreset {
     Fps15,
     #[default]
@@ -182,13 +186,43 @@ enum Source {
 #[derive(Clone)]
 struct Selection {
     source: Source,
-    sound: bool,
-    preset: ScreenSharePreset,
+    preferences: PickerPreferences,
     title: String,
 }
 
-#[derive(Default)]
-pub(crate) struct Sharing(Arc<Mutex<Option<Share>>>);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct PickerPreferences {
+    preset: ScreenSharePreset,
+    sound: bool,
+}
+
+struct StoredPickerPreferences {
+    path: PathBuf,
+    current: PickerPreferences,
+}
+
+impl StoredPickerPreferences {
+    fn load(path: PathBuf) -> Self {
+        let current = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self { path, current }
+    }
+
+    fn remember(&mut self, preferences: PickerPreferences) {
+        self.current = preferences;
+        if crate::profile::save_json(&self.path, &preferences).is_err() {
+            eprintln!("Не удалось сохранить настройки демонстрации экрана.");
+        }
+    }
+}
+
+pub(crate) struct Sharing {
+    slot: Arc<Mutex<Option<Share>>>,
+    preferences: Arc<Mutex<StoredPickerPreferences>>,
+}
 
 struct Share {
     id: String,
@@ -227,7 +261,7 @@ pub(crate) async fn pick_screen_share(
     let owner = webview.window().hwnd().map_err(|_| CAPTURE_ERROR)?.0 as usize;
     let picker_theme = picker::PickerTheme::from_dto(theme);
     let mut cancel = {
-        let mut slot = sharing.0.lock().map_err(|_| BUSY)?;
+        let mut slot = sharing.slot.lock().map_err(|_| BUSY)?;
         if slot.is_some() {
             return Err(BUSY);
         }
@@ -243,8 +277,22 @@ pub(crate) async fn pick_screen_share(
         cancelled
     };
     let picker_cancel = cancel.clone();
+    let preferences = sharing.preferences.clone();
     let selected = tauri::async_runtime::spawn_blocking(move || {
-        picker::pick(owner, picker_cancel, picker_theme)
+        let initial = preferences
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .current;
+        let selection = picker::pick(owner, picker_cancel.clone(), picker_theme, initial)?;
+        if let Some(selection) = &selection {
+            let mut stored = preferences
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if !*picker_cancel.borrow() {
+                stored.remember(selection.preferences);
+            }
+        }
+        Ok(selection)
     })
     .await
     .map_err(|_| CAPTURE_ERROR)
@@ -252,12 +300,12 @@ pub(crate) async fn pick_screen_share(
     if let Ok(Some(selection)) = selected {
         let info = ScreenShareSelectionInfo {
             title: preview::sanitize_title(&selection.title),
-            quality: selection.preset.label().to_owned(),
-            has_audio: selection.sound,
+            quality: selection.preferences.preset.label().to_owned(),
+            has_audio: selection.preferences.sound,
         };
         // Ask before the WebView requests the short-lived LiveKit token.
         let border = capture_border(&mut cancel).await;
-        let mut slot = sharing.0.lock().map_err(|_| BUSY)?;
+        let mut slot = sharing.slot.lock().map_err(|_| BUSY)?;
         if let Some(share) = slot
             .as_mut()
             .filter(|share| share.id == id && !*share.cancel.borrow())
@@ -267,7 +315,7 @@ pub(crate) async fn pick_screen_share(
         }
         return Ok(None);
     }
-    clear(&sharing.0, &id);
+    clear(&sharing.slot, &id);
     selected.map(|_| None)
 }
 
@@ -311,7 +359,7 @@ pub(crate) async fn stop_screen_share(
     sharing: State<'_, Sharing>,
 ) -> Result<(), &'static str> {
     let (selected, mut done) = {
-        let slot = sharing.0.lock().map_err(|_| BUSY)?;
+        let slot = sharing.slot.lock().map_err(|_| BUSY)?;
         let Some(share) = slot.as_ref().filter(|share| share.id == id) else {
             return Ok(());
         };
@@ -319,7 +367,7 @@ pub(crate) async fn stop_screen_share(
         (share.selection.is_some(), share.done.clone())
     };
     if selected {
-        clear(&sharing.0, &id);
+        clear(&sharing.slot, &id);
     } else {
         let _ = done.wait_for(|done| *done).await;
     }
@@ -327,9 +375,16 @@ pub(crate) async fn stop_screen_share(
 }
 
 impl Sharing {
+    pub(crate) fn new(preferences_path: PathBuf) -> Self {
+        Self {
+            slot: Arc::new(Mutex::new(None)),
+            preferences: Arc::new(Mutex::new(StoredPickerPreferences::load(preferences_path))),
+        }
+    }
+
     pub(crate) fn stop_all(&self) {
         let share = {
-            let mut slot = self.0.lock().unwrap_or_else(|error| error.into_inner());
+            let mut slot = self.slot.lock().unwrap_or_else(|error| error.into_inner());
             slot.take()
         };
         if let Some(share) = share {
@@ -346,7 +401,7 @@ impl Sharing {
         app: AppHandle,
     ) -> Result<(), &'static str> {
         let ((selection, border), cancel) = {
-            let mut slot = self.0.lock().map_err(|_| BUSY)?;
+            let mut slot = self.slot.lock().map_err(|_| BUSY)?;
             let Some(share) = slot
                 .as_mut()
                 .filter(|share| share.id == id && !*share.cancel.borrow())
@@ -359,7 +414,7 @@ impl Sharing {
             )
         };
         let active = ActiveShare {
-            slot: self.0.clone(),
+            slot: self.slot.clone(),
             id: id.clone(),
         };
         // Keep cleanup alive if the WebView that invoked this command is destroyed.
@@ -393,7 +448,7 @@ async fn publish(
     app: AppHandle,
     mut cancel: watch::Receiver<bool>,
 ) -> Result<(), &'static str> {
-    let audio_target = if selection.sound {
+    let audio_target = if selection.preferences.sound {
         audio::Target::from_source(selection.source)
     } else {
         None
@@ -422,7 +477,7 @@ async fn publish(
     }
     let (screen, mut frames) = watch::channel(None);
     let source = selection.source;
-    let frame_interval = selection.preset.frame_interval();
+    let frame_interval = selection.preferences.preset.frame_interval();
     let capture = tauri::async_runtime::spawn_blocking(move || {
         let color_info = match source {
             Source::Window { window, .. } => {
@@ -501,7 +556,7 @@ async fn publish(
             () = stopped(&mut cancel) => return Ok(()),
             result = Room::connect(&endpoint, &token, options) => result.map_err(|_| CONNECTION_ERROR)?,
         };
-        let opts = selection.preset.publish_options(first_w, first_h);
+        let opts = selection.preferences.preset.publish_options(first_w, first_h);
         let local = room.local_participant();
         let result = tokio::select! {
             biased;
@@ -898,7 +953,7 @@ mod tests {
     fn insert_share(sharing: &Sharing, id: &str) -> (watch::Receiver<bool>, watch::Receiver<bool>) {
         let (cancel, cancelled) = watch::channel(false);
         let (finished, done) = watch::channel(false);
-        *sharing.0.lock().unwrap() = Some(Share {
+        *sharing.slot.lock().unwrap() = Some(Share {
             id: id.to_owned(),
             cancel,
             done: done.clone(),
@@ -910,21 +965,22 @@ mod tests {
 
     #[test]
     fn stop_all_releases_slot_and_old_drop_does_not_clear_new_share() {
-        let sharing = Sharing::default();
+        let directory = tempfile::tempdir().unwrap();
+        let sharing = Sharing::new(directory.path().join("screen-share-preferences.json"));
         let (cancelled_old, done_old) = insert_share(&sharing, "old");
         let old_guard = ActiveShare {
-            slot: sharing.0.clone(),
+            slot: sharing.slot.clone(),
             id: "old".to_owned(),
         };
 
         sharing.stop_all();
-        assert!(sharing.0.lock().unwrap().is_none());
+        assert!(sharing.slot.lock().unwrap().is_none());
         assert!(*cancelled_old.borrow());
         assert!(*done_old.borrow());
 
         let (cancelled_new, done_new) = insert_share(&sharing, "new");
         drop(old_guard);
-        assert!(sharing.0.lock().unwrap().is_some());
+        assert!(sharing.slot.lock().unwrap().is_some());
         assert!(!*cancelled_new.borrow());
         assert!(!*done_new.borrow());
     }
@@ -933,6 +989,37 @@ mod tests {
     fn first_frame_error_distinguishes_minimized_windows() {
         assert_eq!(first_frame_error(true), MINIMIZED_CAPTURE_ERROR);
         assert_eq!(first_frame_error(false), CAPTURE_ERROR);
+    }
+
+    #[test]
+    fn picker_preferences_restore_last_choice_and_default_if_missing_or_invalid() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("screen-share-preferences.json");
+        let mut stored = StoredPickerPreferences::load(path.clone());
+        let defaults = PickerPreferences {
+            preset: ScreenSharePreset::Fps30,
+            sound: false,
+        };
+        assert_eq!(stored.current, defaults);
+
+        let selected = PickerPreferences {
+            preset: ScreenSharePreset::Fps60,
+            sound: true,
+        };
+        stored.remember(selected);
+        assert_eq!(
+            StoredPickerPreferences::load(path.clone()).current,
+            selected
+        );
+
+        stored.remember(defaults);
+        assert_eq!(
+            StoredPickerPreferences::load(path.clone()).current,
+            defaults
+        );
+
+        fs::write(&path, br#"{"preset":"fps_unknown","sound":true}"#).unwrap();
+        assert_eq!(StoredPickerPreferences::load(path).current, defaults);
     }
 
     #[test]

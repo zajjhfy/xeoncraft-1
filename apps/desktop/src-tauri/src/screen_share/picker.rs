@@ -1,4 +1,4 @@
-use super::{CAPTURE_ERROR, ScreenSharePreset, Selection, Source};
+use super::{CAPTURE_ERROR, PickerPreferences, ScreenSharePreset, Selection, Source};
 use protocol::native::ScreenSharePickerTheme;
 use std::{
     cell::{Cell, RefCell},
@@ -1418,8 +1418,10 @@ impl Dialog {
         };
         *self.result.borrow_mut() = Some(Selection {
             source: entry.source,
-            sound: self.sound.get(),
-            preset: self.fps.get(),
+            preferences: PickerPreferences {
+                preset: self.fps.get(),
+                sound: self.sound.get(),
+            },
             title: entry.name.clone(),
         });
         self.closing.set(true);
@@ -2567,6 +2569,7 @@ pub(super) fn pick(
     owner: usize,
     cancel: watch::Receiver<bool>,
     theme: PickerTheme,
+    preferences: PickerPreferences,
 ) -> Result<Option<Selection>, &'static str> {
     let owner = owner as HWND;
     let windows: Vec<Entry> = Window::enumerate()
@@ -2698,8 +2701,8 @@ pub(super) fn pick(
             buffer: RefCell::new(None),
             result: RefCell::new(None),
             closing: Cell::new(false),
-            sound: Cell::new(false),
-            fps: Cell::new(ScreenSharePreset::default()),
+            sound: Cell::new(preferences.sound),
+            fps: Cell::new(preferences.preset),
             dpi,
             theme,
         };

@@ -530,7 +530,9 @@ pub fn run() {
             };
             app.manage(UpdaterState::default());
             #[cfg(windows)]
-            app.manage(crate::screen_share::Sharing::default());
+            app.manage(crate::screen_share::Sharing::new(
+                config_dir.join("screen-share-preferences.json"),
+            ));
             app.manage(Runtime {
                 path,
                 prefilled,
