@@ -1048,8 +1048,8 @@ export function VoiceQuickControls({ voice, disabled = false, onOpenSettings }: 
       <Button
         variant="ghost"
         className="profile-action profile-settings-action"
-        aria-label="Настройки голоса"
-        title="Настройки голоса"
+        aria-label="Настройки"
+        title="Настройки"
         disabled={disabled}
         onClick={(event) => {
           closeMenu();

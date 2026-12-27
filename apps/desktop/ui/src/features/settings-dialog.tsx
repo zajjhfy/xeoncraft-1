@@ -29,6 +29,27 @@ const sections = {
 };
 export type SettingsSection = keyof typeof sections;
 
+export const DEFAULT_SETTINGS_SECTION: SettingsSection = "voice";
+const LAST_SETTINGS_SECTION_KEY = "xeoncraft.settingsSection";
+
+export function loadLastSettingsSection(): SettingsSection {
+  try {
+    const saved = localStorage.getItem(LAST_SETTINGS_SECTION_KEY);
+    if (saved && Object.hasOwn(sections, saved)) return saved as SettingsSection;
+  } catch {
+    return DEFAULT_SETTINGS_SECTION;
+  }
+  return DEFAULT_SETTINGS_SECTION;
+}
+
+export function saveLastSettingsSection(section: SettingsSection): void {
+  try {
+    localStorage.setItem(LAST_SETTINGS_SECTION_KEY, section);
+  } catch {
+    /* The selection remains available in the current workspace. */
+  }
+}
+
 type AccountSettings = {
   user: AccountProfile;
   call: VoiceCall;

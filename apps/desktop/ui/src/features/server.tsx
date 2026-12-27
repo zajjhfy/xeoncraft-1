@@ -26,7 +26,7 @@ import { formatUnreadCount, useReadStates } from "./read-states";
 import type { ChannelUnreadState } from "./read-states";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
-import { SettingsDialog } from "./settings-dialog";
+import { DEFAULT_SETTINGS_SECTION, loadLastSettingsSection, saveLastSettingsSection, SettingsDialog } from "./settings-dialog";
 import type { SettingsSection } from "./settings-dialog";
 import {
   clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH, loadMembersWidth, loadSidebarWidth, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH,
@@ -272,6 +272,7 @@ function ChannelWorkspace({
   });
   const [membersOpen, setMembersOpen] = useState(() => window.matchMedia("(min-width: 1150px)").matches);
   const [profileCard, setProfileCard] = useState<{ id: string; anchor: HTMLButtonElement }>();
+  const [lastSettingsSection, setLastSettingsSection] = useState(loadLastSettingsSection);
   const closeProfile = useCallback(() => setProfileCard(undefined), []);
   const openProfile: OpenProfile = (id, anchor) => {
     setProfileCard((previous) => previous?.anchor === anchor ? undefined : { id, anchor });
@@ -701,7 +702,9 @@ function ChannelWorkspace({
                 disabled={disabled}
                 onOpenSettings={(anchor) => {
                   closeProfile();
-                  setSettingsModal({ anchor, section: "voice" });
+                  const section = lastSettingsSection === "developer" && data.user.role !== "founder"
+                    ? DEFAULT_SETTINGS_SECTION : lastSettingsSection;
+                  setSettingsModal({ anchor, section });
                 }}
               />
             </div>
@@ -821,7 +824,11 @@ function ChannelWorkspace({
       {settingsModal && (
         <SettingsDialog
           updater={updater} selectedSection={settingsModal.section}
-          selectSection={(section) => setSettingsModal({ ...settingsModal, section })}
+          selectSection={(section) => {
+            setLastSettingsSection(section);
+            saveLastSettingsSection(section);
+            setSettingsModal({ ...settingsModal, section });
+          }}
           account={{
             user: data.user, call: voice.call, view: voice.callView, sounds,
             shortcuts: voiceShortcuts, setShortcuts: updateVoiceShortcuts, shortcutStorageError,
