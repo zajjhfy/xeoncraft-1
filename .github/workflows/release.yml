@@ -187,9 +187,21 @@ jobs:
       - uses: actions/checkout@v6
       - name: Validate Compose configurations
         run: |
+          bash -n deploy/rollout.sh
           docker compose --env-file deploy/.env.ci config -q
           docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file deploy/.env.ci config -q
-          docker compose --env-file deploy/.env.ci run --rm --no-deps -T -e CADDY_SITE=http://:8080 -e CADDY_TLS= caddy caddy validate --config /etc/xeoncraft-deploy/Caddyfile --adapter caddyfile
+      - name: Validate and reload Caddy while its static IP is in use
+        env:
+          COMPOSE_PROJECT_NAME: xeoncraft-rollout-test
+          COMPOSE_ENV_FILES: deploy/.env.ci
+          BUILD_SERVER_IMAGE: "false"
+          COMPOSE_CHANGED: "false"
+          CADDY_CHANGED: "true"
+          LIVEKIT_CHANGED: "false"
+        run: |
+          trap 'docker compose --env-file deploy/.env.ci down -v' EXIT
+          docker compose --env-file deploy/.env.ci up -d --no-deps --wait caddy
+          bash deploy/rollout.sh
 
   deploy-server:
     needs: [verify, verify-compose]
@@ -282,39 +294,13 @@ jobs:
             deploy/livekit.yaml \
             deploy/channels.toml \
             deploy/transfer.py \
+            deploy/rollout.sh \
+            deploy/validate-caddy.yml \
             deploy/backup-sqlite.sh \
             | ssh "${SSH_OPTS[@]}" "${TARGET}" "tar -xf - -C /opt/xeoncraft && chmod +x /opt/xeoncraft/deploy/backup-sqlite.sh"
 
-          ssh "${SSH_OPTS[@]}" "${TARGET}" \
-            "BUILD_SERVER_IMAGE='${BUILD_SERVER_IMAGE}' CADDY_CHANGED='${CADDY_CHANGED}' LIVEKIT_CHANGED='${LIVEKIT_CHANGED}' COMPOSE_CHANGED='${COMPOSE_CHANGED}' bash -s" <<'EOF'
-          set -euo pipefail
-          cd /opt/xeoncraft
-
-          if [[ "${BUILD_SERVER_IMAGE}" == "true" || "${COMPOSE_CHANGED}" == "true" ]]; then
-            /opt/xeoncraft/deploy/backup-sqlite.sh pre-deploy
-            if [[ "${BUILD_SERVER_IMAGE}" == "true" ]]; then
-              docker compose pull server
-            fi
-            docker compose up -d --no-deps --wait server
-          fi
-
-          if [[ "${COMPOSE_CHANGED}" == "true" ]]; then
-            docker compose run --rm --no-deps -T caddy caddy validate --config /etc/xeoncraft-deploy/Caddyfile --adapter caddyfile
-            docker compose up -d --no-deps caddy
-          elif [[ "${CADDY_CHANGED}" == "true" ]]; then
-            docker compose exec -T caddy caddy validate --config /etc/xeoncraft-deploy/Caddyfile --adapter caddyfile
-          fi
-          # Compose may reuse the running Caddy container with its old in-memory routes.
-          if [[ "${CADDY_CHANGED}" == "true" ]]; then
-            docker compose exec -T caddy caddy reload --config /etc/xeoncraft-deploy/Caddyfile --adapter caddyfile
-          fi
-
-          if [[ "${LIVEKIT_CHANGED}" == "true" ]]; then
-            docker compose up -d --no-deps --force-recreate livekit
-          elif [[ "${COMPOSE_CHANGED}" == "true" ]]; then
-            docker compose up -d --no-deps livekit
-          fi
-          EOF
+          ssh -n "${SSH_OPTS[@]}" "${TARGET}" \
+            "cd /opt/xeoncraft && BUILD_SERVER_IMAGE='${BUILD_SERVER_IMAGE}' CADDY_CHANGED='${CADDY_CHANGED}' LIVEKIT_CHANGED='${LIVEKIT_CHANGED}' COMPOSE_CHANGED='${COMPOSE_CHANGED}' bash deploy/rollout.sh"
       - name: Verify public server readiness
         shell: bash
         run: |

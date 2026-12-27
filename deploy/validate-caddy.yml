@@ -1,0 +1,5 @@
+# Validation must not reserve the running proxy's static address.
+services:
+  caddy:
+    networks: !reset []
+    network_mode: none
