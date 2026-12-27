@@ -5,7 +5,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatConnection } from "../../api/realtime";
 import { Button } from "../../components/ui/button";
-import type { Channel, MemberSummary, ServerProfile, User, VoiceScreenShare, VoiceSnapshot } from "../../generated/protocol";
+import type { Channel, MemberSummary, ServerProfile, TrayVoice, User, VoiceScreenShare, VoiceSnapshot } from "../../generated/protocol";
 import { onLeaveVoice, onToggleDeafen, onToggleMicrophone, setTrayVoice } from "../../native/desktop";
 import type { OpenProfile } from "../profile-dialog";
 import { ServerAvatar } from "../server-avatar";
@@ -104,9 +104,16 @@ export function useVoiceRooms(
   }, [call]);
   const { phase, muted, deafened } = callView;
   const inVoice = phase === "connected" || phase === "reconnecting";
+  const trayVoice = trayVoiceState(callView, self.id);
+  const trayActive = trayVoice !== null;
+  const trayMuted = trayVoice?.muted ?? false;
+  const trayDeafened = trayVoice?.deafened ?? false;
+  const traySpeaking = trayVoice?.speaking ?? false;
   useEffect(() => {
-    void setTrayVoice(inVoice ? { muted, deafened } : null).catch(() => undefined);
-  }, [inVoice, muted, deafened]);
+    void setTrayVoice(
+      trayActive ? { muted: trayMuted, deafened: trayDeafened, speaking: traySpeaking } : null,
+    ).catch(() => undefined);
+  }, [trayActive, trayMuted, trayDeafened, traySpeaking]);
 
   const localChannelId = phase === "joining" || inVoice ? callView.channelId : undefined;
   const { screenSharing } = callView;
@@ -130,6 +137,19 @@ export function useVoiceRooms(
 }
 
 export type VoiceRooms = ReturnType<typeof useVoiceRooms>;
+
+export function trayVoiceState(
+  callView: Pick<VoiceRooms["callView"], "phase" | "muted" | "deafened" | "speakingUserIds">,
+  selfId: string,
+): TrayVoice | null {
+  const { phase, muted, deafened, speakingUserIds } = callView;
+  if (phase !== "connected" && phase !== "reconnecting") return null;
+  return {
+    muted,
+    deafened,
+    speaking: phase === "connected" && !muted && !deafened && speakingUserIds.has(selfId),
+  };
+}
 
 export type VolumeMenuAnchor = { userId: string; channelId: string; trigger: HTMLButtonElement; x: number; y: number };
 

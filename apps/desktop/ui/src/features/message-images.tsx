@@ -130,6 +130,8 @@ function ChatImage({ image, index, profile, token, maxHeight, author, createdAt 
   const cachedUrl = active ? messageImageCache.peek(profile, token, image.id) : undefined;
   const url = current?.url ?? cachedUrl;
   const failed = current !== undefined && !url;
+  const loaded = Boolean(url && decoded?.key === cacheKey);
+  const loading = !failed && !loaded;
   const size = decoded?.key === cacheKey ? decoded : image;
   const ratio = size.width / size.height;
 
@@ -159,10 +161,11 @@ function ChatImage({ image, index, profile, token, maxHeight, author, createdAt 
     <>
       <button type="button" className="chat-image" ref={tile}
         data-image-id={image.id}
+        data-loading={loading || undefined}
         data-error={failed || undefined}
-        data-loaded={Boolean(url && decoded?.key === cacheKey) || undefined}
+        data-loaded={loaded || undefined}
         style={failed ? undefined : { aspectRatio: ratio, maxWidth: Math.min(size.width, maxHeight * ratio) }}
-        aria-label={failed ? "Повторить загрузку изображения" : label}
+        aria-label={failed ? "Повторить загрузку изображения" : !url ? "Загрузка изображения" : label}
         aria-haspopup={url ? "dialog" : undefined}
         aria-disabled={!url && !failed}
         onClick={() => {
@@ -179,7 +182,7 @@ function ChatImage({ image, index, profile, token, maxHeight, author, createdAt 
             setDecoded({ key: cacheKey, width: naturalWidth, height: naturalHeight });
           }
         }} />
-          : <><ImageIcon size={20} aria-hidden="true" />{failed && <span>Повторить загрузку</span>}</>}
+          : failed ? <><ImageIcon size={20} aria-hidden="true" /><span>Повторить загрузку</span></> : null}
       </button>
       {url && dialogOpen && (
         <ChatImageViewer label={label} url={url} imageId={image.id}

@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Channel } from "../../generated/protocol";
-import { canAdjustParticipantVolume, pingQuality, VoiceCallStatus, voiceStatusText } from "./channels";
+import { canAdjustParticipantVolume, pingQuality, trayVoiceState, VoiceCallStatus, voiceStatusText } from "./channels";
 import type { VoiceRooms } from "./channels";
 
 const voiceChannels: Channel[] = [
@@ -199,5 +199,55 @@ describe("canAdjustParticipantVolume", () => {
       participantId: "u-self",
       selfId: "u-self",
     })).toBe(false);
+  });
+});
+
+describe("trayVoiceState", () => {
+  it("returns null when not connected or reconnecting", () => {
+    for (const phase of ["idle", "joining", "leaving"] as const) {
+      expect(trayVoiceState({
+        phase,
+        muted: false,
+        deafened: false,
+        speakingUserIds: new Set(["u-self"]),
+      }, "u-self")).toBeNull();
+    }
+  });
+
+  it("reports speaking only when connected, unmuted, undeafened, and self is speaking", () => {
+    expect(trayVoiceState({
+      phase: "connected",
+      muted: false,
+      deafened: false,
+      speakingUserIds: new Set(["u-self"]),
+    }, "u-self")).toEqual({ muted: false, deafened: false, speaking: true });
+
+    expect(trayVoiceState({
+      phase: "reconnecting",
+      muted: false,
+      deafened: false,
+      speakingUserIds: new Set(["u-self"]),
+    }, "u-self")).toEqual({ muted: false, deafened: false, speaking: false });
+
+    expect(trayVoiceState({
+      phase: "connected",
+      muted: true,
+      deafened: false,
+      speakingUserIds: new Set(["u-self"]),
+    }, "u-self")).toEqual({ muted: true, deafened: false, speaking: false });
+
+    expect(trayVoiceState({
+      phase: "connected",
+      muted: false,
+      deafened: true,
+      speakingUserIds: new Set(["u-self"]),
+    }, "u-self")).toEqual({ muted: false, deafened: true, speaking: false });
+
+    expect(trayVoiceState({
+      phase: "connected",
+      muted: false,
+      deafened: false,
+      speakingUserIds: new Set(["u-other"]),
+    }, "u-self")).toEqual({ muted: false, deafened: false, speaking: false });
   });
 });

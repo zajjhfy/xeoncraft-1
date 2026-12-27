@@ -9,6 +9,8 @@ mod shortcuts;
 const ICON_SIZE: u32 = 64;
 const VIEWBOX: f64 = 38.0;
 const CORNER_RADIUS: f64 = 10.0;
+const SPEAKING_INSET: f64 = 2.6;
+const SPEAKING_RIM: f64 = 2.4;
 const BORDER_WIDTH: f64 = 2.2;
 const GLYPH_OFFSET: f64 = 9.031;
 const GLYPH_SIZE: f64 = 19.938;
@@ -144,30 +146,21 @@ fn palette_for(pref: &AppIconPreference) -> IconPalette {
     }
 }
 
-fn inside_rounded_rect(x: f64, y: f64, inset: f64) -> bool {
+fn rounded_rect_sdf(x: f64, y: f64, inset: f64) -> f64 {
     let min = inset;
     let max = VIEWBOX - inset;
-    if x < min || y < min || x > max || y > max {
-        return false;
-    }
     let radius = (CORNER_RADIUS - inset).max(0.0);
-    let inner_min = min + radius;
-    let inner_max = max - radius;
-    let dx = if x < inner_min {
-        inner_min - x
-    } else if x > inner_max {
-        x - inner_max
-    } else {
-        0.0
-    };
-    let dy = if y < inner_min {
-        inner_min - y
-    } else if y > inner_max {
-        y - inner_max
-    } else {
-        0.0
-    };
-    dx * dx + dy * dy <= radius * radius
+    let half = (max - min) * 0.5;
+    let center = VIEWBOX * 0.5;
+    let qx = (x - center).abs() - (half - radius);
+    let qy = (y - center).abs() - (half - radius);
+    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    let inside = qx.max(qy).min(0.0);
+    outside + inside - radius
+}
+
+fn inside_rounded_rect(x: f64, y: f64, inset: f64) -> bool {
+    rounded_rect_sdf(x, y, inset) <= 0.0
 }
 
 fn inside_pixel_x(x: f64, y: f64) -> bool {
@@ -235,6 +228,80 @@ pub(crate) fn render_icon(pref: &AppIconPreference, size: u32) -> Image<'static>
     Image::new_owned(rgba, size, size)
 }
 
+pub(crate) fn render_speaking_icon(size: u32) -> Image<'static> {
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let scale = VIEWBOX / f64::from(size);
+    let sample_count = f64::from(SAMPLES * SAMPLES);
+    let center = VIEWBOX * 0.5;
+    let max_dist = center - SPEAKING_INSET;
+
+    for py in 0..size {
+        for px in 0..size {
+            let mut r_premul = 0.0;
+            let mut g_premul = 0.0;
+            let mut b_premul = 0.0;
+            let mut a_sum = 0.0;
+
+            for sy in 0..SAMPLES {
+                let y = (f64::from(py) + (f64::from(sy) + 0.5) / f64::from(SAMPLES)) * scale;
+                for sx in 0..SAMPLES {
+                    let x = (f64::from(px) + (f64::from(sx) + 0.5) / f64::from(SAMPLES)) * scale;
+                    let dist = rounded_rect_sdf(x, y, SPEAKING_INSET);
+                    let (color, alpha) = if dist > 0.0 {
+                        if dist >= SPEAKING_INSET {
+                            continue;
+                        }
+                        let t = 1.0 - (dist / SPEAKING_INSET).clamp(0.0, 1.0);
+                        ([0x4a, 0xde, 0x80], t * t * 0.85)
+                    } else if inside_pixel_x(x, y) {
+                        ([0xff, 0xff, 0xff], 1.0)
+                    } else if dist > -SPEAKING_RIM {
+                        let rim_t = (-dist / SPEAKING_RIM).clamp(0.0, 1.0);
+                        (
+                            mix_rgb([0xa7, 0xf3, 0xd0], [0x22, 0xc5, 0x5e], 1.0 - rim_t),
+                            1.0,
+                        )
+                    } else {
+                        let radial = (((x - center).powi(2) + (y - center).powi(2)).sqrt()
+                            / max_dist)
+                            .clamp(0.0, 1.0);
+                        (
+                            mix_rgb([0x4a, 0xde, 0x80], [0x16, 0xa3, 0x4a], 1.0 - radial),
+                            1.0,
+                        )
+                    };
+                    r_premul += f64::from(color[0]) * alpha;
+                    g_premul += f64::from(color[1]) * alpha;
+                    b_premul += f64::from(color[2]) * alpha;
+                    a_sum += alpha;
+                }
+            }
+
+            if a_sum > 0.0 {
+                let index = ((py * size + px) * 4) as usize;
+                rgba[index] = (r_premul / a_sum).round().clamp(0.0, 255.0) as u8;
+                rgba[index + 1] = (g_premul / a_sum).round().clamp(0.0, 255.0) as u8;
+                rgba[index + 2] = (b_premul / a_sum).round().clamp(0.0, 255.0) as u8;
+                rgba[index + 3] = ((a_sum / sample_count) * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    Image::new_owned(rgba, size, size)
+}
+
+pub(crate) fn speaking_image() -> Image<'static> {
+    render_speaking_icon(ICON_SIZE)
+}
+
+pub(crate) fn current_image(app: &AppHandle) -> Image<'static> {
+    let pref = app
+        .try_state::<AppIconState>()
+        .and_then(|state| state.current.lock().ok().map(|icon| icon.clone()))
+        .unwrap_or_default();
+    render_icon(&pref, ICON_SIZE)
+}
+
 pub(crate) struct AppIconState {
     path: PathBuf,
     current: Mutex<AppIconPreference>,
@@ -278,7 +345,9 @@ pub(crate) fn apply_to_app(app: &AppHandle, pref: &AppIconPreference) -> Result<
             .set_icon(image.clone())
             .map_err(|_| NativeError::Window)?;
     }
-    if let Some(tray) = app.tray_by_id(background::TRAY) {
+    if !background::is_tray_speaking(app)
+        && let Some(tray) = app.tray_by_id(background::TRAY)
+    {
         let _ = tray.set_icon(Some(image));
     }
     Ok(())
@@ -442,5 +511,30 @@ mod tests {
 
         fs::write(&path, b"\"nonexistent\"").unwrap();
         assert_eq!(load(&path), AppIconPreference::default());
+    }
+
+    #[test]
+    fn renders_speaking_icon_with_glow_halo_and_white_glyph() {
+        let image = render_speaking_icon(ICON_SIZE);
+        assert_eq!(image.width(), ICON_SIZE);
+        assert_eq!(image.height(), ICON_SIZE);
+        assert_eq!(image.rgba().len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
+
+        // Far corners outside the glow halo remain transparent.
+        assert_eq!(pixel(&image, 0, 0)[3], 0);
+        assert_eq!(pixel(&image, ICON_SIZE - 1, ICON_SIZE - 1)[3], 0);
+
+        // Outer edge centered horizontally sits inside the translucent green glow halo.
+        let halo = pixel(&image, 32, 2);
+        assert!(halo[3] > 0 && halo[3] < 255);
+        assert!(halo[1] > halo[0] && halo[1] > halo[2]);
+
+        // Upper inner field is opaque vivid green.
+        let bg = pixel(&image, 32, 12);
+        assert_eq!(bg[3], 255);
+        assert!(bg[1] > bg[0] && bg[1] > bg[2]);
+
+        // Center pixel sits on the crisp white diagonal X glyph.
+        assert_eq!(pixel(&image, 32, 32), [0xff, 0xff, 0xff, 255]);
     }
 }

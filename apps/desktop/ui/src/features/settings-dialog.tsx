@@ -24,7 +24,7 @@ import type { VoiceCall } from "./voice/call";
 const sections = {
   profile: { title: "Профиль", description: "Аватар, имя, статус и описание для участников сервера", Icon: Users },
   voice: { title: "Голос", description: "Устройства ввода и вывода, громкость и шумоподавление", Icon: Mic },
-  sounds: { title: "Звуки", description: "Громкость звуковых эффектов интерфейса и уведомлений", Icon: Volume2 },
+  sounds: { title: "Звуки", description: "Громкость и выбор пользовательских звуковых эффектов", Icon: Volume2 },
   appearance: { title: "Внешний вид", description: "Темы, цвета, шрифты, чат, фон и пресеты", Icon: Palette },
   storage: { title: "Память", description: "Кэш приложения на этом устройстве", Icon: HardDrive },
   other: { title: "Прочее", description: "Прочие настройки приложения", Icon: Ellipsis },

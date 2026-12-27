@@ -10,6 +10,12 @@ import undeafenSound from "../assets/sounds/discord_undeafen.mp3?no-inline";
 import userJoinSound from "../assets/sounds/discord_user_join.mp3?no-inline";
 import userLeaveSound from "../assets/sounds/discord_user_leave.mp3?no-inline";
 import voiceDisconnectSound from "../assets/sounds/discord_voicechannel_disconnect.mp3?no-inline";
+import {
+  indexedDbCustomSoundStore,
+  validateCustomSoundFile,
+  verifyAudioFile as defaultVerifyAudioFile,
+} from "./custom-sounds";
+import type { CustomSoundMeta, CustomSoundStore } from "./custom-sounds";
 import { DEFAULT_AUDIO_DEVICE } from "./voice/microphone-pipeline";
 
 export type SoundEffect =
@@ -35,6 +41,9 @@ export type SoundSettingsView = {
   volumes: SoundVolumes;
   outputVolume: number;
   storageError: boolean;
+  customSounds: Readonly<Partial<Record<SoundEffect, CustomSoundMeta>>>;
+  customSoundError: string | null;
+  busyEffect: SoundEffect | null;
 };
 
 export type SoundPlayer = {
@@ -61,6 +70,10 @@ export type SoundEffectsOptions = {
   notificationCooldownMs?: number;
   initialVolumes?: SoundVolumes;
   initialOutputVolume?: number;
+  customSoundStore?: CustomSoundStore;
+  createObjectUrl?: (blob: Blob) => string;
+  revokeObjectUrl?: (url: string) => void;
+  verifyAudioFile?: (file: File) => Promise<void>;
 };
 
 export const NOTIFICATION_SOUND_COOLDOWN_MS = 1200;
@@ -162,6 +175,10 @@ export function isDefaultSoundVolumes(volumes: SoundVolumes): boolean {
   return volumes.master === 100 && ALL_EFFECTS.every((effect) => volumes.effects[effect] === 100);
 }
 
+export function hasCustomSounds(customSounds: Readonly<Partial<Record<SoundEffect, CustomSoundMeta>>>): boolean {
+  return ALL_EFFECTS.some((effect) => Boolean(customSounds[effect]));
+}
+
 export function readSoundVolumes(): SoundVolumes {
   const defaults = defaultSoundVolumes();
   try {
@@ -211,7 +228,14 @@ export class SoundEffects implements SoundPlayer {
   private readonly createAudio: (src: string) => AudioElementLike | undefined;
   private readonly now: () => number;
   private readonly notificationCooldownMs: number;
+  private readonly customSoundStore: CustomSoundStore;
+  private readonly createObjectUrl: (blob: Blob) => string;
+  private readonly revokeObjectUrl: (url: string) => void;
+  private readonly verifyAudio: (file: File) => Promise<void>;
   private readonly elements = new Map<SoundEffect, AudioElementLike>();
+  private readonly customMeta = new Map<SoundEffect, CustomSoundMeta>();
+  private readonly customUrls = new Map<SoundEffect, string>();
+  private readonly effectRevision = new Map<SoundEffect, number>();
   private readonly appliedSinks = new WeakMap<AudioElementLike, string>();
   private readonly listeners = new Set<() => void>();
   private desiredSinkId = "";
@@ -219,6 +243,10 @@ export class SoundEffects implements SoundPlayer {
   private volumes: SoundVolumes;
   private outputVolume: number;
   private storageError = false;
+  private customSoundError: string | null = null;
+  private busyEffect: SoundEffect | null = null;
+  private customLoaded = false;
+  private disposed = false;
   private settingsView: SoundSettingsView;
   private lastNotificationAt: number | undefined;
 
@@ -226,15 +254,15 @@ export class SoundEffects implements SoundPlayer {
     this.createAudio = options.createAudio ?? defaultCreateAudio;
     this.now = options.now ?? (() => Date.now());
     this.notificationCooldownMs = options.notificationCooldownMs ?? NOTIFICATION_SOUND_COOLDOWN_MS;
+    this.customSoundStore = options.customSoundStore ?? indexedDbCustomSoundStore;
+    this.createObjectUrl = options.createObjectUrl ?? ((blob: Blob) => URL.createObjectURL(blob));
+    this.revokeObjectUrl = options.revokeObjectUrl ?? ((url: string) => URL.revokeObjectURL(url));
+    this.verifyAudio = options.verifyAudioFile ?? defaultVerifyAudioFile;
     this.volumes = options.initialVolumes
       ? { master: options.initialVolumes.master, effects: { ...options.initialVolumes.effects } }
       : readSoundVolumes();
     this.outputVolume = validVolume(options.initialOutputVolume) ? options.initialOutputVolume : 100;
-    this.settingsView = {
-      volumes: this.volumes,
-      outputVolume: this.outputVolume,
-      storageError: this.storageError,
-    };
+    this.settingsView = this.buildSettingsView();
   }
 
   subscribe = (listener: () => void) => {
@@ -248,6 +276,50 @@ export class SoundEffects implements SoundPlayer {
     for (const effect of ALL_EFFECTS) {
       this.ensureElement(effect);
     }
+    if (!this.customLoaded) {
+      this.customLoaded = true;
+      void this.loadCustomSounds();
+    }
+  }
+
+  private async loadCustomSounds(): Promise<void> {
+    const startRevisions = new Map<SoundEffect, number>();
+    for (const effect of ALL_EFFECTS) {
+      startRevisions.set(effect, this.effectRevision.get(effect) ?? 0);
+    }
+    let records: Partial<Record<SoundEffect, { name: string; mime: string; size: number; updatedAt: number; blob: Blob }>>;
+    try {
+      records = await this.customSoundStore.loadAll();
+    } catch {
+      return;
+    }
+    if (this.disposed) return;
+    let changed = false;
+    for (const effect of ALL_EFFECTS) {
+      const record = records[effect];
+      if (!record) continue;
+      if ((this.effectRevision.get(effect) ?? 0) !== (startRevisions.get(effect) ?? 0)) {
+        continue;
+      }
+      let url: string;
+      try {
+        url = this.createObjectUrl(record.blob);
+      } catch {
+        continue;
+      }
+      const previousUrl = this.customUrls.get(effect);
+      this.customUrls.set(effect, url);
+      this.customMeta.set(effect, {
+        name: record.name,
+        mime: record.mime,
+        size: record.size,
+        updatedAt: record.updatedAt,
+      });
+      this.replaceElement(effect);
+      if (previousUrl) this.safeRevokeObjectUrl(previousUrl);
+      changed = true;
+    }
+    if (changed) this.emitSettings();
   }
 
   setOutputDevice(deviceId: string): void {
@@ -265,12 +337,7 @@ export class SoundEffects implements SoundPlayer {
     for (const [effect, element] of this.elements) {
       element.volume = this.effectiveVolume(effect);
     }
-    this.settingsView = {
-      volumes: this.volumes,
-      outputVolume: this.outputVolume,
-      storageError: this.storageError,
-    };
-    for (const listener of this.listeners) listener();
+    this.emitSettings();
   };
 
   setMasterVolume = (percent: number): void => {
@@ -288,6 +355,121 @@ export class SoundEffects implements SoundPlayer {
 
   resetVolumes = (): void => {
     this.applyVolumes(defaultSoundVolumes());
+  };
+
+  clearCustomSoundError = (): void => {
+    if (this.customSoundError === null) return;
+    this.customSoundError = null;
+    this.emitSettings();
+  };
+
+  setCustomSound = async (effect: SoundEffect, file: File): Promise<boolean> => {
+    if (this.disposed) return false;
+    const validationError = validateCustomSoundFile(file);
+    if (validationError) {
+      this.customSoundError = validationError;
+      this.emitSettings();
+      return false;
+    }
+    this.busyEffect = effect;
+    this.customSoundError = null;
+    this.emitSettings();
+    try {
+      await this.verifyAudio(file);
+    } catch {
+      if (this.disposed) return false;
+      this.busyEffect = null;
+      this.customSoundError = "Не удалось прочитать аудиофайл. Возможно, он повреждён или формат не поддерживается.";
+      this.emitSettings();
+      return false;
+    }
+    let record;
+    try {
+      record = await this.customSoundStore.save(effect, file);
+    } catch {
+      if (this.disposed) return false;
+      this.busyEffect = null;
+      this.customSoundError = "Не удалось сохранить пользовательский звук на устройстве.";
+      this.emitSettings();
+      return false;
+    }
+    if (this.disposed) return false;
+    let url: string;
+    try {
+      url = this.createObjectUrl(record.blob);
+    } catch {
+      this.busyEffect = null;
+      this.customSoundError = "Не удалось подготовить пользовательский звук к воспроизведению.";
+      this.emitSettings();
+      return false;
+    }
+    this.bumpRevision(effect);
+    const previousUrl = this.customUrls.get(effect);
+    this.customUrls.set(effect, url);
+    this.customMeta.set(effect, {
+      name: record.name,
+      mime: record.mime,
+      size: record.size,
+      updatedAt: record.updatedAt,
+    });
+    this.replaceElement(effect);
+    if (previousUrl) this.safeRevokeObjectUrl(previousUrl);
+    this.busyEffect = null;
+    this.emitSettings();
+    return true;
+  };
+
+  resetCustomSound = async (effect: SoundEffect): Promise<boolean> => {
+    if (this.disposed) return false;
+    this.busyEffect = effect;
+    this.customSoundError = null;
+    this.emitSettings();
+    try {
+      await this.customSoundStore.remove(effect);
+    } catch {
+      if (this.disposed) return false;
+      this.busyEffect = null;
+      this.customSoundError = "Не удалось удалить пользовательский звук.";
+      this.emitSettings();
+      return false;
+    }
+    if (this.disposed) return false;
+    this.bumpRevision(effect);
+    const previousUrl = this.customUrls.get(effect);
+    this.customUrls.delete(effect);
+    this.customMeta.delete(effect);
+    this.replaceElement(effect);
+    if (previousUrl) this.safeRevokeObjectUrl(previousUrl);
+    this.busyEffect = null;
+    this.emitSettings();
+    return true;
+  };
+
+  resetAllCustomSounds = async (): Promise<boolean> => {
+    if (this.disposed) return false;
+    this.busyEffect = ALL_EFFECTS[0];
+    this.customSoundError = null;
+    this.emitSettings();
+    try {
+      await this.customSoundStore.clearAll();
+    } catch {
+      if (this.disposed) return false;
+      this.busyEffect = null;
+      this.customSoundError = "Не удалось сбросить пользовательские звуки.";
+      this.emitSettings();
+      return false;
+    }
+    if (this.disposed) return false;
+    const affected = [...this.customUrls.keys()];
+    const urlsToRevoke = [...this.customUrls.values()];
+    for (const effect of ALL_EFFECTS) this.bumpRevision(effect);
+    this.customUrls.clear();
+    this.customMeta.clear();
+    for (const effect of affected) this.replaceElement(effect);
+    for (const url of urlsToRevoke) this.safeRevokeObjectUrl(url);
+    this.busyEffect = null;
+    this.emitSettings();
+    return true;
   };
 
   effectiveVolume(effect: SoundEffect): number {
@@ -343,6 +525,7 @@ export class SoundEffects implements SoundPlayer {
   }
 
   dispose(): void {
+    this.disposed = true;
     for (const element of this.elements.values()) {
       try {
         element.pause();
@@ -351,6 +534,43 @@ export class SoundEffects implements SoundPlayer {
       }
     }
     this.elements.clear();
+    for (const url of this.customUrls.values()) {
+      this.safeRevokeObjectUrl(url);
+    }
+    this.customUrls.clear();
+    this.customMeta.clear();
+  }
+
+  private bumpRevision(effect: SoundEffect): void {
+    this.effectRevision.set(effect, (this.effectRevision.get(effect) ?? 0) + 1);
+  }
+
+  private safeRevokeObjectUrl(url: string): void {
+    try {
+      this.revokeObjectUrl(url);
+    } catch {
+      // Ignore revoke failures on already released URLs.
+    }
+  }
+
+  private buildSettingsView(): SoundSettingsView {
+    const customSounds: Partial<Record<SoundEffect, CustomSoundMeta>> = {};
+    for (const [effect, meta] of this.customMeta) {
+      customSounds[effect] = meta;
+    }
+    return {
+      volumes: this.volumes,
+      outputVolume: this.outputVolume,
+      storageError: this.storageError,
+      customSounds,
+      customSoundError: this.customSoundError,
+      busyEffect: this.busyEffect,
+    };
+  }
+
+  private emitSettings(): void {
+    this.settingsView = this.buildSettingsView();
+    for (const listener of this.listeners) listener();
   }
 
   private applyVolumes(next: SoundVolumes): void {
@@ -359,20 +579,29 @@ export class SoundEffects implements SoundPlayer {
     for (const [effect, element] of this.elements) {
       element.volume = this.effectiveVolume(effect);
     }
-    this.settingsView = {
-      volumes: this.volumes,
-      outputVolume: this.outputVolume,
-      storageError: this.storageError,
-    };
-    for (const listener of this.listeners) listener();
+    this.emitSettings();
+  }
+
+  private replaceElement(effect: SoundEffect): void {
+    const existing = this.elements.get(effect);
+    if (existing) {
+      try {
+        existing.pause();
+      } catch {
+        // Ignore pause failures on unready elements.
+      }
+      this.elements.delete(effect);
+    }
+    this.ensureElement(effect);
   }
 
   private ensureElement(effect: SoundEffect): AudioElementLike | undefined {
     const existing = this.elements.get(effect);
     if (existing) return existing;
+    const src = this.customUrls.get(effect) ?? SOUND_EFFECT_URLS[effect];
     let element: AudioElementLike | undefined;
     try {
-      element = this.createAudio(SOUND_EFFECT_URLS[effect]);
+      element = this.createAudio(src);
     } catch {
       return undefined;
     }

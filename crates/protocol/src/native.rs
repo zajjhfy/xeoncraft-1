@@ -80,11 +80,13 @@ pub struct BackgroundInfo {
     pub deafen_shortcut: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct TrayVoice {
     pub muted: bool,
     pub deafened: bool,
+    #[serde(default)]
+    pub speaking: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

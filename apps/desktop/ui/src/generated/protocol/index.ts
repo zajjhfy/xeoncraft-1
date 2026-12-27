@@ -158,7 +158,7 @@ export type VoiceShortcuts = { mute: string | null, deafen: string | null, };
 
 export type BackgroundInfo = { tray_available: boolean, close_to_tray: boolean, global_shortcuts_available: boolean, mute_shortcut: string | null, deafen_shortcut: string | null, };
 
-export type TrayVoice = { muted: boolean, deafened: boolean, };
+export type TrayVoice = { muted: boolean, deafened: boolean, speaking: boolean, };
 
 export type UpdateInfo = { current_version: string, version: string, notes: string | null, published_at: string | null, };
 

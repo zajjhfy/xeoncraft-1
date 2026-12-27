@@ -9,19 +9,22 @@ use protocol::native::{
 use std::{fs, path::PathBuf, sync::Mutex};
 use tauri::{
     App, AppHandle, Emitter, EventTarget, Manager, State, Window, WindowEvent, Wry,
-    menu::{Menu, MenuItem},
+    image::Image,
+    menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
 pub(crate) const TRAY: &str = "xeoncraft";
+const TITLE: &str = "title";
 const SHOW: &str = "show";
 const MUTE: &str = "mute";
 const DEAFEN: &str = "deafen";
 const LEAVE_VOICE: &str = "leave-voice";
 const CHECK_UPDATES: &str = "check-updates";
 const QUIT: &str = "quit";
+const VOICE_INSERT_INDEX: usize = 4;
 
 #[derive(Default)]
 struct RegisteredShortcuts {
@@ -37,39 +40,97 @@ pub(crate) struct Background {
     shortcuts: Mutex<RegisteredShortcuts>,
 }
 
+#[derive(Default)]
+struct TrayVoiceState {
+    voice_present: bool,
+    muted: bool,
+    deafened: bool,
+    speaking: bool,
+}
+
+fn effective_tray_speaking(voice: Option<&TrayVoice>) -> bool {
+    voice.is_some_and(|v| v.speaking && !v.muted && !v.deafened)
+}
+
 struct TrayMenu {
     menu: Menu<Wry>,
     microphone: MenuItem<Wry>,
     sound: MenuItem<Wry>,
     leave: MenuItem<Wry>,
+    voice_separator: PredefinedMenuItem<Wry>,
+    speaking_icon: Image<'static>,
+    state: Mutex<TrayVoiceState>,
 }
 
 impl TrayMenu {
-    fn set_voice(&self, voice: Option<TrayVoice>) -> tauri::Result<()> {
-        if let Some(voice) = &voice {
-            self.microphone.set_text(if voice.muted {
-                "Включить микрофон"
+    fn set_voice(&self, app: &AppHandle, voice: Option<TrayVoice>) -> tauri::Result<()> {
+        let next_speaking = effective_tray_speaking(voice.as_ref());
+        let speaking_changed = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(voice) = &voice {
+                if !state.voice_present || state.muted != voice.muted {
+                    self.microphone.set_text(if voice.muted {
+                        "Включить микрофон"
+                    } else {
+                        "Выключить микрофон"
+                    })?;
+                    state.muted = voice.muted;
+                }
+                if !state.voice_present || state.deafened != voice.deafened {
+                    self.sound.set_text(if voice.deafened {
+                        "Включить звук"
+                    } else {
+                        "Выключить звук"
+                    })?;
+                    state.deafened = voice.deafened;
+                }
             } else {
-                "Выключить микрофон"
-            })?;
-            self.sound.set_text(if voice.deafened {
-                "Включить звук"
-            } else {
-                "Выключить звук"
-            })?;
-        }
-        for (index, item) in [&self.microphone, &self.sound, &self.leave]
-            .into_iter()
-            .enumerate()
-        {
-            let present = self.menu.get(item.id()).is_some();
-            if voice.is_some() && !present {
-                self.menu.insert(item, index + 1)?;
-            } else if voice.is_none() && present {
-                self.menu.remove(item)?;
+                state.muted = false;
+                state.deafened = false;
             }
+            if voice.is_some() && !state.voice_present {
+                let voice_items: [&dyn IsMenuItem<Wry>; 4] = [
+                    &self.microphone,
+                    &self.sound,
+                    &self.leave,
+                    &self.voice_separator,
+                ];
+                for (index, item) in voice_items.into_iter().enumerate() {
+                    self.menu.insert(item, VOICE_INSERT_INDEX + index)?;
+                }
+                state.voice_present = true;
+            } else if voice.is_none() && state.voice_present {
+                let voice_items: [&dyn IsMenuItem<Wry>; 4] = [
+                    &self.voice_separator,
+                    &self.leave,
+                    &self.sound,
+                    &self.microphone,
+                ];
+                for item in voice_items {
+                    self.menu.remove(item)?;
+                }
+                state.voice_present = false;
+            }
+            let changed = next_speaking != state.speaking;
+            state.speaking = next_speaking;
+            changed
+        };
+        if speaking_changed && let Some(tray) = app.tray_by_id(TRAY) {
+            let icon = if next_speaking {
+                self.speaking_icon.clone()
+            } else {
+                crate::app_icon::current_image(app)
+            };
+            let _ = tray.set_icon(Some(icon));
         }
         Ok(())
+    }
+
+    fn is_speaking(&self) -> bool {
+        self.state
+            .lock()
+            .map(|state| state.speaking)
+            .unwrap_or(false)
     }
 }
 
@@ -109,7 +170,10 @@ pub(crate) fn setup(app: &App, close_to_tray_path: PathBuf, initial_icon: &AppIc
 }
 
 fn install_tray(app: &App, initial_icon: &AppIconPreference) -> tauri::Result<TrayMenu> {
+    let title = MenuItem::with_id(app, TITLE, "xeoncraft", false, None::<&str>)?;
+    let sep_title = PredefinedMenuItem::separator(app)?;
     let open = MenuItem::with_id(app, SHOW, "Открыть xeoncraft", true, None::<&str>)?;
+    let sep_open = PredefinedMenuItem::separator(app)?;
     let microphone = MenuItem::with_id(app, MUTE, "Выключить микрофон", true, None::<&str>)?;
     let sound = MenuItem::with_id(app, DEAFEN, "Выключить звук", true, None::<&str>)?;
     let leave = MenuItem::with_id(
@@ -119,6 +183,7 @@ fn install_tray(app: &App, initial_icon: &AppIconPreference) -> tauri::Result<Tr
         true,
         None::<&str>,
     )?;
+    let voice_separator = PredefinedMenuItem::separator(app)?;
     let updates = MenuItem::with_id(
         app,
         CHECK_UPDATES,
@@ -126,8 +191,14 @@ fn install_tray(app: &App, initial_icon: &AppIconPreference) -> tauri::Result<Tr
         true,
         None::<&str>,
     )?;
+    let sep_quit = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, QUIT, "Завершить работу", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &updates, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &title, &sep_title, &open, &sep_open, &updates, &sep_quit, &quit,
+        ],
+    )?;
     let tray = TrayIconBuilder::with_id(TRAY)
         .menu(&menu)
         .tooltip("xeoncraft")
@@ -168,6 +239,9 @@ fn install_tray(app: &App, initial_icon: &AppIconPreference) -> tauri::Result<Tr
         microphone,
         sound,
         leave,
+        voice_separator,
+        speaking_icon: crate::app_icon::speaking_image(),
+        state: Mutex::new(TrayVoiceState::default()),
     })
 }
 
@@ -492,17 +566,25 @@ pub(crate) fn set_close_to_tray(
 #[tauri::command]
 pub(crate) fn set_tray_voice(
     state: Option<TrayVoice>,
+    app: AppHandle,
     background: State<'_, Background>,
 ) -> Result<(), NativeError> {
     if let Some(tray) = &background.tray {
-        tray.set_voice(state).map_err(|_| NativeError::Window)?;
+        tray.set_voice(&app, state)
+            .map_err(|_| NativeError::Window)?;
     }
     Ok(())
 }
 
+pub(crate) fn is_tray_speaking(app: &AppHandle) -> bool {
+    app.try_state::<Background>()
+        .and_then(|background| background.tray.as_ref().map(TrayMenu::is_speaking))
+        .unwrap_or(false)
+}
+
 pub(crate) fn clear_tray_voice(app: &AppHandle) {
     if let Some(background) = app.try_state::<Background>() {
-        let _ = set_tray_voice(None, background);
+        let _ = set_tray_voice(None, app.clone(), background);
     }
 }
 
@@ -564,5 +646,30 @@ mod tests {
         assert_eq!(parse_shortcut("Ctrl+Shift"), None);
         assert_eq!(parse_shortcut("KeyA+KeyB"), None);
         assert_eq!(parse_shortcut("UnknownKey"), None);
+    }
+
+    #[test]
+    fn suppresses_tray_speaking_when_absent_muted_or_deafened() {
+        assert!(!effective_tray_speaking(None));
+        assert!(!effective_tray_speaking(Some(&TrayVoice {
+            muted: false,
+            deafened: false,
+            speaking: false,
+        })));
+        assert!(effective_tray_speaking(Some(&TrayVoice {
+            muted: false,
+            deafened: false,
+            speaking: true,
+        })));
+        assert!(!effective_tray_speaking(Some(&TrayVoice {
+            muted: true,
+            deafened: false,
+            speaking: true,
+        })));
+        assert!(!effective_tray_speaking(Some(&TrayVoice {
+            muted: false,
+            deafened: true,
+            speaking: true,
+        })));
     }
 }

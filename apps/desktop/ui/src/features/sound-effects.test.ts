@@ -1,9 +1,41 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MAX_CUSTOM_SOUND_BYTES, validateCustomSoundFile } from "./custom-sounds";
+import type { CustomSoundRecord, CustomSoundStore } from "./custom-sounds";
 import {
-  defaultSoundVolumes, isDefaultSoundVolumes, NOTIFICATION_SOUND_COOLDOWN_MS, readSoundVolumes,
+  defaultSoundVolumes, hasCustomSounds, isDefaultSoundVolumes, NOTIFICATION_SOUND_COOLDOWN_MS, readSoundVolumes,
   SOUND_EFFECT_CATEGORIES, SOUND_EFFECT_ITEMS, SOUND_EFFECT_URLS, SOUND_VOLUMES_STORAGE_KEY, SoundEffects,
 } from "./sound-effects";
 import type { AudioElementLike, SoundEffect } from "./sound-effects";
+
+function makeMemoryCustomStore(initial: Partial<Record<SoundEffect, CustomSoundRecord>> = {}): CustomSoundStore & {
+  records: Map<SoundEffect, CustomSoundRecord>;
+} {
+  const records = new Map<SoundEffect, CustomSoundRecord>();
+  for (const [effect, record] of Object.entries(initial) as Array<[SoundEffect, CustomSoundRecord]>) {
+    records.set(effect, record);
+  }
+  return {
+    records,
+    loadAll: vi.fn(async () => Object.fromEntries(records.entries()) as Partial<Record<SoundEffect, CustomSoundRecord>>),
+    save: vi.fn(async (effect, file) => {
+      const record: CustomSoundRecord = {
+        name: file.name,
+        mime: file.type || "audio/mpeg",
+        size: file.size,
+        updatedAt: Date.now(),
+        blob: file.slice(0, file.size, file.type || "audio/mpeg"),
+      };
+      records.set(effect, record);
+      return record;
+    }),
+    remove: vi.fn(async (effect) => {
+      records.delete(effect);
+    }),
+    clearAll: vi.fn(async () => {
+      records.clear();
+    }),
+  };
+}
 
 class FakeAudio implements AudioElementLike {
   preload = "";
@@ -308,5 +340,165 @@ describe("sound effects", () => {
 
     failing.dispose();
     expect(broken.pause).toHaveBeenCalledTimes(1);
+  });
+
+  it("validates custom sound files by MIME, extension fallback, size, and non-empty check", () => {
+    expect(validateCustomSoundFile(new File(["abc"], "ping.mp3", { type: "audio/mpeg" }))).toBeNull();
+    expect(validateCustomSoundFile(new File(["abc"], "ping.wav", { type: "audio/wav" }))).toBeNull();
+    expect(validateCustomSoundFile(new File(["abc"], "ping.ogg", { type: "" }))).toBeNull();
+    expect(validateCustomSoundFile(new File(["abc"], "ping.flac", { type: "application/octet-stream" }))).toBeNull();
+    expect(validateCustomSoundFile(new File(["abc"], "doc.txt", { type: "text/plain" }))).not.toBeNull();
+    expect(validateCustomSoundFile(new File(["abc"], "doc.txt", { type: "" }))).not.toBeNull();
+    expect(validateCustomSoundFile(new File([], "empty.mp3", { type: "audio/mpeg" }))).not.toBeNull();
+    const oversized = new File([new Uint8Array(MAX_CUSTOM_SOUND_BYTES + 1)], "big.mp3", { type: "audio/mpeg" });
+    expect(validateCustomSoundFile(oversized)).not.toBeNull();
+  });
+
+  it("replaces playback URL with custom sounds, preserves volume and sink, revokes old URLs, and resets", async () => {
+    let urlCounter = 0;
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const createdAudios: FakeAudio[] = [];
+    const store = makeMemoryCustomStore();
+
+    const sounds = new SoundEffects({
+      createAudio: (src) => {
+        const audio = new FakeAudio(src);
+        createdAudios.push(audio);
+        return audio;
+      },
+      initialVolumes: defaultSoundVolumes(),
+      customSoundStore: store,
+      createObjectUrl: () => {
+        const url = `blob:custom-${++urlCounter}`;
+        createdUrls.push(url);
+        return url;
+      },
+      revokeObjectUrl: (url) => { revokedUrls.push(url); },
+      verifyAudioFile: vi.fn(async () => undefined),
+    });
+
+    sounds.preload();
+    sounds.setMasterVolume(50);
+    sounds.setEffectVolume("notification", 80);
+    sounds.setOutputDevice("usb-headset");
+
+    expect(hasCustomSounds(sounds.getSettings().customSounds)).toBe(false);
+    const firstFile = new File(["first"], "my-ding.mp3", { type: "audio/mpeg" });
+    expect(await sounds.setCustomSound("notification", firstFile)).toBe(true);
+    expect(hasCustomSounds(sounds.getSettings().customSounds)).toBe(true);
+    expect(sounds.getSettings().customSounds.notification?.name).toBe("my-ding.mp3");
+    expect(sounds.getSettings().customSoundError).toBeNull();
+    expect(sounds.getSettings().busyEffect).toBeNull();
+
+    const customAudio1 = createdAudios.find((a) => a.src === "blob:custom-1")!;
+    expect(customAudio1).toBeDefined();
+    expect(customAudio1.volume).toBeCloseTo(0.4);
+    await vi.waitFor(() => {
+      expect(customAudio1.sinkId).toBe("usb-headset");
+    });
+    expect(await sounds.preview("notification")).toBe(true);
+    expect(customAudio1.play).toHaveBeenCalledTimes(1);
+
+    // Replacing a custom sound revokes the previous blob URL.
+    const secondFile = new File(["second"], "better-ding.wav", { type: "audio/wav" });
+    expect(await sounds.setCustomSound("notification", secondFile)).toBe(true);
+    expect(revokedUrls).toContain("blob:custom-1");
+    expect(sounds.getSettings().customSounds.notification?.name).toBe("better-ding.wav");
+
+    // Resetting individual effect restores default URL and revokes custom URL.
+    expect(await sounds.resetCustomSound("notification")).toBe(true);
+    expect(revokedUrls).toContain("blob:custom-2");
+    expect(hasCustomSounds(sounds.getSettings().customSounds)).toBe(false);
+    expect(createdAudios[createdAudios.length - 1]?.src).toBe(SOUND_EFFECT_URLS.notification);
+
+    // Resetting all clears multiple custom sounds and revokes all URLs.
+    expect(await sounds.setCustomSound("micro_mute", new File(["m"], "mute.mp3", { type: "audio/mpeg" }))).toBe(true);
+    expect(await sounds.setCustomSound("micro_unmute", new File(["u"], "unmute.mp3", { type: "audio/mpeg" }))).toBe(true);
+    expect(await sounds.resetAllCustomSounds()).toBe(true);
+    expect(revokedUrls).toContain("blob:custom-3");
+    expect(revokedUrls).toContain("blob:custom-4");
+    expect(hasCustomSounds(sounds.getSettings().customSounds)).toBe(false);
+    expect(store.clearAll).toHaveBeenCalledTimes(1);
+
+    sounds.dispose();
+  });
+
+  it("surfaces decode and storage errors without breaking active sound playback", async () => {
+    const store = makeMemoryCustomStore();
+    const saveErrorStore: CustomSoundStore = {
+      ...store,
+      save: vi.fn(async () => { throw new Error("QuotaExceeded"); }),
+    };
+    const bySrc = new Map<string, FakeAudio>();
+    const sounds = new SoundEffects({
+      createAudio: (src) => {
+        const audio = new FakeAudio(src);
+        bySrc.set(src, audio);
+        return audio;
+      },
+      initialVolumes: defaultSoundVolumes(),
+      customSoundStore: saveErrorStore,
+      createObjectUrl: () => "blob:never",
+      revokeObjectUrl: vi.fn(),
+      verifyAudioFile: vi.fn(async () => { throw new Error("EncodingError"); }),
+    });
+
+    sounds.preload();
+    expect(await sounds.setCustomSound("user_join", new File(["bad"], "bad.mp3", { type: "audio/mpeg" }))).toBe(false);
+    expect(sounds.getSettings().customSoundError).toContain("Не удалось прочитать аудиофайл");
+    expect(sounds.getSettings().busyEffect).toBeNull();
+    expect(hasCustomSounds(sounds.getSettings().customSounds)).toBe(false);
+    expect(await sounds.play("user_join")).toBe(true);
+    expect(bySrc.get(SOUND_EFFECT_URLS.user_join)?.play).toHaveBeenCalledTimes(1);
+
+    const storeFailSounds = new SoundEffects({
+      createAudio: (src) => new FakeAudio(src),
+      initialVolumes: defaultSoundVolumes(),
+      customSoundStore: saveErrorStore,
+      createObjectUrl: () => "blob:never",
+      revokeObjectUrl: vi.fn(),
+      verifyAudioFile: vi.fn(async () => undefined),
+    });
+    expect(await storeFailSounds.setCustomSound("user_leave", new File(["ok"], "ok.mp3", { type: "audio/mpeg" }))).toBe(false);
+    expect(storeFailSounds.getSettings().customSoundError).toContain("Не удалось сохранить пользовательский звук");
+    expect(storeFailSounds.getSettings().busyEffect).toBeNull();
+    storeFailSounds.clearCustomSoundError();
+    expect(storeFailSounds.getSettings().customSoundError).toBeNull();
+  });
+
+  it("restores persisted custom sounds on preload and revokes blob URLs on dispose", async () => {
+    const revokedUrls: string[] = [];
+    const createdAudios: FakeAudio[] = [];
+    const store = makeMemoryCustomStore({
+      deafen: {
+        name: "saved-deafen.ogg",
+        mime: "audio/ogg",
+        size: 12,
+        updatedAt: 1,
+        blob: new Blob(["saved"], { type: "audio/ogg" }),
+      },
+    });
+    const sounds = new SoundEffects({
+      createAudio: (src) => {
+        const audio = new FakeAudio(src);
+        createdAudios.push(audio);
+        return audio;
+      },
+      initialVolumes: defaultSoundVolumes(),
+      customSoundStore: store,
+      createObjectUrl: () => "blob:restored-deafen",
+      revokeObjectUrl: (url) => { revokedUrls.push(url); },
+      verifyAudioFile: vi.fn(async () => undefined),
+    });
+
+    sounds.preload();
+    await vi.waitFor(() => {
+      expect(sounds.getSettings().customSounds.deafen?.name).toBe("saved-deafen.ogg");
+    });
+    expect(createdAudios.some((audio) => audio.src === "blob:restored-deafen")).toBe(true);
+
+    sounds.dispose();
+    expect(revokedUrls).toEqual(["blob:restored-deafen"]);
   });
 });
