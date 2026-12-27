@@ -6,6 +6,7 @@ import { Button } from "../components/ui/button";
 import type { AccountProfile, ActivityMode, Role, ServerProfile } from "../generated/protocol";
 import { activityLabels, selectableActivityModes } from "./activity-status";
 import type { ActivityStatus } from "./activity-status";
+import { cacheGeneration } from "./local-cache";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
 
@@ -13,7 +14,7 @@ export const roleNames: Record<Role, string> = { founder: "Основатель"
 export type OpenProfile = (id: string, anchor: HTMLButtonElement) => void;
 
 export function ProfileDialog({
-  id, anchor, activity, ownActivityMode, onSelectActivityMode, profile, token, connection, close, settings,
+  id, anchor, activity, ownActivityMode, onSelectActivityMode, profile, token, connection, cachedProfiles, close, settings,
 }: {
   id: string;
   anchor: HTMLButtonElement;
@@ -23,12 +24,13 @@ export function ProfileDialog({
   profile: ServerProfile;
   token: string;
   connection: ChatConnection;
+  cachedProfiles: Map<string, AccountProfile>;
   close: () => void;
   settings?: () => void;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const statusTrigger = useRef<HTMLButtonElement>(null);
-  const [user, setUser] = useState<AccountProfile | null>();
+  const [user, setUser] = useState<AccountProfile | null | undefined>(() => cachedProfiles.get(id));
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const statusMenuOpenRef = useRef(false);
   const expireSession = useSession((state) => state.expireSession);
@@ -82,16 +84,32 @@ export function ProfileDialog({
 
   useEffect(() => {
     let activeRead: AbortController | undefined;
+    function show(record: AccountProfile, generation: number) {
+      setUser(record);
+      if (generation !== cacheGeneration()) return;
+      cachedProfiles.delete(id);
+      cachedProfiles.set(id, record);
+      if (cachedProfiles.size > 64) {
+        const oldest = cachedProfiles.keys().next();
+        if (!oldest.done) cachedProfiles.delete(oldest.value);
+      }
+    }
     function refresh() {
       activeRead?.abort();
       const request = new AbortController();
+      const generation = cacheGeneration();
       activeRead = request;
       void readProfile(profile, token, id, request.signal).then(
-        (record) => { if (!request.signal.aborted) setUser(record); },
+        (record) => { if (!request.signal.aborted) show(record, generation); },
         (failure: unknown) => {
           if (request.signal.aborted) return;
           if (failure instanceof HttpError && failure.status === 401) void expireSession(token);
-          setUser((previous) => previous ?? null);
+          if (failure instanceof HttpError && failure.status === 404) {
+            cachedProfiles.delete(id);
+            setUser(null);
+          } else {
+            setUser((previous) => previous ?? null);
+          }
         },
       );
     }
@@ -101,10 +119,14 @@ export function ProfileDialog({
       } else if (update.type === "member.updated" && update.member.id === id) {
         if (update.profile) {
           activeRead?.abort();
-          setUser(update.profile);
+          show(update.profile, cacheGeneration());
         } else {
           refresh();
         }
+      } else if (update.type === "member.deleted" && update.user_id === id) {
+        activeRead?.abort();
+        cachedProfiles.delete(id);
+        setUser(null);
       }
     });
     refresh();
@@ -112,7 +134,7 @@ export function ProfileDialog({
       unsubscribe();
       activeRead?.abort();
     };
-  }, [connection, expireSession, id, profile, token]);
+  }, [cachedProfiles, connection, expireSession, id, profile, token]);
 
   return (
     <div ref={panel} className="profile-popover" role="dialog" aria-label="Профиль участника" tabIndex={-1}>

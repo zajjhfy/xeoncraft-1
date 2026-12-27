@@ -1,5 +1,7 @@
-import { readMessageImage } from "../api/client";
+import { readAvatar, readMessageImage } from "../api/client";
 import type { ServerProfile } from "../generated/protocol";
+import { cacheGeneration, readLocalCache, writeLocalCache } from "./local-cache";
+import { getSessionCacheScope } from "./session";
 
 export const MAX_CACHED_IMAGES = 32;
 export const MAX_CACHED_IMAGE_BYTES = 64 * 1024 * 1024;
@@ -66,14 +68,14 @@ export class MessageImageCache {
   }
 
   private findEntry(profile: ServerProfile, token: string, id: string): CachedEntry | undefined {
-    const sessionKey = `${profile.origin}\0${token}`;
+    const sessionKey = `${profile.origin}\0${profile.server_id}\0${token}`;
     if (this.activeSessionKey !== sessionKey) return undefined;
     const entry = this.entries.get(`${sessionKey}\0${id}`);
     return entry && !entry.retired ? entry : undefined;
   }
 
   acquire(profile: ServerProfile, token: string, id: string): ImageHandle {
-    const sessionKey = `${profile.origin}\0${token}`;
+    const sessionKey = `${profile.origin}\0${profile.server_id}\0${token}`;
     if (this.activeSessionKey !== undefined && this.activeSessionKey !== sessionKey) {
       this.clearSession(this.activeSessionKey);
     }
@@ -192,6 +194,12 @@ export class MessageImageCache {
     }
   }
 
+  clearReusable() {
+    for (const entry of this.entries.values()) {
+      this.retireEntry(entry);
+    }
+  }
+
   private clearSession(sessionKey: string) {
     for (const [key, flight] of [...this.inFlight.entries()]) {
       if (flight.sessionKey === sessionKey) {
@@ -246,7 +254,24 @@ export class MessageImageCache {
   }
 }
 
-export const messageImageCache = new MessageImageCache();
+function withDiskCache(kind: "image" | "avatar", load: MessageImageLoader): MessageImageLoader {
+  return async (profile, token, id, signal) => {
+    const scope = getSessionCacheScope(profile, token);
+    const generation = cacheGeneration();
+    const cached = scope && await readLocalCache(scope, kind, id);
+    signal?.throwIfAborted();
+    if (cached instanceof Blob) return cached;
+    const blob = await load(profile, token, id, signal);
+    signal?.throwIfAborted();
+    if (scope) void writeLocalCache(scope, kind, id, blob, generation);
+    return blob;
+  };
+}
+
+export const messageImageCache = new MessageImageCache(
+  MAX_CACHED_IMAGES, MAX_CACHED_IMAGE_BYTES, withDiskCache("image", readMessageImage),
+);
+export const avatarImageCache = new MessageImageCache(96, 24 * 1024 * 1024, withDiskCache("avatar", readAvatar));
 
 export function clearMessageImageCache() {
   messageImageCache.clear();

@@ -92,7 +92,7 @@ export type MessageKind = "pin_notice";
 
 export type Message = { id: string, channel_id: string, author: User, client_message_id: string, seq: string, body: string, created_at: string, kind?: MessageKind, edited_at?: string, pinned_at?: string, pinned_by?: User, reply_to?: MessageReply, revision?: string, images?: Array<MessageImage>, reactions?: Array<MessageReaction>, };
 
-export type MessagePage = { messages: Array<Message>, snapshot_seq: string, next_before: string | null, next_after: string | null, };
+export type MessagePage = { messages: Array<Message>, snapshot_seq: string, next_before: string | null, next_after: string | null, history_version?: string, };
 
 export const MAX_SCREEN_SHARE_TITLE_LENGTH = 120;
 

@@ -2893,6 +2893,16 @@ button.chat-reply:hover { color: var(--server-text); }
   background: var(--server-sidebar);
 }
 .settings-option-card > * + * { border-top: 1px solid var(--server-border); }
+.settings-cache-sizes > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 10px;
+  color: var(--server-body);
+  font-size: 13px;
+}
+.settings-cache-sizes > div:first-child { font-weight: 650; }
+.settings-cache-sizes dd { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .settings-option-switch {
   display: flex;
   min-height: 44px;

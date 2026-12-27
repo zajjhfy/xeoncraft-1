@@ -1,11 +1,12 @@
 import { create } from "zustand";
 import { bootstrap, HttpError, logout, redeem, updateProfile } from "../api/client";
 import type {
-  AccountProfile, Bootstrap, DesktopBootstrap, RedeemRequest, UpdateProfileRequest,
+  AccountProfile, Bootstrap, DesktopBootstrap, RedeemRequest, ServerProfile, UpdateProfileRequest,
 } from "../generated/protocol";
 import { desktopBootstrap, forgetSession, nativeMessage, rememberSession, setDevtools } from "../native/desktop";
 import type { AppUpdater } from "./app-updater";
-import { clearMessageImageCache } from "./message-image-cache";
+import { avatarImageCache, clearMessageImageCache } from "./message-image-cache";
+import { cacheScope } from "./local-cache";
 import { clearStreamPreviewCache } from "./voice/stream-preview-cache";
 
 type SessionState = {
@@ -92,6 +93,7 @@ export const useSession = create<SessionState>((set, get) => ({
     if (get().token !== token) return;
     const resetDevtools = get().desktop?.devtools_enabled;
     clearMessageImageCache();
+    avatarImageCache.clear();
     clearStreamPreviewCache();
     set({ token: null, data: null, busy: true, error: "" });
     const forgotten = await forgetSession().then(() => true, () => false);
@@ -165,6 +167,7 @@ export const useSession = create<SessionState>((set, get) => ({
     const { desktop, token } = get();
     if (!desktop || !token) return;
     clearMessageImageCache();
+    avatarImageCache.clear();
     clearStreamPreviewCache();
     set({ token: null, data: null, busy: true, error: "", notice: "" });
     const confirmed = await logout(desktop.profile, token).then(
@@ -185,3 +188,11 @@ export const useSession = create<SessionState>((set, get) => ({
     });
   },
 }));
+
+export function getSessionCacheScope(profile: ServerProfile, token: string) {
+  const { desktop, data, token: current } = useSession.getState();
+  if (current === token && desktop?.profile.origin === profile.origin
+    && desktop.profile.server_id === profile.server_id && data) {
+    return cacheScope(profile, data.user.id);
+  }
+}

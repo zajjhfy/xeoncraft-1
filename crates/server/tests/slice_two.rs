@@ -470,6 +470,10 @@ async fn editing_and_deleting_preserve_send_retries_and_independent_replies() {
     let nonce = Uuid::new_v4();
     let original: Message =
         read_json(send(&test.app, test.text, &test.token, nonce, "original").await).await;
+    let original_version = page(&test.app, test.text, &test.token, "")
+        .await
+        .history_version
+        .expect("message history version");
     let reply: Message = read_json(
         test.app
             .clone()
@@ -488,6 +492,12 @@ async fn editing_and_deleting_preserve_send_retries_and_independent_replies() {
             .unwrap(),
     )
     .await;
+    let after_append = page(&test.app, test.text, &test.token, "?after=1").await;
+    assert_eq!(
+        after_append.history_version.as_deref(),
+        Some(original_version.as_str())
+    );
+    assert_eq!(after_append.messages[0].id, reply.id);
     let item = path(test.text, &format!("/{}", original.id));
     let edited = test
         .app
@@ -513,6 +523,10 @@ async fn editing_and_deleting_preserve_send_retries_and_independent_replies() {
     )
     .await;
     let page_before_delete = page(&test.app, test.text, &test.token, "").await;
+    assert_ne!(
+        page_before_delete.history_version.as_deref(),
+        Some(original_version.as_str())
+    );
     assert!(matches!(
         &page_before_delete.messages[1].reply_to,
         Some(MessageReply::Available { body, .. }) if body == "edited"
@@ -532,6 +546,7 @@ async fn editing_and_deleting_preserve_send_retries_and_independent_replies() {
     )
     .await;
     let history = page(&test.app, test.text, &test.token, "?after=0").await;
+    assert_ne!(history.history_version, page_before_delete.history_version);
     assert_eq!(history.snapshot_seq, "2");
     assert_eq!(history.messages.len(), 1);
     assert_eq!(history.messages[0].id, reply.id);
@@ -539,6 +554,14 @@ async fn editing_and_deleting_preserve_send_retries_and_independent_replies() {
         history.messages[0].reply_to,
         Some(MessageReply::Deleted { id: original.id })
     );
+    sqlx::query("UPDATE users SET display_name = 'New name' WHERE id = ?")
+        .bind(original.author.id.to_string())
+        .execute(&test.pool)
+        .await
+        .unwrap();
+    let after_profile = page(&test.app, test.text, &test.token, "?after=2").await;
+    assert_ne!(after_profile.history_version, history.history_version);
+    assert!(after_profile.messages.is_empty());
 }
 
 #[tokio::test]

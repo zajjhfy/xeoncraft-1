@@ -122,6 +122,9 @@ pub struct MessagePage {
     pub snapshot_seq: String,
     pub next_before: Option<String>,
     pub next_after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub history_version: Option<String>,
 }
 
 #[cfg(test)]

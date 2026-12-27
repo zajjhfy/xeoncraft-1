@@ -1,57 +1,30 @@
 import { useEffect, useState } from "react";
-import { readAvatar } from "../api/client";
 import type { ServerProfile, User } from "../generated/protocol";
 import type { ActivityStatus } from "./activity-status";
+import { avatarImageCache } from "./message-image-cache";
 import { useSession } from "./session";
 
 const AVATAR_TONE_COUNT = 6;
 
-type AvatarImage = {
-  readers: number;
-  controller: AbortController;
-  source: Promise<string | undefined>;
-};
-
-const images = new Map<string, AvatarImage>();
-
 function useAvatarSource(profile: ServerProfile | undefined, token: string | null, id: string | undefined) {
-  const key = profile && token && id ? `${profile.origin}/${id}/${token}` : undefined;
+  const key = profile && token && id ? `${profile.origin}\0${profile.server_id}\0${token}\0${id}` : undefined;
   const [loaded, setLoaded] = useState<{ key: string; url: string }>();
 
   useEffect(() => {
     if (!key || !profile || !token || !id) return;
     let active = true;
-    let image = images.get(key);
-    if (!image) {
-      const controller = new AbortController();
-      const created: AvatarImage = { readers: 0, controller, source: Promise.resolve(undefined) };
-      created.source = readAvatar(profile, token, id, controller.signal).then(
-        (blob) => controller.signal.aborted ? undefined : URL.createObjectURL(blob),
-        () => {
-          if (images.get(key) === created) images.delete(key);
-          return undefined;
-        },
-      );
-      image = created;
-      images.set(key, image);
-    }
-    const entry = image;
-    entry.readers++;
-    void entry.source.then((url) => {
+    const handle = avatarImageCache.acquire(profile, token, id);
+    void handle.promise.then((url) => {
       if (active && url) setLoaded({ key, url });
     });
     return () => {
       active = false;
-      entry.readers--;
-      if (entry.readers === 0) {
-        images.delete(key);
-        entry.controller.abort();
-        void entry.source.then((url) => { if (url) URL.revokeObjectURL(url); });
-      }
+      handle.release();
     };
   }, [id, key, profile, token]);
 
-  return loaded && loaded.key === key ? loaded.url : undefined;
+  if (!profile || !token || !id) return undefined;
+  return loaded && loaded.key === key ? loaded.url : avatarImageCache.peek(profile, token, id);
 }
 
 export function ServerAvatar({ user, activity }: { user: User; activity?: ActivityStatus }) {

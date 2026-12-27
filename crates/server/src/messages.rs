@@ -249,6 +249,13 @@ pub async fn page(
         .await?
         .ok_or(MessageError::InvalidSession)?;
     let head = require_text_channel(&mut transaction, channel_id).await?;
+    let history_version: String = sqlx::query_scalar(
+        "SELECT c.history_version || ':' || s.message_profile_version
+         FROM channels c CROSS JOIN server_metadata s WHERE c.id = ?",
+    )
+    .bind(channel_id.to_string())
+    .fetch_one(&mut *transaction)
+    .await?;
 
     let mut query = QueryBuilder::<Sqlite>::new(SELECT_MESSAGES);
     query.push_bind(channel_id.to_string());
@@ -295,6 +302,7 @@ pub async fn page(
         snapshot_seq: snapshot.to_string(),
         next_before,
         next_after,
+        history_version: Some(history_version),
     })
 }
 

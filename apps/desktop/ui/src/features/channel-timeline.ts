@@ -3,6 +3,11 @@ import { applyMessageChange, isOlderMessage } from "./chat-model";
 import type { MessageChange } from "./chat-model";
 
 const BUFFER_LIMIT = 256;
+const HISTORY_CHANGED = Symbol("history changed");
+const HISTORY_RESTORED = Symbol("history head moved backwards");
+
+type HistoryRead = (query: MessagePageQuery) => Promise<MessagePage>;
+type HistoryApply = (messages: Message[], initial?: MessagePage, rewind?: string) => void;
 
 export class ChannelTimeline {
   private cursor: bigint | null = null;
@@ -18,6 +23,22 @@ export class ChannelTimeline {
 
   get initialized() {
     return this.cursor !== null;
+  }
+
+  get checkpoint() {
+    return this.cursor?.toString();
+  }
+
+  restoreCursor(cursor: string) {
+    this.cursor = BigInt(cursor);
+    for (const seq of this.pending.keys()) {
+      if (BigInt(seq) <= this.cursor) this.pending.delete(seq);
+    }
+  }
+
+  applyRecentChanges(messages: Message[]) {
+    for (const change of this.recentChanges.values()) messages = applyMessageChange(messages, change);
+    return messages;
   }
 
   offer(message: Message): boolean {
@@ -77,7 +98,7 @@ export class ChannelTimeline {
   }
 
   async reconcile(
-    read: (query: MessagePageQuery) => Promise<MessagePage>,
+    read: HistoryRead,
     apply: (messages: Message[], initial?: MessagePage) => void,
     signal: AbortSignal,
     rewind?: string,
@@ -101,6 +122,47 @@ export class ChannelTimeline {
       if (BigInt(seq) <= cursor) this.pending.delete(seq);
     }
     apply(messages, initial);
+  }
+
+  async syncHistory(
+    read: HistoryRead, apply: HistoryApply, signal: AbortSignal,
+    { version, verify, nextBefore }: { version?: string; verify: boolean; nextBefore: string | null },
+  ): Promise<string | undefined> {
+    const rewind = nextBefore === null ? "0" : (BigInt(nextBefore) - 1n).toString();
+    const run = async (start?: string, expected?: string, replace = false) => {
+      let firstPage = true;
+      let observedVersion: string | undefined;
+      let sameVersion = true;
+      await this.reconcile(async (query) => {
+        const page = await read(query);
+        signal.throwIfAborted();
+        if (this.cursor !== null && BigInt(page.snapshot_seq) < this.cursor) throw HISTORY_RESTORED;
+        if (expected !== undefined && expected !== page.history_version) throw HISTORY_CHANGED;
+        if (firstPage) observedVersion = page.history_version;
+        else sameVersion &&= observedVersion === page.history_version;
+        firstPage = false;
+        return page;
+      }, (messages, initial) => apply(messages, initial, replace ? "0" : start), signal, start);
+      return sameVersion ? observedVersion : undefined;
+    };
+
+    try {
+      if (this.initialized && verify && version === undefined) return await run(rewind);
+      const discardVersion = this.initialized && version === undefined;
+      try {
+        const observed = await run(undefined, this.initialized ? version : undefined);
+        return discardVersion ? undefined : observed;
+      } catch (error) {
+        if (error !== HISTORY_CHANGED) throw error;
+        return await run(rewind);
+      }
+    } catch (error) {
+      if (error !== HISTORY_RESTORED) throw error;
+      this.cursor = null;
+      this.recentChanges.clear();
+      this.clearPending();
+      return run(undefined, undefined, true);
+    }
   }
 
   private validatePage(page: MessagePage, cursor: bigint | null, until: string | undefined): bigint {

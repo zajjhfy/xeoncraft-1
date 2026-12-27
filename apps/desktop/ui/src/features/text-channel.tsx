@@ -15,6 +15,7 @@ import type { MessageChange } from "./chat-model";
 import type { ChatNotifications } from "./chat-notifications";
 import { DeleteMessageDialog } from "./delete-message-dialog";
 import { EmojiButton } from "./emoji-button";
+import { cacheGeneration, isCachedHistory, MAX_CACHED_HISTORY_MESSAGES, readLocalCache, writeLocalCache } from "./local-cache";
 import { MentionText } from "./mention-text";
 import { MentionTextarea } from "./mention-textarea";
 import { MessageContextMenu, shouldOpenMessageContextMenu } from "./message-context-menu";
@@ -28,12 +29,12 @@ import { formatUnreadCount } from "./read-states";
 import type { ChannelUnreadState } from "./read-states";
 import { ServerAvatar } from "./server-avatar";
 import type { OpenProfile } from "./profile-dialog";
-import { useSession } from "./session";
+import { getSessionCacheScope, useSession } from "./session";
 import { formatTypingUsers, TypingSender } from "./typing";
 import type { TypingTracker } from "./typing";
 import { useTemporaryError } from "./use-temporary-error";
 
-type History = { messages: Message[]; nextBefore: string | null };
+type History = { messages: Message[]; nextBefore: string | null; generation: number };
 type MessageJump = { messageId: string; highlight: boolean };
 type ScrollTarget = "bottom" | "unread" | { height: number; top: number } | MessageJump;
 const date = new Intl.DateTimeFormat("ru", { dateStyle: "long" });
@@ -95,6 +96,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
     return directory;
   }, [mentionMembers]);
   const [history, setHistory] = useState<History | null>(null);
+  const [validatingCachedHistory, setValidatingCachedHistory] = useState(false);
   const [checking, setChecking] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [historyError, setHistoryError] = useState("");
@@ -117,6 +119,8 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
   const [pins, setPins] = useState<Message[]>([]);
   const [pinsLoading, setPinsLoading] = useState(false);
   const [pinsError, setPinsError] = useState("");
+  const pinsFresh = useRef<number | undefined>(undefined);
+  const pinsEpoch = useRef(0);
   const [pinActionError, setPinActionError] = useTemporaryError();
   const [timeline] = useState(() => new ChannelTimeline());
   const [typingSender] = useState(() => new TypingSender(
@@ -165,6 +169,8 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
   const composerCursor = useRef<number | null>(null);
   const pinsToggle = useRef<HTMLButtonElement>(null);
   const oldestCursor = useRef<string | null>(null);
+  const historyVersion = useRef<string | undefined>(undefined);
+  const cacheChecked = useRef(false);
   const scrollTarget = useRef<ScrollTarget | null>(null);
   const savedScrollTop = useRef<number | null>(null);
   const atBottomRef = useRef(true);
@@ -226,6 +232,8 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
 
   useEffect(() => connection.subscribeDetach(() => {
     typingSender.reset();
+    pinsEpoch.current += 1;
+    pinsFresh.current = undefined;
   }), [connection, typingSender]);
 
   useEffect(() => {
@@ -263,7 +271,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
 
   const evaluateUnreadViewport = useCallback(() => {
     const element = viewport.current;
-    if (!active || !element || !history) {
+    if (!active || !element || !history || validatingCachedHistory) {
       onLiveReadingChange(channel.id, false);
       return;
     }
@@ -305,7 +313,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
     }
   }, [
     active, channel.id, history, lastReadSeq, latestAvailableSeq,
-    onLiveReadingChange, onMarkRead, unreadAnchor.loaded, unreadAnchor.messageId, unreadCount,
+    onLiveReadingChange, onMarkRead, unreadAnchor.loaded, unreadAnchor.messageId, unreadCount, validatingCachedHistory,
   ]);
 
   useEffect(() => {
@@ -330,6 +338,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
 
   const append = useCallback((
     messages: Message[], initial?: MessagePage, rewind?: string, changes: readonly MessageChange[] = [],
+    generation = cacheGeneration(),
   ) => {
     if (!initial && rewind === undefined && messages.length === 0) return;
     if (initial) oldestCursor.current = initial.next_before;
@@ -338,19 +347,39 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
       scrollTarget.current = "bottom";
     }
     setHistory((previous) => {
-      const current = previous?.messages ?? [];
+      const current = initial ? [] : previous?.messages ?? [];
       const kept = rewind === undefined ? current : current.filter((message) => BigInt(message.seq) <= BigInt(rewind));
       return {
         messages: changes.reduce(applyMessageChange, mergeMessages(kept, messages)),
         nextBefore: initial ? initial.next_before : previous?.nextBefore ?? null,
+        generation,
       };
     });
   }, []);
+
+  useEffect(() => {
+    const scope = getSessionCacheScope(profile, token);
+    const cursor = timeline.checkpoint;
+    if (!scope || !cursor || !history || validatingCachedHistory) return;
+    const messages = history.messages.slice(-MAX_CACHED_HISTORY_MESSAGES);
+    const nextBefore = messages.length < history.messages.length ? messages[0].seq : history.nextBefore;
+    void writeLocalCache(scope, "history", channel.id, {
+      messages, cursor, nextBefore, version: historyVersion.current,
+    }, history.generation);
+  }, [channel.id, history, profile, timeline, token, validatingCachedHistory]);
+
+  function observeEarlierVersion(page: MessagePage) {
+    if (historyVersion.current !== page.history_version) {
+      historyVersion.current = undefined;
+      needsFullRefreshRef.current = true;
+    }
+  }
 
   const loadEarlier = async (before: string, target?: MessageJump) => {
     const targetId = target?.messageId;
     if (historyInFlight.current) return;
     const signal = lifetime.current?.signal;
+    const generation = cacheGeneration();
     historyInFlight.current = true;
     setLoadingEarlier(true);
     setHistoryError("");
@@ -363,6 +392,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
         do {
           const page = await readMessages(profile, token, channel.id, { before: nextBefore, limit: 100 }, signal);
           signal?.throwIfAborted();
+          observeEarlierVersion(page);
           messages.push(...page.messages);
           nextBefore = page.next_before;
           pages += 1;
@@ -384,6 +414,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
         setHistory((previous) => ({
           messages: changes.reduce(applyMessageChange, mergeMessages(previous?.messages ?? [], loaded)),
           nextBefore,
+          generation,
         }));
       });
     } catch (error) {
@@ -402,6 +433,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
   const loadEarlierUntilSeq = async (before: string, targetSeq: bigint) => {
     if (historyInFlight.current) return;
     const signal = lifetime.current?.signal;
+    const generation = cacheGeneration();
     historyInFlight.current = true;
     setLoadingEarlier(true);
     setJumpingToUnread(true);
@@ -415,6 +447,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
         do {
           const page = await readMessages(profile, token, channel.id, { before: nextBefore, limit: 100 }, signal);
           signal?.throwIfAborted();
+          observeEarlierVersion(page);
           messages.push(...page.messages);
           nextBefore = page.next_before;
           pages += 1;
@@ -426,6 +459,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
         setHistory((previous) => ({
           messages: changes.reduce(applyMessageChange, mergeMessages(previous?.messages ?? [], loaded)),
           nextBefore,
+          generation,
         }));
       });
     } catch (error) {
@@ -461,7 +495,8 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
 
   const applyChange = useCallback((change: MessageChange) => {
     if (!timeline.change(change)) return;
-    setHistory((previous) => previous && { ...previous, messages: applyMessageChange(previous.messages, change) });
+    const generation = cacheGeneration();
+    setHistory((previous) => previous && { ...previous, messages: applyMessageChange(previous.messages, change), generation });
     setPins((previous) => applyPinChange(previous, change));
     if ("deletedId" in change) {
       setEditing((previous) => previous?.id === change.deletedId ? undefined : previous);
@@ -473,8 +508,10 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
       applyChange({ message: update.message });
     } else if (update.type === "message.deleted" && update.channel_id === channel.id) {
       applyChange({ deletedId: update.message_id });
-    } else if (update.type === "ready" && !activeRef.current) {
-      needsFullRefreshRef.current = true;
+    } else if (update.type === "ready" || update.type === "wake") {
+      pinsEpoch.current += 1;
+      pinsFresh.current = undefined;
+      if (!activeRef.current) needsFullRefreshRef.current = true;
     }
   }), [applyChange, channel.id, connection]);
 
@@ -484,10 +521,12 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
     let running = false;
     let queued = false;
     let queuedRefresh = false;
-    const recovered = (messages: Message[], initial?: MessagePage, rewind?: string, changes?: readonly MessageChange[]) => {
+    const recovered = (
+      messages: Message[], initial?: MessagePage, rewind?: string, changes?: readonly MessageChange[], generation?: number,
+    ) => {
       const last = messages.at(-1);
       if (last) notifications.observe(last, "history");
-      append(messages, initial, rewind, changes);
+      append(messages, initial, rewind, changes, generation);
     };
 
     async function sync(refresh = false, recheckGap = true) {
@@ -499,20 +538,38 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
       running = true;
       setChecking(true);
       let success = false;
-      const shouldRefresh = refresh || needsFullRefreshRef.current;
-      const wasInitialized = timeline.initialized;
+      const generation = cacheGeneration();
       try {
-        const rewind = shouldRefresh && wasInitialized
-          ? oldestCursor.current === null ? "0" : (BigInt(oldestCursor.current) - 1n).toString()
-          : undefined;
-        await timeline.trackChanges((changes) => timeline.reconcile(
-          (page) => readMessages(profile, token, channel.id, rewind === undefined ? page : { ...page, limit: 100 }, scope.signal),
-          (messages, initial) => recovered(messages, initial, rewind, changes),
-          scope.signal, rewind,
-        ));
-        if (!wasInitialized || shouldRefresh) {
-          needsFullRefreshRef.current = false;
+        if (!cacheChecked.current) {
+          const identity = getSessionCacheScope(profile, token);
+          const cached = identity && await readLocalCache(identity, "history", channel.id);
+          scope.signal.throwIfAborted();
+          cacheChecked.current = true;
+          if (isCachedHistory(cached, channel.id)) {
+            timeline.restoreCursor(cached.cursor);
+            oldestCursor.current = cached.nextBefore;
+            historyVersion.current = cached.version;
+            needsFullRefreshRef.current = true;
+            scrollTarget.current = "bottom";
+            setValidatingCachedHistory(true);
+            setHistory({ messages: timeline.applyRecentChanges(cached.messages), nextBefore: cached.nextBefore, generation });
+          }
         }
+        const nextBefore = oldestCursor.current;
+        let earlierPagesAdded = false;
+        const version = await timeline.trackChanges((changes) => timeline.syncHistory(
+          (page) => readMessages(profile, token, channel.id, page.after === undefined ? page : { ...page, limit: 100 }, scope.signal),
+          (messages, initial, rewind) => {
+            earlierPagesAdded = !initial && rewind !== undefined && nextBefore !== oldestCursor.current;
+            recovered(messages, initial, rewind, changes, generation);
+          },
+          scope.signal, { version: historyVersion.current, verify: refresh || needsFullRefreshRef.current, nextBefore },
+        ));
+        historyVersion.current = earlierPagesAdded ? undefined : version;
+        needsFullRefreshRef.current = earlierPagesAdded;
+        queued ||= earlierPagesAdded;
+        queuedRefresh ||= earlierPagesAdded;
+        setValidatingCachedHistory(false);
         setHistoryError("");
         success = true;
       } catch (error) {
@@ -572,9 +629,16 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
     if (!active || !pinsOpen) return;
     const scope = new AbortController();
     let running = false;
-    async function refreshPins() {
-      if (running) return;
+    let queued = false;
+    async function refreshPins(force = false) {
+      const generation = cacheGeneration();
+      if (!force && connection.getStatus() === "ready" && pinsFresh.current === generation) return;
+      if (running) {
+        queued ||= force;
+        return;
+      }
       running = true;
+      const epoch = pinsEpoch.current;
       setPinsLoading(true);
       setPinsError("");
       try {
@@ -582,6 +646,7 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
           const snapshot = await listPins(profile, token, channel.id, scope.signal);
           scope.signal.throwIfAborted();
           setPins(changes.reduce(applyPinChange, snapshot));
+          if (epoch === pinsEpoch.current && connection.getStatus() === "ready") pinsFresh.current = generation;
         });
       } catch (error) {
         if (scope.signal.aborted) return;
@@ -589,11 +654,17 @@ export function TextChannel({ channel, profile, token, members, readState, onMar
         else setPinsError(chatError(error, "Не удалось загрузить закреплённые сообщения."));
       } finally {
         running = false;
-        if (!scope.signal.aborted) setPinsLoading(false);
+        if (!scope.signal.aborted) {
+          setPinsLoading(false);
+          if (queued) {
+            queued = false;
+            void refreshPins(true);
+          }
+        }
       }
     }
     const unsubscribe = connection.subscribe((update) => {
-      if (update.type === "ready" || update.type === "wake") void refreshPins();
+      if (update.type === "ready" || update.type === "wake") void refreshPins(true);
     });
     const first = window.setTimeout(() => void refreshPins(), 0);
     const periodic = window.setInterval(() => {

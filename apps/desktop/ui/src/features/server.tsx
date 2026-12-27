@@ -6,7 +6,7 @@ import { Button } from "../components/ui/button";
 import { HttpError, readProfile } from "../api/client";
 import { ChatConnection } from "../api/realtime";
 import type {
-  Bootstrap, Channel, ChannelKind, RedeemRequest, ServerProfile, UpdateProfileRequest,
+  AccountProfile, Bootstrap, Channel, ChannelKind, RedeemRequest, ServerProfile, UpdateProfileRequest,
   VoiceShortcuts,
 } from "../generated/protocol";
 import { nativeMessage, setVoiceShortcuts, switchServer } from "../native/desktop";
@@ -237,6 +237,7 @@ function ChannelWorkspace({
   const expireSession = useSession((state) => state.expireSession);
   const syncUser = useSession((state) => state.syncUser);
   const [connection] = useState(() => new ChatConnection(profile, token, expireSession));
+  const [cachedProfiles] = useState(() => new Map<string, AccountProfile>());
   const typing = useTypingTracker(connection, data.user.id);
   const [channelDrafts] = useState(() => new Map<string, TextChannelDraft>());
   const { channels, upsertChannel, removeChannelById } = useChannelDirectory(data.channels, profile, token, connection);
@@ -400,6 +401,13 @@ function ChannelWorkspace({
     }
   }, [voice.call, voice.callView.channelId, voice.callView.phase, voiceChannels]);
   useEffect(() => connection.start(), [connection]);
+  useEffect(() => connection.subscribe((update) => {
+    if (update.type === "member.deleted") cachedProfiles.delete(update.user_id);
+    else if (update.type === "member.updated" && cachedProfiles.has(update.member.id)) {
+      if (update.profile) cachedProfiles.set(update.member.id, update.profile);
+      else cachedProfiles.delete(update.member.id);
+    } else if (update.type === "ready") cachedProfiles.clear();
+  }), [cachedProfiles, connection]);
   useEffect(() => connection.subscribe((update) => {
     if (update.type === "message.created") {
       notifications.observe(
@@ -807,7 +815,7 @@ function ChannelWorkspace({
           onSelectActivityMode={profileCard.id === self.id && !disabled
             ? (mode) => connection.setActivityMode(mode)
             : undefined}
-          profile={profile} token={token} connection={connection} close={closeProfile}
+          profile={profile} token={token} connection={connection} cachedProfiles={cachedProfiles} close={closeProfile}
           settings={profileCard.id === self.id && !disabled ? () => {
             setSettingsModal({ anchor: profileCard.anchor, section: "profile" });
             closeProfile();
@@ -831,6 +839,7 @@ function ChannelWorkspace({
           }}
           account={{
             user: data.user, call: voice.call, view: voice.callView, sounds,
+            onCacheCleared: () => cachedProfiles.clear(),
             shortcuts: voiceShortcuts, setShortcuts: updateVoiceShortcuts, shortcutStorageError,
             onShortcutRecordingChange: setRecordingShortcut,
             onProfileSaved: (updated) => upsertMember({
@@ -912,6 +921,7 @@ export function ServerScreen({ updater }: { updater: AppUpdater }) {
     <main className="server-page">
       {notice && <p className="notice server-notice" role="status">{notice}</p>}
       <ChannelWorkspace
+        key={JSON.stringify([desktop.profile.origin, desktop.profile.server_id, data.user.id])}
         data={data} profile={desktop.profile} token={token} disabled={busy}
         signOut={signOut}
         updater={updater}

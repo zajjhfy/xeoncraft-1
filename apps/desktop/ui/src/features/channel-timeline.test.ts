@@ -26,6 +26,55 @@ function fixture(capacity?: number) {
 }
 
 describe("channel recovery", () => {
+  it("only fetches newer messages when the saved history version still matches", async () => {
+    const { timeline, signal, applied, apply } = fixture();
+    timeline.restoreCursor("10");
+    const read = vi.fn().mockResolvedValue({ ...page(11, [11]), history_version: "original" });
+    await expect(timeline.syncHistory(read, apply, signal, {
+      version: "original", verify: true, nextBefore: "5",
+    })).resolves.toBe("original");
+    expect(read).toHaveBeenCalledExactlyOnceWith({ after: "10", until: undefined });
+    expect(applied).toEqual(["11"]);
+  });
+
+  it("replaces the cached range when an edit or delete occurred while disconnected", async () => {
+    const { timeline, signal } = fixture();
+    timeline.restoreCursor("10");
+    const read = vi.fn()
+      .mockResolvedValueOnce({ ...page(11, [11]), history_version: "edited" })
+      .mockResolvedValueOnce({ ...page(11, [5, 6, 8, 10, 11]), history_version: "edited" });
+    const apply = vi.fn();
+    await expect(timeline.syncHistory(read, apply, signal, {
+      version: "original", verify: true, nextBefore: "5",
+    })).resolves.toBe("edited");
+    expect(read).toHaveBeenNthCalledWith(2, { after: "4", until: undefined });
+    expect(apply).toHaveBeenCalledExactlyOnceWith([5, 6, 8, 10, 11].map(message), undefined, "4");
+  });
+
+  it("does not trust a mixed-version response from consecutive pages", async () => {
+    const { timeline, signal, apply } = fixture();
+    timeline.restoreCursor("5");
+    const read = vi.fn()
+      .mockResolvedValueOnce({ ...page(10, [5, 6], 6), history_version: "first" })
+      .mockResolvedValueOnce({ ...page(10, [9, 10]), history_version: "last" });
+    await expect(timeline.syncHistory(read, apply, signal, { verify: true, nextBefore: "5" }))
+      .resolves.toBeUndefined();
+    expect(timeline.checkpoint).toBe("10");
+  });
+
+  it("requests a new initial page when the cached cursor is ahead of the server", async () => {
+    const { timeline, signal } = fixture();
+    timeline.restoreCursor("10");
+    const initial = { ...page(7, [6, 7]), history_version: "restored" };
+    const read = vi.fn().mockResolvedValueOnce(page(7, [])).mockResolvedValueOnce(initial);
+    const apply = vi.fn();
+    await expect(timeline.syncHistory(read, apply, signal, {
+      version: "original", verify: true, nextBefore: "5",
+    })).resolves.toBe("restored");
+    expect(read).toHaveBeenNthCalledWith(2, {});
+    expect(apply).toHaveBeenCalledExactlyOnceWith(initial.messages, initial, "0");
+  });
+
   it("merges the initial snapshot with events received while it was loading", async () => {
     const { timeline, signal, applied, apply } = fixture();
     await timeline.reconcile(async () => {

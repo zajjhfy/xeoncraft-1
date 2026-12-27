@@ -1,4 +1,4 @@
-import { ArrowDownToLine, CodeXml, Ellipsis, Mic, Palette, Users, Volume2, X } from "lucide-react";
+import { ArrowDownToLine, CodeXml, Ellipsis, HardDrive, Mic, Palette, Users, Volume2, X } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
 import { HttpError } from "../api/client";
@@ -9,6 +9,9 @@ import type { AccountProfile, BackgroundInfo, UpdateProfileRequest, VoiceShortcu
 import { backgroundInfo, openDevtools, setCloseToTray } from "../native/desktop";
 import type { AppUpdater } from "./app-updater";
 import { AppearanceControls } from "./appearance/appearance-controls";
+import { clearLocalCache, localCacheSize } from "./local-cache";
+import type { CacheKind } from "./local-cache";
+import { avatarImageCache, messageImageCache } from "./message-image-cache";
 import { ProfileFields } from "./profile-fields";
 import { ServerAvatar } from "./server-avatar";
 import { useSession } from "./session";
@@ -23,6 +26,7 @@ const sections = {
   voice: { title: "Голос", description: "Устройства ввода и вывода, громкость и шумоподавление", Icon: Mic },
   sounds: { title: "Звуки", description: "Громкость звуковых эффектов интерфейса и уведомлений", Icon: Volume2 },
   appearance: { title: "Внешний вид", description: "Темы, цвета, шрифты, чат, фон и пресеты", Icon: Palette },
+  storage: { title: "Память", description: "Кэш приложения на этом устройстве", Icon: HardDrive },
   other: { title: "Прочее", description: "Прочие настройки приложения", Icon: Ellipsis },
   updates: { title: "Обновления", description: "Версия клиента и установка новых сборок", Icon: ArrowDownToLine },
   developer: { title: "Разработчик", description: "Инструменты для разработки приложения", Icon: CodeXml },
@@ -60,6 +64,7 @@ type AccountSettings = {
   shortcutStorageError: boolean;
   onShortcutRecordingChange: (recording: boolean) => void;
   onProfileSaved?: (profile: AccountProfile) => void;
+  onCacheCleared: () => void;
 };
 
 export function SettingsDialog({ account, updater, selectedSection = "updates", selectSection, close }: {
@@ -155,6 +160,7 @@ export function SettingsDialog({ account, updater, selectedSection = "updates", 
             )}
             {account && section === "sounds" && <SoundControls sounds={account.sounds} />}
             {account && section === "appearance" && <AppearanceControls />}
+            {account && section === "storage" && <StorageControls onBusy={setBusy} onCleared={account.onCacheCleared} />}
             {section === "other" && <OtherControls onBusy={setBusy} />}
             {section === "updates" && <UpdateControls updater={updater} />}
             {section === "developer" && <DeveloperControls onBusy={setBusy} />}
@@ -162,6 +168,77 @@ export function SettingsDialog({ account, updater, selectedSection = "updates", 
         </section>
       </div>
     </dialog>
+  );
+}
+
+const cacheLabels = { history: "История сообщений", image: "Изображения в чате", avatar: "Аватары" };
+const formatCacheNumber = new Intl.NumberFormat("ru", { maximumFractionDigits: 1 });
+
+function formatCacheSize(bytes: number) {
+  const mib = 1024 * 1024;
+  if (bytes >= mib) return `${formatCacheNumber.format(bytes / mib)} МиБ`;
+  if (bytes >= 1024) return `${formatCacheNumber.format(bytes / 1024)} КиБ`;
+  return `${formatCacheNumber.format(bytes)} Б`;
+}
+
+function StorageControls({ onBusy, onCleared }: { onBusy: (busy: boolean) => void; onCleared: () => void }) {
+  const [sizes, setSizes] = useState<Record<CacheKind, number>>();
+  const [confirming, setConfirming] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const total = sizes && sizes.history + sizes.image + sizes.avatar;
+
+  useEffect(() => {
+    let active = true;
+    void localCacheSize().then(
+      (size) => { if (active) setSizes(size); },
+      () => { if (active) setError("Не удалось определить размер кэша."); },
+    );
+    return () => { active = false; };
+  }, []);
+
+  async function clear() {
+    setClearing(true);
+    onBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await clearLocalCache();
+      avatarImageCache.clearReusable();
+      messageImageCache.clearReusable();
+      onCleared();
+      setSizes(await localCacheSize());
+      setConfirming(false);
+      setNotice("Кэш очищен.");
+    } catch {
+      setError("Не удалось очистить кэш. Попробуйте ещё раз.");
+    } finally {
+      setClearing(false);
+      onBusy(false);
+    }
+  }
+
+  return (
+    <div className="settings-other">
+      <dl className="settings-option-card settings-cache-sizes" aria-label="Размер кэша">
+        <div><dt>Всего на устройстве</dt><dd>{total === undefined ? "…" : formatCacheSize(total)}</dd></div>
+        {(Object.keys(cacheLabels) as CacheKind[]).map((kind) => (
+          <div key={kind}><dt>{cacheLabels[kind]}</dt><dd>{sizes ? formatCacheSize(sizes[kind]) : "…"}</dd></div>
+        ))}
+      </dl>
+      {confirming ? (
+        <div className="settings-other">
+          <p className="field-hint">Локальные копии для всех серверов и аккаунтов будут удалены. Сообщения и вложения по-прежнему доступны на сервере.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => void clear()} disabled={clearing}>{clearing ? "Очищаем…" : "Очистить кэш на устройстве"}</Button>
+            <Button variant="ghost" onClick={() => setConfirming(false)} disabled={clearing}>Отмена</Button>
+          </div>
+        </div>
+      ) : <Button className="self-start justify-self-start" variant="ghost" onClick={() => setConfirming(true)} disabled={total === 0}>Очистить кэш…</Button>}
+      {notice && <p className="field-hint" role="status">{notice}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+    </div>
   );
 }
 

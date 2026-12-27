@@ -252,7 +252,7 @@ export async function updateProfile(
 }
 
 export async function readAvatar(
-  profile: ServerProfile, token: string, id: string, signal: AbortSignal,
+  profile: ServerProfile, token: string, id: string, signal?: AbortSignal,
 ): Promise<Blob> {
   const response = await request(profile, `/api/v1/avatars/${encodeURIComponent(id)}`, { token, signal });
   if (response.headers.get("Content-Type") !== "image/png") throw new Error("Некорректный формат аватара.");
@@ -440,12 +440,14 @@ export async function readMessages(
     || !result.messages.every((message) => isMessage(message, channelId))
     || !isCursor(result.snapshot_seq)
     || (result.next_before !== null && !isCursor(result.next_before))
-    || (result.next_after !== null && !isCursor(result.next_after))) {
+    || (result.next_after !== null && !isCursor(result.next_after))
+    || (result.history_version !== undefined && typeof result.history_version !== "string")) {
     throw new Error("Сервер вернул некорректную страницу сообщений.");
   }
   return {
     messages: result.messages, snapshot_seq: result.snapshot_seq,
     next_before: result.next_before, next_after: result.next_after,
+    ...(result.history_version === undefined ? {} : { history_version: result.history_version }),
   };
 }
 
