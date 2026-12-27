@@ -121,7 +121,7 @@ describe("VoiceCallStatus", () => {
       onOpenCallScreen: vi.fn(),
     }));
 
-    expect(html).toContain("Остановить экран");
+    expect(html).toContain("Остановить демонстрацию");
     expect(html).toContain('aria-pressed="true"');
   });
 

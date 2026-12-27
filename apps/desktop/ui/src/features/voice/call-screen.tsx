@@ -581,8 +581,8 @@ export function VoiceCallScreen({
             <ServerAvatar user={entry.user} />
           </div>
           <div className="voice-tile-footer">
-            <span className="voice-tile-name truncate" title={entry.user.display_name}>
-              {entry.user.display_name}
+            <span className="voice-tile-name" title={entry.user.display_name}>
+              <span className="voice-tile-name-text truncate">{entry.user.display_name}</span>
               {entry.isLocal && <span className="voice-tile-self">Вы</span>}
             </span>
             {(entry.microphoneMuted || entry.deafened) && (

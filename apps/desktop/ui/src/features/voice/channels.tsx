@@ -831,7 +831,7 @@ export function VoiceCallStatus({ voice, channels, disabled, viewingCall, onOpen
           {screenSharing
             ? <ScreenShareOff size={16} aria-hidden="true" />
             : <ScreenShare size={16} aria-hidden="true" />}
-          <span className="truncate">{screenSharing ? "Остановить экран" : "Демонстрация экрана"}</span>
+          <span className="truncate">{screenSharing ? "Остановить демонстрацию" : "Демонстрация экрана"}</span>
         </button>
       </div>
       {watchingInBackground && (

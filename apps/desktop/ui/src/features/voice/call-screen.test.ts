@@ -226,6 +226,14 @@ describe("VoiceCallScreen stream viewing", () => {
     expect(fallback).not.toContain("предпросмотр");
     expect(fallback).not.toContain('aria-label="Открыть стрим на весь экран"');
   });
+
+  it("truncates long local display names without clipping the Вы badge", () => {
+    const html = render(stream);
+    expect(html).toContain('<span class="voice-tile-name" title="Антон">');
+    expect(html).toContain('<span class="voice-tile-name-text truncate">Антон</span>');
+    expect(html).toContain('<span class="voice-tile-self">Вы</span>');
+    expect(html).not.toContain('class="voice-tile-name truncate"');
+  });
 });
 
 describe("attachSingleScreenTrack", () => {
