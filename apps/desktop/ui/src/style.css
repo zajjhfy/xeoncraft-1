@@ -4741,6 +4741,10 @@ button.chat-reply:hover { color: var(--server-text); }
   background: var(--server-raised);
   color: var(--server-text);
 }
+.appearance-segmented button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .appearance-segmented button[aria-pressed="true"] {
   border-color: var(--server-selected-border);
   background: var(--server-selected);
@@ -5377,33 +5381,45 @@ button.chat-reply:hover { color: var(--server-text); }
   display: grid;
   gap: 14px;
 }
-.notification-inline-links {
+.notification-control-block {
+  display: grid;
+  gap: 7px;
+}
+.notification-sublabel {
+  color: var(--server-body);
+  font-size: 13px;
+  font-weight: 550;
+}
+.notification-preview-switch {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+}
+.notification-preview-switch .appearance-link-btn[aria-pressed="true"] {
+  border-color: var(--server-selected-border);
+  background: var(--server-selected);
+  color: var(--server-accent);
 }
 .notification-position-row {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 16px;
+  gap: 14px;
 }
 .notification-monitor-field {
   flex: 1 1 220px;
 }
 .notification-corner-grid {
   display: grid;
-  width: 132px;
-  height: 84px;
+  width: 124px;
+  height: 76px;
   grid-template-columns: repeat(2, 1fr);
   grid-template-rows: repeat(2, 1fr);
-  gap: 6px;
-  padding: 7px;
+  gap: 5px;
+  padding: 6px;
   border: 1px solid var(--server-border);
-  border-radius: var(--radius-panel);
-  background: var(--server-sidebar);
+  border-radius: var(--radius-control);
+  background: var(--server-bg);
 }
 .notification-corner-btn {
   display: flex;
@@ -5411,7 +5427,7 @@ button.chat-reply:hover { color: var(--server-text); }
   justify-content: center;
   padding: 0;
   border: 1px solid var(--server-border);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-badge);
   background: var(--server-surface);
   color: var(--server-muted);
   font-size: 12px;
@@ -5424,8 +5440,8 @@ button.chat-reply:hover { color: var(--server-text); }
 }
 .notification-corner-btn[aria-pressed="true"] {
   border-color: var(--server-selected-border);
-  background: var(--server-accent);
-  color: var(--server-ink);
+  background: var(--server-selected);
+  color: var(--server-accent);
 }
 .notification-corner-pill {
   line-height: 1;
@@ -5445,11 +5461,11 @@ button.chat-reply:hover { color: var(--server-text); }
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 36px;
-  padding: 4px 8px;
+  min-height: 40px;
+  padding: 4px 6px 4px 10px;
   border: 1px solid var(--server-border);
   border-radius: var(--radius-control);
-  background: var(--server-sidebar);
+  background: var(--server-surface);
 }
 .notification-channel-name {
   min-width: 0;
@@ -5460,40 +5476,45 @@ button.chat-reply:hover { color: var(--server-text); }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.notification-channel-select {
+.notification-channel-select-wrap {
   flex: none;
-  max-width: 210px;
-  padding: 5px 8px;
+  width: 196px;
+}
+.notification-channel-select {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 30px 4px 10px;
+  appearance: none;
   border: 1px solid var(--server-border);
   border-radius: var(--radius-control);
-  background: var(--server-surface);
+  background: var(--server-sidebar);
   color: var(--server-text);
   font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  cursor: pointer;
 }
-.notification-reset-channels {
-  justify-self: start;
+.notification-channel-select:hover {
+  background: var(--server-raised);
+}
+.notification-channel-select option {
+  background: var(--server-surface);
+  color: var(--server-text);
+}
+.notification-channel-select-wrap .select-chevron {
+  right: 9px;
 }
 
 /* Appearance notification card preview */
 .notification-preview-stage {
   display: grid;
-  gap: 12px;
+  gap: 10px;
   padding: 14px;
   border: 1px solid var(--server-border);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-panel);
   background:
-    radial-gradient(circle at 18% 18%, color-mix(in srgb, var(--server-accent) 12%, transparent), transparent 55%),
+    radial-gradient(circle at 18% 18%, color-mix(in srgb, var(--server-accent) 10%, transparent), transparent 55%),
     var(--server-sidebar);
-}
-.notification-preview-stage-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--server-muted);
-  font-size: 12px;
-  font-weight: 600;
 }
 .notification-preview-stack {
   display: grid;

@@ -1,7 +1,6 @@
 import { Bell, RotateCcw, X } from "lucide-react";
 import { useState } from "react";
 import type { CSSProperties } from "react";
-import { Button } from "../../components/ui/button";
 import { Switch } from "../../components/ui/switch";
 import { showToast } from "../../components/ui/toast";
 import {
@@ -137,6 +136,66 @@ const LAYOUT_OPTIONS: readonly { id: NotificationLayoutStyle; label: string }[] 
   { id: "compact", label: "Компактный" },
 ];
 
+export function NotificationCardsPreview() {
+  const hideMessagePreview = useNotificationSettingsStore((state) => state.settings.hideMessagePreview);
+  const [priorityKind, setPriorityKind] = useState<"mention" | "reply">("mention");
+
+  return (
+    <div className="notification-preview-stage" aria-label="Предпросмотр карточек уведомлений">
+      <div className="appearance-group-header">
+        <span className="appearance-group-title">Предпросмотр карточек</span>
+        <div className="notification-preview-switch" role="group" aria-label="Тип приоритетного примера">
+          <button
+            type="button"
+            className="appearance-link-btn"
+            aria-pressed={priorityKind === "mention"}
+            onClick={() => setPriorityKind("mention")}
+          >
+            Упоминание
+          </button>
+          <button
+            type="button"
+            className="appearance-link-btn"
+            aria-pressed={priorityKind === "reply"}
+            onClick={() => setPriorityKind("reply")}
+          >
+            Ответ
+          </button>
+        </div>
+      </div>
+      <div className="notification-preview-stack">
+        <NotificationPreviewCard
+          category="message"
+          authorName="Максим"
+          channelName="общий"
+          body="Созвонимся сегодня в 21:00 по Москве? Я подготовил сборку."
+          avatarInitial="М"
+          avatarTone={1}
+          privateMode={hideMessagePreview}
+          progressPercent={74}
+        />
+        <NotificationPreviewCard
+          category={priorityKind}
+          authorName="Анна"
+          channelName="разработка"
+          body={priorityKind === "mention"
+            ? "Привет! Проверь, пожалуйста, новый стиль уведомлений."
+            : "Согласна, с таким отступом и акцентом читается намного лучше."}
+          avatarInitial="А"
+          avatarTone={3}
+          privateMode={hideMessagePreview}
+          progressPercent={46}
+        />
+      </div>
+      {hideMessagePreview && (
+        <p className="field-hint">
+          Включён режим приватности: в уведомлениях скрыт текст сообщений.
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function AppearanceNotificationsTab({
   customNotificationsAvailable = true,
 }: {
@@ -146,8 +205,6 @@ export function AppearanceNotificationsTab({
   const systemReducedMotion = useAppearanceStore((state) => state.systemReducedMotion);
   const updateConfig = useAppearanceStore((state) => state.updateConfig);
   const resetSection = useAppearanceStore((state) => state.resetSection);
-  const hideMessagePreview = useNotificationSettingsStore((state) => state.settings.hideMessagePreview);
-  const [priorityKind, setPriorityKind] = useState<"mention" | "reply">("mention");
   const [testing, setTesting] = useState(false);
 
   const reducedMotionActive = config.motionPreference === "reduced"
@@ -166,179 +223,145 @@ export function AppearanceNotificationsTab({
 
   return (
     <div className="appearance-notifications-tab">
-      <div className="notification-preview-stage" aria-label="Предпросмотр карточек уведомлений">
-        <div className="notification-preview-stage-header">
-          <span>Предпросмотр карточек</span>
-          <div className="settings-option-row" role="group" aria-label="Тип приоритетного примера">
-            <Button
-              type="button"
-              variant="ghost"
-              aria-pressed={priorityKind === "mention"}
-              onClick={() => setPriorityKind("mention")}
-            >
-              Упоминание
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              aria-pressed={priorityKind === "reply"}
-              onClick={() => setPriorityKind("reply")}
-            >
-              Ответ
-            </Button>
+      <div className="appearance-group">
+        <span className="appearance-group-title">Компоновка и размер</span>
+        <div className="appearance-card">
+          <div className="notification-control-block">
+            <span className="notification-sublabel">Стиль карточки</span>
+            <div className="appearance-segmented" role="group" aria-label="Стиль карточки уведомления">
+              {LAYOUT_OPTIONS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-pressed={config.notificationLayout === option.id}
+                  onClick={() => updateConfig({ notificationLayout: option.id })}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
           </div>
+
+          <label className="volume-control">
+            <span>Ширина карточки</span>
+            <output>{config.notificationWidth} px</output>
+            <input
+              type="range"
+              min={MIN_NOTIFICATION_WIDTH}
+              max={MAX_NOTIFICATION_WIDTH}
+              step={NOTIFICATION_WIDTH_STEP}
+              value={config.notificationWidth}
+              onChange={(event) => updateConfig({ notificationWidth: event.currentTarget.valueAsNumber })}
+            />
+          </label>
+
+          <label className="volume-control">
+            <span>Непрозрачность фона</span>
+            <output>{config.notificationOpacity}%</output>
+            <input
+              type="range"
+              min={MIN_NOTIFICATION_OPACITY}
+              max={MAX_NOTIFICATION_OPACITY}
+              step={NOTIFICATION_OPACITY_STEP}
+              value={config.notificationOpacity}
+              onChange={(event) => updateConfig({ notificationOpacity: event.currentTarget.valueAsNumber })}
+            />
+          </label>
         </div>
-        <div className="notification-preview-stack">
-          <NotificationPreviewCard
-            category="message"
-            authorName="Максим"
-            channelName="общий"
-            body="Созвонимся сегодня в 21:00 по Москве? Я подготовил сборку."
-            avatarInitial="М"
-            avatarTone={1}
-            privateMode={hideMessagePreview}
-            progressPercent={74}
-          />
-          <NotificationPreviewCard
-            category={priorityKind}
-            authorName="Анна"
-            channelName="разработка"
-            body={priorityKind === "mention"
-              ? "Привет! Проверь, пожалуйста, новый стиль уведомлений."
-              : "Согласна, с таким отступом и акцентом читается намного лучше."}
-            avatarInitial="А"
-            avatarTone={3}
-            privateMode={hideMessagePreview}
-            progressPercent={46}
-          />
-        </div>
-        {hideMessagePreview && (
-          <p className="field-hint">
-            Включён режим приватности: в уведомлениях скрыт текст сообщений.
-          </p>
-        )}
       </div>
 
-      <fieldset className="settings-options settings-option-card">
-        <legend className="appearance-legend">Компоновка и размер</legend>
-        <div className="appearance-field">
-          <span className="appearance-label">Стиль карточки</span>
-          <div className="settings-option-row" role="group" aria-label="Стиль карточки уведомления">
-            {LAYOUT_OPTIONS.map((option) => (
-              <Button
+      <div className="appearance-group">
+        <span className="appearance-group-title">Элементы карточки</span>
+        <div className="settings-option-card">
+          <label className="settings-option-switch">
+            <span>Акцентная полоса слева</span>
+            <Switch
+              checked={config.notificationAccentBar}
+              onChange={(event) => updateConfig({ notificationAccentBar: event.currentTarget.checked })}
+            />
+          </label>
+          <label className="settings-option-switch">
+            <span>Выделять упоминания и ответы</span>
+            <Switch
+              checked={config.notificationHighlightMentions}
+              onChange={(event) => updateConfig({ notificationHighlightMentions: event.currentTarget.checked })}
+            />
+          </label>
+          <label className="settings-option-switch">
+            <span>Показывать аватар автора</span>
+            <Switch
+              checked={config.notificationShowAvatar}
+              onChange={(event) => updateConfig({ notificationShowAvatar: event.currentTarget.checked })}
+            />
+          </label>
+          <label className="settings-option-switch">
+            <span>Индикатор оставшегося времени</span>
+            <Switch
+              checked={config.notificationShowProgress}
+              onChange={(event) => updateConfig({ notificationShowProgress: event.currentTarget.checked })}
+            />
+          </label>
+        </div>
+      </div>
+
+      <div className="appearance-group">
+        <span className="appearance-group-title">Анимация</span>
+        <div className="appearance-card">
+          <div className="appearance-segmented" role="group" aria-label="Анимация появления уведомлений">
+            {ANIMATION_OPTIONS.map((option) => (
+              <button
                 key={option.id}
                 type="button"
-                variant="ghost"
-                aria-pressed={config.notificationLayout === option.id}
-                onClick={() => updateConfig({ notificationLayout: option.id })}
+                aria-pressed={config.notificationAnimation === option.id}
+                onClick={() => updateConfig({ notificationAnimation: option.id })}
               >
                 {option.label}
-              </Button>
+              </button>
             ))}
           </div>
+          {reducedMotionActive && (
+            <p className="field-hint">
+              Включено уменьшение движения — анимации уведомлений временно отключены.
+            </p>
+          )}
         </div>
+      </div>
 
-        <label className="volume-control">
-          <span>Ширина карточки</span>
-          <output>{config.notificationWidth} px</output>
-          <input
-            type="range"
-            min={MIN_NOTIFICATION_WIDTH}
-            max={MAX_NOTIFICATION_WIDTH}
-            step={NOTIFICATION_WIDTH_STEP}
-            value={config.notificationWidth}
-            onChange={(event) => updateConfig({ notificationWidth: event.currentTarget.valueAsNumber })}
-          />
-        </label>
-
-        <label className="volume-control">
-          <span>Непрозрачность фона</span>
-          <output>{config.notificationOpacity}%</output>
-          <input
-            type="range"
-            min={MIN_NOTIFICATION_OPACITY}
-            max={MAX_NOTIFICATION_OPACITY}
-            step={NOTIFICATION_OPACITY_STEP}
-            value={config.notificationOpacity}
-            onChange={(event) => updateConfig({ notificationOpacity: event.currentTarget.valueAsNumber })}
-          />
-        </label>
-      </fieldset>
-
-      <fieldset className="settings-options settings-option-card">
-        <legend className="appearance-legend">Элементы карточки</legend>
-        <label className="settings-option-switch">
-          <span>Акцентная полоса слева</span>
-          <Switch
-            checked={config.notificationAccentBar}
-            onChange={(event) => updateConfig({ notificationAccentBar: event.currentTarget.checked })}
-          />
-        </label>
-        <label className="settings-option-switch">
-          <span>Выделять упоминания и ответы</span>
-          <Switch
-            checked={config.notificationHighlightMentions}
-            onChange={(event) => updateConfig({ notificationHighlightMentions: event.currentTarget.checked })}
-          />
-        </label>
-        <label className="settings-option-switch">
-          <span>Показывать аватар автора</span>
-          <Switch
-            checked={config.notificationShowAvatar}
-            onChange={(event) => updateConfig({ notificationShowAvatar: event.currentTarget.checked })}
-          />
-        </label>
-        <label className="settings-option-switch">
-          <span>Индикатор оставшегося времени</span>
-          <Switch
-            checked={config.notificationShowProgress}
-            onChange={(event) => updateConfig({ notificationShowProgress: event.currentTarget.checked })}
-          />
-        </label>
-      </fieldset>
-
-      <fieldset className="settings-options settings-option-card">
-        <legend className="appearance-legend">Анимация</legend>
-        <div className="settings-option-row" role="group" aria-label="Анимация появления уведомлений">
-          {ANIMATION_OPTIONS.map((option) => (
-            <Button
-              key={option.id}
+      <div className="appearance-group">
+        <span className="appearance-group-title">Проверка</span>
+        <div className="appearance-card">
+          <div className="notification-test-actions">
+            <button
               type="button"
-              variant="ghost"
-              aria-pressed={config.notificationAnimation === option.id}
-              onClick={() => updateConfig({ notificationAnimation: option.id })}
+              className="appearance-link-btn"
+              disabled={testing}
+              onClick={() => void triggerTest("message")}
             >
-              {option.label}
-            </Button>
-          ))}
+              <Bell size={13} aria-hidden="true" />
+              Показать тестовое уведомление
+            </button>
+            <button
+              type="button"
+              className="appearance-link-btn"
+              disabled={testing}
+              onClick={() => void triggerTest("mention")}
+            >
+              <Bell size={13} aria-hidden="true" />
+              Тест упоминания
+            </button>
+            <button
+              type="button"
+              className="appearance-link-btn"
+              onClick={() => {
+                resetSection("notifications");
+                showToast("Стиль уведомлений сброшен", { variant: "info" });
+              }}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              Сбросить стиль уведомлений
+            </button>
+          </div>
         </div>
-        {reducedMotionActive && (
-          <p className="field-hint">
-            Включено уменьшение движения — анимации уведомлений временно отключены.
-          </p>
-        )}
-      </fieldset>
-
-      <div className="notification-test-actions">
-        <Button type="button" variant="ghost" disabled={testing} onClick={() => void triggerTest("message")}>
-          <Bell size={14} aria-hidden="true" />
-          Показать тестовое уведомление
-        </Button>
-        <Button type="button" variant="ghost" disabled={testing} onClick={() => void triggerTest("mention")}>
-          <Bell size={14} aria-hidden="true" />
-          Тест упоминания
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          onClick={() => {
-            resetSection("notifications");
-            showToast("Стиль уведомлений сброшен", { variant: "info" });
-          }}
-        >
-          <RotateCcw size={14} aria-hidden="true" />
-          Сбросить стиль уведомлений
-        </Button>
       </div>
     </div>
   );

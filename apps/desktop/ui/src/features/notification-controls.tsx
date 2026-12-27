@@ -1,7 +1,6 @@
-import { ArrowRight, Bell, RotateCcw } from "lucide-react";
+import { ArrowRight, Bell, ChevronDown, RotateCcw } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent } from "react";
-import { Button } from "../components/ui/button";
 import { Switch } from "../components/ui/switch";
 import { showToast } from "../components/ui/toast";
 import type { Channel } from "../generated/protocol";
@@ -31,12 +30,12 @@ const SUB_TABS: readonly { id: SubTab; label: string }[] = [
 
 const GLOBAL_MODES: readonly { id: GlobalNotificationMode; label: string }[] = [
   { id: "all", label: "Все сообщения" },
-  { id: "mentions_and_replies", label: "Только упоминания и ответы" },
+  { id: "mentions_and_replies", label: "Упоминания и ответы" },
   { id: "off", label: "Выключены" },
 ];
 
 const DND_MODES: readonly { id: DndNotificationBehavior; label: string }[] = [
-  { id: "suppress_all", label: "Подавлять все уведомления" },
+  { id: "suppress_all", label: "Подавлять все" },
   { id: "mentions_and_replies", label: "Пропускать упоминания и ответы" },
 ];
 
@@ -183,227 +182,253 @@ function NotificationBehaviorControls({
         </p>
       )}
 
-      <fieldset className="settings-options settings-option-card">
-        <legend className="appearance-legend">Тип уведомлений</legend>
-        <div className="settings-option-row" role="group" aria-label="Тип уведомлений">
-          <Button
-            type="button"
-            variant="ghost"
-            aria-pressed={effectiveMode === "custom"}
-            disabled={!customNotificationsAvailable}
-            onClick={() => updateSettings({ deliveryMode: "custom" })}
-          >
-            Кастомные (Xeoncraft)
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            aria-pressed={effectiveMode === "system"}
-            onClick={() => updateSettings({ deliveryMode: "system" })}
-          >
-            Системные (ОС)
-          </Button>
-        </div>
-        {!customNotificationsAvailable && (
-          <p className="field-hint">
-            Кастомные уведомления Xeoncraft доступны только на Windows. На этой системе используются системные уведомления ОС.
-          </p>
-        )}
-      </fieldset>
-
-      <fieldset className="settings-options settings-option-card">
-        <legend className="appearance-legend">Фильтрация событий</legend>
-        <div className="settings-option-row" role="group" aria-label="Глобальный режим уведомлений">
-          {GLOBAL_MODES.map((mode) => (
-            <Button
-              key={mode.id}
+      <div className="appearance-group">
+        <span className="appearance-group-title">Тип уведомлений</span>
+        <div className="appearance-card">
+          <div className="appearance-segmented" role="group" aria-label="Тип уведомлений">
+            <button
               type="button"
-              variant="ghost"
-              aria-pressed={settings.globalMode === mode.id}
-              onClick={() => updateSettings({ globalMode: mode.id })}
+              aria-pressed={effectiveMode === "custom"}
+              disabled={!customNotificationsAvailable}
+              onClick={() => updateSettings({ deliveryMode: "custom" })}
             >
-              {mode.label}
-            </Button>
-          ))}
-        </div>
-      </fieldset>
-
-      <fieldset className="settings-options settings-option-card">
-        <legend className="appearance-legend">Условия показа и приватность</legend>
-        <label className="settings-option-switch">
-          <span>Показывать уведомления из других каналов при открытом окне</span>
-          <Switch
-            checked={settings.showInOtherChannelsWhenFocused}
-            onChange={(event) => updateSettings({ showInOtherChannelsWhenFocused: event.currentTarget.checked })}
-          />
-        </label>
-
-        <div className="appearance-field">
-          <span className="appearance-label">В режиме «Не беспокоить»</span>
-          <div className="settings-option-row" role="group" aria-label="Поведение в режиме Не беспокоить">
-            {DND_MODES.map((mode) => (
-              <Button
-                key={mode.id}
-                type="button"
-                variant="ghost"
-                aria-pressed={settings.dndBehavior === mode.id}
-                onClick={() => updateSettings({ dndBehavior: mode.id })}
-              >
-                {mode.label}
-              </Button>
-            ))}
+              Кастомные (Xeoncraft)
+            </button>
+            <button
+              type="button"
+              aria-pressed={effectiveMode === "system"}
+              onClick={() => updateSettings({ deliveryMode: "system" })}
+            >
+              Системные (ОС)
+            </button>
           </div>
-        </div>
-
-        <label className="settings-option-switch">
-          <span>Скрывать текст сообщений в уведомлениях</span>
-          <Switch
-            checked={settings.hideMessagePreview}
-            onChange={(event) => updateSettings({ hideMessagePreview: event.currentTarget.checked })}
-          />
-        </label>
-
-        <label className="settings-option-switch">
-          <span>Звук уведомлений</span>
-          <Switch
-            checked={settings.soundEnabled}
-            onChange={(event) => updateSettings({ soundEnabled: event.currentTarget.checked })}
-          />
-        </label>
-        <div className="notification-inline-links">
-          {settings.soundEnabled && notificationVolumeMuted && (
-            <p className="field-hint">Громкость звука уведомления установлена на 0%.</p>
+          {!customNotificationsAvailable && (
+            <p className="field-hint">
+              Кастомные уведомления Xeoncraft доступны только на Windows. На этой системе используются системные уведомления ОС.
+            </p>
           )}
-          <button type="button" className="appearance-link-btn" onClick={onOpenSoundsTab}>
-            Настроить звук уведомления
-            <ArrowRight size={13} aria-hidden="true" />
-          </button>
         </div>
-      </fieldset>
-
-      {effectiveMode === "custom" && (
-        <fieldset className="settings-options settings-option-card">
-          <legend className="appearance-legend">Расположение и стек</legend>
-          <div className="notification-position-row">
-            <div className="appearance-field">
-              <span className="appearance-label">Угол экрана</span>
-              <div className="notification-corner-grid" role="group" aria-label="Угол экрана для уведомлений">
-                {CORNERS.map((corner) => (
-                  <button
-                    key={corner.id}
-                    type="button"
-                    className="notification-corner-btn"
-                    aria-label={corner.aria}
-                    aria-pressed={settings.position === corner.id}
-                    onClick={() => updateSettings({ position: corner.id })}
-                  >
-                    <span className="notification-corner-pill" aria-hidden="true">{corner.label}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="appearance-field notification-monitor-field">
-              <span className="appearance-label">Монитор</span>
-              <div className="settings-option-row" role="group" aria-label="Выбор монитора">
-                {MONITORS.map((monitor) => (
-                  <Button
-                    key={monitor.id}
-                    type="button"
-                    variant="ghost"
-                    aria-pressed={settings.monitor === monitor.id}
-                    onClick={() => updateSettings({ monitor: monitor.id })}
-                  >
-                    {monitor.label}
-                  </Button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <label className="volume-control">
-            <span>Длительность показа</span>
-            <output>{settings.durationSeconds} с</output>
-            <input
-              type="range"
-              min={MIN_NOTIFICATION_DURATION_SECONDS}
-              max={MAX_NOTIFICATION_DURATION_SECONDS}
-              step={1}
-              value={settings.durationSeconds}
-              onChange={(event) => updateSettings({ durationSeconds: event.currentTarget.valueAsNumber })}
-            />
-          </label>
-
-          <label className="volume-control">
-            <span>Максимум видимых уведомлений</span>
-            <output>{settings.maxVisible}</output>
-            <input
-              type="range"
-              min={MIN_NOTIFICATION_MAX_VISIBLE}
-              max={MAX_NOTIFICATION_MAX_VISIBLE}
-              step={1}
-              value={settings.maxVisible}
-              onChange={(event) => updateSettings({ maxVisible: event.currentTarget.valueAsNumber })}
-            />
-          </label>
-        </fieldset>
-      )}
-
-      <div className="notification-test-actions">
-        <Button type="button" variant="ghost" disabled={testing} onClick={() => void triggerTest("message")}>
-          <Bell size={14} aria-hidden="true" />
-          Тестовое уведомление
-        </Button>
-        <Button type="button" variant="ghost" disabled={testing} onClick={() => void triggerTest("mention")}>
-          <Bell size={14} aria-hidden="true" />
-          Тест упоминания
-        </Button>
-        <Button type="button" variant="ghost" onClick={onOpenAppearanceNotifications}>
-          Настроить внешний вид карточек
-          <ArrowRight size={14} aria-hidden="true" />
-        </Button>
       </div>
 
-      <fieldset className="settings-options settings-option-card">
-        <legend className="appearance-legend">Текстовые каналы</legend>
-        {textChannels.length > 0 ? (
-          <div className="notification-channel-list">
-            {textChannels.map((channel) => {
-              const mode = resolveChannelNotificationMode(channel.id, channelOverrides);
-              return (
-                <label className="notification-channel-row" key={channel.id}>
-                  <span className="notification-channel-name">#{channel.name}</span>
-                  <select
-                    className="notification-channel-select"
-                    value={mode}
-                    aria-label={`Уведомления для канала ${channel.name}`}
-                    onChange={(event) => setChannelMode(
-                      channel.id,
-                      event.currentTarget.value as ChannelNotificationMode,
-                    )}
-                  >
-                    {CHANNEL_NOTIFICATION_OPTIONS.map((option) => (
-                      <option key={option.id} value={option.id}>{option.label}</option>
-                    ))}
-                  </select>
-                </label>
-              );
-            })}
+      <div className="appearance-group">
+        <span className="appearance-group-title">Фильтрация событий</span>
+        <div className="appearance-card">
+          <div className="appearance-segmented" role="group" aria-label="Глобальный режим уведомлений">
+            {GLOBAL_MODES.map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                aria-pressed={settings.globalMode === mode.id}
+                onClick={() => updateSettings({ globalMode: mode.id })}
+              >
+                {mode.label}
+              </button>
+            ))}
           </div>
-        ) : (
-          <p className="field-hint">Нет текстовых каналов.</p>
-        )}
-        {hasChannelOverrides && (
-          <button
-            type="button"
-            className="appearance-link-btn notification-reset-channels"
-            onClick={resetChannelOverrides}
-          >
-            <RotateCcw size={13} aria-hidden="true" />
-            Сбросить переопределения каналов
+          <div className="notification-control-block">
+            <span className="notification-sublabel">В режиме «Не беспокоить»</span>
+            <div className="appearance-segmented" role="group" aria-label="Поведение в режиме Не беспокоить">
+              {DND_MODES.map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  aria-pressed={settings.dndBehavior === mode.id}
+                  onClick={() => updateSettings({ dndBehavior: mode.id })}
+                >
+                  {mode.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="appearance-group">
+        <div className="appearance-group-header">
+          <span className="appearance-group-title">Условия показа и приватность</span>
+          <button type="button" className="appearance-link-btn" onClick={onOpenSoundsTab}>
+            Настроить звук уведомления
+            <ArrowRight size={12} aria-hidden="true" />
           </button>
+        </div>
+        <div className="settings-option-card">
+          <label className="settings-option-switch">
+            <span>Показывать уведомления из других каналов при открытом окне</span>
+            <Switch
+              checked={settings.showInOtherChannelsWhenFocused}
+              onChange={(event) => updateSettings({ showInOtherChannelsWhenFocused: event.currentTarget.checked })}
+            />
+          </label>
+          <label className="settings-option-switch">
+            <span>Скрывать текст сообщений в уведомлениях</span>
+            <Switch
+              checked={settings.hideMessagePreview}
+              onChange={(event) => updateSettings({ hideMessagePreview: event.currentTarget.checked })}
+            />
+          </label>
+          <label className="settings-option-switch">
+            <span>Звук уведомлений</span>
+            <Switch
+              checked={settings.soundEnabled}
+              onChange={(event) => updateSettings({ soundEnabled: event.currentTarget.checked })}
+            />
+          </label>
+        </div>
+        {settings.soundEnabled && notificationVolumeMuted && (
+          <p className="field-hint">Громкость звука уведомления установлена на 0%.</p>
         )}
-      </fieldset>
+      </div>
+
+      {effectiveMode === "custom" && (
+        <div className="appearance-group">
+          <span className="appearance-group-title">Расположение и стек</span>
+          <div className="appearance-card">
+            <div className="notification-position-row">
+              <div className="notification-control-block">
+                <span className="notification-sublabel">Угол экрана</span>
+                <div className="notification-corner-grid" role="group" aria-label="Угол экрана для уведомлений">
+                  {CORNERS.map((corner) => (
+                    <button
+                      key={corner.id}
+                      type="button"
+                      className="notification-corner-btn"
+                      aria-label={corner.aria}
+                      aria-pressed={settings.position === corner.id}
+                      onClick={() => updateSettings({ position: corner.id })}
+                    >
+                      <span className="notification-corner-pill" aria-hidden="true">{corner.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="notification-control-block notification-monitor-field">
+                <span className="notification-sublabel">Монитор</span>
+                <div className="appearance-segmented" role="group" aria-label="Выбор монитора">
+                  {MONITORS.map((monitor) => (
+                    <button
+                      key={monitor.id}
+                      type="button"
+                      aria-pressed={settings.monitor === monitor.id}
+                      onClick={() => updateSettings({ monitor: monitor.id })}
+                    >
+                      {monitor.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <label className="volume-control">
+              <span>Длительность показа</span>
+              <output>{settings.durationSeconds} с</output>
+              <input
+                type="range"
+                min={MIN_NOTIFICATION_DURATION_SECONDS}
+                max={MAX_NOTIFICATION_DURATION_SECONDS}
+                step={1}
+                value={settings.durationSeconds}
+                onChange={(event) => updateSettings({ durationSeconds: event.currentTarget.valueAsNumber })}
+              />
+            </label>
+
+            <label className="volume-control">
+              <span>Максимум видимых уведомлений</span>
+              <output>{settings.maxVisible}</output>
+              <input
+                type="range"
+                min={MIN_NOTIFICATION_MAX_VISIBLE}
+                max={MAX_NOTIFICATION_MAX_VISIBLE}
+                step={1}
+                value={settings.maxVisible}
+                onChange={(event) => updateSettings({ maxVisible: event.currentTarget.valueAsNumber })}
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
+      <div className="appearance-group">
+        <span className="appearance-group-title">Проверка и внешний вид</span>
+        <div className="appearance-card">
+          <div className="notification-test-actions">
+            <button
+              type="button"
+              className="appearance-link-btn"
+              disabled={testing}
+              onClick={() => void triggerTest("message")}
+            >
+              <Bell size={13} aria-hidden="true" />
+              Тестовое уведомление
+            </button>
+            <button
+              type="button"
+              className="appearance-link-btn"
+              disabled={testing}
+              onClick={() => void triggerTest("mention")}
+            >
+              <Bell size={13} aria-hidden="true" />
+              Тест упоминания
+            </button>
+            <button
+              type="button"
+              className="appearance-link-btn"
+              onClick={onOpenAppearanceNotifications}
+            >
+              Настроить внешний вид карточек
+              <ArrowRight size={13} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="appearance-group">
+        <div className="appearance-group-header">
+          <span className="appearance-group-title">Текстовые каналы</span>
+          {hasChannelOverrides && (
+            <button
+              type="button"
+              className="appearance-link-btn"
+              onClick={resetChannelOverrides}
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+              Сбросить
+            </button>
+          )}
+        </div>
+        <div className="appearance-card">
+          {textChannels.length > 0 ? (
+            <div className="notification-channel-list">
+              {textChannels.map((channel) => {
+                const mode = resolveChannelNotificationMode(channel.id, channelOverrides);
+                return (
+                  <label className="notification-channel-row" key={channel.id}>
+                    <span className="notification-channel-name">#{channel.name}</span>
+                    <div className="select-wrap notification-channel-select-wrap">
+                      <select
+                        className="notification-channel-select"
+                        value={mode}
+                        aria-label={`Уведомления для канала ${channel.name}`}
+                        onChange={(event) => setChannelMode(
+                          channel.id,
+                          event.currentTarget.value as ChannelNotificationMode,
+                        )}
+                      >
+                        {CHANNEL_NOTIFICATION_OPTIONS.map((option) => (
+                          <option key={option.id} value={option.id}>{option.label}</option>
+                        ))}
+                      </select>
+                      <ChevronDown className="select-chevron" size={14} aria-hidden="true" />
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="field-hint">Нет текстовых каналов.</p>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

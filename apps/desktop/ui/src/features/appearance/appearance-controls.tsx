@@ -55,7 +55,7 @@ import {
   type LightPresetId,
   type ThemePaletteTokens,
 } from "./appearance-model";
-import { AppearanceNotificationsTab } from "./appearance-notifications-tab";
+import { AppearanceNotificationsTab, NotificationCardsPreview } from "./appearance-notifications-tab";
 import { AppearancePreview } from "./appearance-preview";
 import { useAppearanceStore } from "./appearance-store";
 import { WALLPAPER_ACCEPT } from "./appearance-wallpaper";
@@ -131,7 +131,7 @@ export function AppearanceControls({
 
   return (
     <div className="appearance-settings">
-      {activeTab !== "notifications" && <AppearancePreview />}
+      {activeTab === "notifications" ? <NotificationCardsPreview /> : <AppearancePreview />}
 
       {storageError && (
         <p className="error" role="alert">
