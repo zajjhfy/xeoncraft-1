@@ -4207,7 +4207,7 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.9.7"
+version = "0.9.8-rc.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -5035,7 +5035,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.9.7"
+version = "0.9.8-rc.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -7754,7 +7754,7 @@ dependencies = [
 
 [[package]]
 name = "xeoncraft-desktop"
-version = "0.9.7"
+version = "0.9.8-rc.1"
 dependencies = [
  "base64 0.22.1",
  "ico",
