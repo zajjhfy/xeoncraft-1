@@ -16,7 +16,7 @@ import type { KeyboardEvent } from "react";
 import { Button } from "../../components/ui/button";
 import { showToast } from "../../components/ui/toast";
 import type { AppIconId, AppIconPreference } from "../../generated/protocol";
-import { getAppIcon, nativeMessage, saveThemeJson, setAppIcon } from "../../native/desktop";
+import { getAppIcon, nativeMessage, refreshAppIconShortcuts, saveThemeJson, setAppIcon } from "../../native/desktop";
 import { APP_ICON_PRESETS, AppIconGlyph, resolveCustomAppIconColors } from "./app-icon-presets";
 import { decodeThemeCode, encodeThemeCode, exportThemeJson, importThemeJson } from "./appearance-codec";
 import { pickContrastingInk, resolveEffectivePalette } from "./appearance-color";
@@ -731,9 +731,12 @@ function AppIconPicker() {
   const [customFg, setCustomFg] = useState("#172112");
   const [bgDraft, setBgDraft] = useState<string | null>(null);
   const [fgDraft, setFgDraft] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [action, setAction] = useState<"save" | "refresh" | null>(null);
   const [error, setError] = useState("");
+  const [shortcutNotice, setShortcutNotice] = useState("");
   const native = isTauri();
+  const windowsShortcuts = native && /Windows/i.test(navigator.userAgent);
+  const saving = action !== null;
 
   useEffect(() => {
     if (!native) return;
@@ -756,11 +759,12 @@ function AppIconPicker() {
   async function applyPreference(next: AppIconPreference) {
     if (saving) return;
     setError("");
+    setShortcutNotice("");
     if (!native) {
       setSaved(next);
       return;
     }
-    setSaving(true);
+    setAction("save");
     try {
       const applied = await setAppIcon(next);
       setSaved(applied);
@@ -772,7 +776,31 @@ function AppIconPicker() {
     } catch (failure) {
       setError(nativeMessage(failure));
     } finally {
-      setSaving(false);
+      setAction(null);
+    }
+  }
+
+  async function refreshShortcuts() {
+    if (saving) return;
+    setError("");
+    setShortcutNotice("");
+    setAction("refresh");
+    try {
+      const { updated, failed, taskbar_updated } = await refreshAppIconShortcuts();
+      if (failed > 0) {
+        setError(updated > 0 ? "Удалось обновить только часть ярлыков Xeoncraft." : "Не удалось обновить ярлыки Xeoncraft.");
+      } else if (updated > 0) {
+        showToast("Иконки ярлыков Xeoncraft обновлены");
+      } else {
+        setShortcutNotice("Ярлыки Xeoncraft не найдены.");
+      }
+      if (updated > 0 && !taskbar_updated) {
+        setShortcutNotice("Если на панели задач осталась старая иконка, закрепите Xeoncraft заново.");
+      }
+    } catch (failure) {
+      setError(failure === "local_settings" ? "Не удалось обновить ярлыки Xeoncraft." : nativeMessage(failure));
+    } finally {
+      setAction(null);
     }
   }
 
@@ -791,7 +819,8 @@ function AppIconPicker() {
       <span className="appearance-group-title">Иконка приложения</span>
       <div className="appearance-card">
         <p className="field-hint">
-          Меняет иконку окна, панели задач и трея. Не зависит от выбранной темы.
+          Выбранная иконка применяется к окну и трею.
+          {windowsShortcuts && " Кнопка ниже обновляет ярлыки Xeoncraft в Windows."}
         </p>
         <div className="appearance-segmented" role="group" aria-label="Режим иконки приложения">
           <button
@@ -933,11 +962,20 @@ function AppIconPicker() {
                 disabled={saving || !customDirty}
                 onClick={() => { void applyPreference({ mode: "custom", bg: customBg, fg: customFg }); }}
               >
-                {saving ? "Применяем…" : "Применить"}
+                {action === "save" ? "Применяем…" : "Применить"}
               </Button>
             </div>
           </div>
         )}
+        {windowsShortcuts && (
+          <div>
+            <Button variant="ghost" disabled={saving} onClick={() => { void refreshShortcuts(); }}>
+              <RotateCcw size={14} aria-hidden="true" />
+              {action === "refresh" ? "Обновляем ярлыки…" : "Обновить иконку ярлыков Windows"}
+            </Button>
+          </div>
+        )}
+        {shortcutNotice && <p className="field-hint" role="status">{shortcutNotice}</p>}
         {error && <p className="error" role="alert">{error}</p>}
       </div>
     </div>

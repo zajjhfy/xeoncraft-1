@@ -5,7 +5,7 @@ import {
   TOGGLE_DEAFEN_EVENT, TOGGLE_MICROPHONE_EVENT, UPDATE_PROGRESS_EVENT,
 } from "../generated/protocol";
 import type {
-  AppIconPreference, BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, ScreenShareNotice,
+  AppIconPreference, AppIconShortcutRefresh, BackgroundInfo, DesktopBootstrap, NativeError, ProbeResult, ScreenShareNotice,
   ScreenSharePreview, ScreenShareSelectionInfo, SetupInfo, TrayVoice, UpdateCheckResult,
   UpdateProgress, VoiceShortcuts,
 } from "../generated/protocol";
@@ -37,6 +37,7 @@ export const setCloseToTray = (enabled: boolean) => invoke<void>("set_close_to_t
 export const setTrayVoice = (state: TrayVoice | null) => invoke<void>("set_tray_voice", { state });
 export const getAppIcon = () => invoke<AppIconPreference>("get_app_icon");
 export const setAppIcon = (icon: AppIconPreference) => invoke<AppIconPreference>("set_app_icon", { icon });
+export const refreshAppIconShortcuts = () => invoke<AppIconShortcutRefresh>("refresh_app_icon_shortcuts");
 export const supportsNativeScreenShare = () => isTauri() && /Windows/i.test(navigator.userAgent);
 export const pickScreenShare = (id: string) =>
   invoke<ScreenShareSelectionInfo | null>("pick_screen_share", {

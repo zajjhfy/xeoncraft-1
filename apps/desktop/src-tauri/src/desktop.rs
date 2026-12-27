@@ -582,6 +582,8 @@ pub fn run() {
             background::notify_chat_message,
             crate::app_icon::get_app_icon,
             crate::app_icon::set_app_icon,
+            #[cfg(windows)]
+            crate::app_icon::refresh_app_icon_shortcuts,
             crate::idle::system_idle,
             crate::file_save::save_chat_image,
             crate::file_save::save_theme_json,

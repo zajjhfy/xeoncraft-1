@@ -3,6 +3,9 @@ use protocol::native::{AppIconId, AppIconPreference, NativeError};
 use std::{fs, path::PathBuf, sync::Mutex};
 use tauri::{App, AppHandle, Manager, State, image::Image};
 
+#[cfg(windows)]
+mod shortcuts;
+
 const ICON_SIZE: u32 = 64;
 const VIEWBOX: f64 = 38.0;
 const CORNER_RADIUS: f64 = 10.0;
@@ -235,6 +238,8 @@ pub(crate) fn render_icon(pref: &AppIconPreference, size: u32) -> Image<'static>
 pub(crate) struct AppIconState {
     path: PathBuf,
     current: Mutex<AppIconPreference>,
+    #[cfg(windows)]
+    shortcut_refresh: Mutex<()>,
 }
 
 pub(crate) fn load(path: &std::path::Path) -> AppIconPreference {
@@ -257,6 +262,8 @@ pub(crate) fn setup(app: &App, path: PathBuf) -> AppIconPreference {
     app.manage(AppIconState {
         path,
         current: Mutex::new(initial.clone()),
+        #[cfg(windows)]
+        shortcut_refresh: Mutex::new(()),
     });
     if let Some(window) = app.get_window(SHELL) {
         let _ = window.set_icon(render_icon(&initial, ICON_SIZE));
@@ -305,6 +312,33 @@ pub(crate) fn set_app_icon(
     apply_to_app(&app, &normalized)?;
     *current = normalized.clone();
     Ok(normalized)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) async fn refresh_app_icon_shortcuts(
+    app: AppHandle,
+) -> Result<protocol::native::AppIconShortcutRefresh, NativeError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppIconState>();
+        let _refresh = state
+            .shortcut_refresh
+            .lock()
+            .map_err(|_| NativeError::LocalSettings)?;
+        let preference = state
+            .current
+            .lock()
+            .map_err(|_| NativeError::LocalSettings)?
+            .clone();
+        apply_to_app(&app, &preference)?;
+        shortcuts::refresh(
+            &preference,
+            &state.path.with_file_name("app-shortcut-icons"),
+        )
+        .map_err(|_| NativeError::LocalSettings)
+    })
+    .await
+    .map_err(|_| NativeError::LocalSettings)?
 }
 
 #[cfg(test)]

@@ -7689,6 +7689,7 @@ name = "xeoncraft-desktop"
 version = "0.9.6"
 dependencies = [
  "base64 0.22.1",
+ "ico",
  "image",
  "keyring",
  "livekit",
@@ -7707,6 +7708,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "walkdir",
  "windows 0.62.2",
  "windows-capture",
  "windows-core 0.62.2",

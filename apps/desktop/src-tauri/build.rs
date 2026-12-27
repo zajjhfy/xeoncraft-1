@@ -21,6 +21,7 @@ fn main() {
             "notify_chat_message",
             "get_app_icon",
             "set_app_icon",
+            "refresh_app_icon_shortcuts",
             "system_idle",
             "save_chat_image",
             "save_theme_json",

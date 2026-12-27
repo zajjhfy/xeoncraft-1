@@ -188,6 +188,13 @@ pub enum AppIconPreference {
     Custom { bg: String, fg: String },
 }
 
+#[derive(Debug, Default, Serialize, Deserialize, TS)]
+pub struct AppIconShortcutRefresh {
+    pub updated: u32,
+    pub failed: u32,
+    pub taskbar_updated: bool,
+}
+
 impl Default for AppIconPreference {
     fn default() -> Self {
         Self::Preset {

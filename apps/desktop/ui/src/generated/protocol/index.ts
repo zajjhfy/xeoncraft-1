@@ -183,3 +183,5 @@ export type ScreenSharePickerTheme = { dark: boolean, bg: string, bar: string, s
 export type AppIconId = "forest" | "contrast" | "oled" | "graphite" | "midnight" | "amber" | "light-forest" | "light-contrast";
 
 export type AppIconPreference = { "mode": "preset", id: AppIconId, } | { "mode": "custom", bg: string, fg: string, };
+
+export type AppIconShortcutRefresh = { updated: number, failed: number, taskbar_updated: boolean, };

@@ -17,6 +17,7 @@
     "allow-notify-chat-message",
     "allow-get-app-icon",
     "allow-set-app-icon",
+    "allow-refresh-app-icon-shortcuts",
     "allow-system-idle",
     "allow-save-chat-image",
     "allow-save-theme-json",
