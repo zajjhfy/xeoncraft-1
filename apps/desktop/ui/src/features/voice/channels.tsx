@@ -843,7 +843,7 @@ export function VoiceCallStatus({ voice, channels, disabled, viewingCall, onOpen
         <Button variant="ghost" className="voice-play voice-call-banner-btn" onClick={call.play}>Разрешить звук</Button>
       )}
       {screenShareNotice && !viewingCall && (
-        <p className="notice voice-call-inline-error" role="status">{screenShareNotice}</p>
+        <p className="error voice-call-inline-error" role="alert">{screenShareNotice}</p>
       )}
       {screenShareError && !viewingCall && (
         <p className="error voice-call-inline-error" role="alert">{screenShareError}</p>

@@ -649,7 +649,7 @@ export function VoiceCallScreen({
               </div>
             )}
             {screenShareNotice && (
-              <p className="notice voice-call-banner" role="status">{screenShareNotice}</p>
+              <p className="error voice-call-banner" role="alert">{screenShareNotice}</p>
             )}
             {screenShareError && (
               <p className="error voice-call-banner" role="alert">{screenShareError}</p>

@@ -154,14 +154,18 @@ describe("VoiceCallScreen stream viewing", () => {
   };
   const track = {} as RemoteVideoTrack;
 
-  function render(screen: ScreenShareStream, focusedStreamId: string | null = null) {
+  function render(
+    screen: ScreenShareStream,
+    focusedStreamId: string | null = null,
+    screenShareNotice?: string,
+  ) {
     const call = new VoiceCall({ origin: "https://server.example", server_id: "fixture" }, "test", vi.fn());
     return renderToStaticMarkup(createElement(VoiceCallScreen, {
       channel: { id: "voice", slug: "voice", name: "Голос", kind: "voice", position: 0 },
       voice: {
         call, stale: false, snapshot: undefined,
         callView: {
-          ...call.getView(), phase: "connected", screenShares: [screen],
+          ...call.getView(), phase: "connected", screenShares: [screen], screenShareNotice,
           screenSharingUserIds: new Set([screen.userId]),
           roomParticipants: [{
             userId: peer.id, screenSharing: !screen.isLocal, microphoneMuted: false,
@@ -173,6 +177,15 @@ describe("VoiceCallScreen stream viewing", () => {
       focusedStreamId, setFocusedStreamId: vi.fn(), openProfile: vi.fn(), closeProfile: vi.fn(),
     }));
   }
+
+  it("shows failed audio capture as an error while the screen share stays visible", () => {
+    const notice = "Не удалось захватить звук.";
+    const localStream = { ...stream, userId: self.id, isLocal: true, isNativePreview: true };
+    const html = render(localStream, null, notice);
+
+    expect(html).toContain(`class="error voice-call-banner" role="alert">${notice}</p>`);
+    expect(html).toContain("Вы демонстрируете экран");
+  });
 
   it("shows LIVE and watch actions before subscribing and after opting out of a focused stream", () => {
     const preview = render(stream);

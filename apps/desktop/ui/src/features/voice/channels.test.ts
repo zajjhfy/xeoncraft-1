@@ -125,6 +125,21 @@ describe("VoiceCallStatus", () => {
     expect(html).toContain('aria-pressed="true"');
   });
 
+  it("shows failed audio capture as an error away from the call screen", () => {
+    const notice = "Не удалось захватить звук.";
+    const props = {
+      voice: makeVoice({ screenSharing: true, screenShareNotice: notice }),
+      channels: voiceChannels,
+      disabled: false,
+      onOpenCallScreen: vi.fn(),
+    };
+
+    const sidebar = renderToStaticMarkup(createElement(VoiceCallStatus, { ...props, viewingCall: false }));
+    const call = renderToStaticMarkup(createElement(VoiceCallStatus, { ...props, viewingCall: true }));
+    expect(sidebar).toContain(`class="error voice-call-inline-error" role="alert">${notice}</p>`);
+    expect(call).not.toContain(notice);
+  });
+
   it("shows return-to-stream button when watching a remote stream in background", () => {
     const html = renderToStaticMarkup(createElement(VoiceCallStatus, {
       voice: makeVoice({

@@ -27,7 +27,9 @@ use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 const RATE: u32 = 48_000;
 const CHANNELS: u32 = 2;
 const FRAME_SAMPLES: usize = (RATE / 100 * CHANNELS) as usize;
-const MIN_PROCESS_LOOPBACK_BUILD: u32 = 20_348;
+// Microsoft documents build 20348, but OBS uses process loopback from Windows 10 2004.
+// Activation still determines whether the API is available on the running system.
+const MIN_PROCESS_LOOPBACK_BUILD: u32 = 19_041;
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
@@ -350,12 +352,19 @@ mod tests {
 
     #[test]
     fn classifies_activate_errors_by_build_and_hresult() {
+        let generic_failure = HRESULT(0x80004005u32 as i32);
         assert_eq!(
-            classify_activate_error(HRESULT(0x80004005u32 as i32), Some(19_045)),
+            classify_activate_error(generic_failure, Some(19_040)),
             AudioError::Unsupported
         );
+        for build in [19_041, 19_045, 22_631] {
+            assert_eq!(
+                classify_activate_error(generic_failure, Some(build)),
+                AudioError::Failed
+            );
+        }
         assert_eq!(
-            classify_activate_error(E_NOTIMPL, Some(22_631)),
+            classify_activate_error(E_NOTIMPL, Some(19_045)),
             AudioError::Unsupported
         );
         assert_eq!(
@@ -375,11 +384,7 @@ mod tests {
             AudioError::DeviceInvalidated
         );
         assert_eq!(
-            classify_activate_error(HRESULT(0x80004005u32 as i32), Some(22_631)),
-            AudioError::Failed
-        );
-        assert_eq!(
-            classify_activate_error(HRESULT(0x80004005u32 as i32), None),
+            classify_activate_error(generic_failure, None),
             AudioError::Failed
         );
     }
